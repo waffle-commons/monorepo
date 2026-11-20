@@ -308,6 +308,51 @@ aliases: []
   - private vulnerability reporting (D9), by 23 November.
 - **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave1-push/`.
 
+### 2026-11-20 19:25–20:05 CET — the push's three follow-ups, and the audit's quiet window moved
+
+- The maintainer's word: "go with your recommendations for the three items".
+- **Composer 2.11.2 in the Docker images** (was 2.10.3, which GHSA-jhfp-4ppm-crmm and GHSA-w6hj-6587-3jh5, high, and GHSA-fm2w-xgf2-f9fh, medium, affect):
+  - **The pins:** `composer:2.11.2@sha256:919efe8e…`, the multi-arch index (16 platform entries). Docker Hub's API and the registry give the same digest. They sit in:
+    - skeleton's `docker/Dockerfile` (the dev and builder stages) and `create-project.sh`;
+    - workspace's `docker/Dockerfile`, which builds `waffle-dev`;
+    - bench's `engines/waffle/Dockerfile`.
+  - **How:** the tag was bumped first, keeping the old digest.
+    - `wfl images:pin --verify --pull` then flagged exactly the 4 Dockerfile pins as stale; every FrankenPHP pin matched.
+    - `--write` re-pinned those 4, and `--verify` is clean.
+    - `create-project.sh` keeps its pin in a shell variable, so it was set by hand to the same digest.
+    - Docker Hub's `2.10.3` tag had itself moved (rebuilt on 29 October), while the old pin still named the earlier build. That is why the pins carry digests.
+  - **`waffle-dev`:**
+    - its image was rebuilt (`wfl build waffle`);
+    - a dry run of the entrypoint's `composer install` with 2.11.2 had nothing to do;
+    - the container was then recreated (`wfl up --no-deps waffle`): every startup check passed, Composer 2.11.2 on PHP 8.5.12.
+  - **The other images:**
+    - skeleton `dev`: 179 s;
+    - skeleton `prod`: 36 s, with `docker build --target prod`. Its compose file cannot build without `WAFFLE_AUTH_SECRET` set, because compose interpolates the whole file;
+    - the bench engine: 941 s. Both builders ran `composer install` with 2.11.2 (58 packages).
+  - **The DoD sweep in the rebuilt `waffle-dev` (19:44–20:00):**
+    - `wfl dod`: 27 PASS of 27, `composer audit` clean;
+    - labs' answer key OK (54 tests, 122 assertions); sandbox `composer mago` clean.
+  - **Commits:** skeleton `38ee3e6` (with its CHANGELOG line), workspace `c3c13bd`, umbrella `6bf4c73` (bench) and `5cc5d9d` (gitlinks).
+- **The hooks:**
+  - **The cause, corrected:** only a submodule with an in-tree `.git` directory was affected: auth, async, telemetry and telemetry-otel.
+    - git exports `GIT_DIR` to a hook, and there it is the relative `.git`. The submodule wrapper's `cd ..` made it name the umbrella's repository.
+    - A `.git` file layout gets an absolute `GIT_DIR`, and `core.worktree` points back, so those hooks worked. queue's range simply had no PHP change.
+  - **The fix:** the wrappers run the script from the submodule's working tree (`168f38f`).
+  - **The regression test** `scripts/tests/test_git_hooks.py`:
+    - it builds a throwaway umbrella with one submodule of each layout, installs the hooks with the real installer and stubs `docker`;
+    - it fails on the old wrapper for the in-tree layout, for both hooks, and passes after the fix;
+    - `wfl ai:check` runs it, now with 28 script tests.
+  - **On the real repositories:**
+    - the installer refreshed the installed hooks in 29 submodules;
+    - on auth, `git hook run` now runs Mago and the tests in pre-push (`OK (253 tests, 488 assertions)`), and Mago's format check and lint in pre-commit (through a throwaway index).
+    - component-template's hooks are left as they are: they date from before the installer excluded it (DX-02), and its `.git` file layout keeps them working.
+- **The milestones:** approved. Their due date moves with the tag-date commit at checkpoint 2.
+- **The audit's quiet window** moves from Monday 23 November to Tuesday 24 or Wednesday 25, the maintainer's pick, because the maintainer is unavailable on Monday.
+  - The finders, checkpoint 2 and every later phase move by the same days, so the triage lands about 27–30 November instead of 26–28.
+  - Wave 1 itself ended three days early.
+- **Nothing pushed** (D6).
+- **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave1-composer-images/` and `project_system/Audits/Beta8/wave1-hooks/`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
