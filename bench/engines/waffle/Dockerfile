@@ -72,7 +72,7 @@ COPY skeleton/docker/frankenphp/conf.d/app.ini $PHP_INI_DIR/conf.d/
 # -----------------------------------------------------------------------------
 FROM base AS builder
 
-COPY --from=composer:2.10.3@sha256:da624c2c705d54e2f5a9bb77a5dc6c7d091711433ebefd7035672e84c2010fee /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2.11.2@sha256:919efe8e62179c71dfd31fad035fd671fe7454211c6b2aa30a10af0ab4acedba /usr/bin/composer /usr/bin/composer
 
 WORKDIR /app
 
