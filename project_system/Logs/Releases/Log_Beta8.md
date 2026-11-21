@@ -457,6 +457,30 @@ aliases: []
 - **The pilot ledger has 21 of 31 fixed.**
 - **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
 
+### 2026-11-21 (morning to night) — the full-surface audit run, and the pilot at 26 of 31
+
+- **Runtime moved to FrankenPHP 1.13.6 on PHP 8.5.13 (Caddy 2.11.9) before the audit** (the maintainer: "bump before init"): skeleton `08d4e1b`, workspace `0f28d9d`, umbrella `a24619b`. The Compose service images were re-pinned by digest (Redis 7.4.12, PostgreSQL 17.12). `wfl check:all --with-tests` passed on 27 components, igor reports 0 KO, the drain check holds, and the skeleton's production image builds. The gateway was not moved: its released `main` waits for its branch cut (D3). The composer `php` floor stays `^8.5.12`.
+- **The security lens's threat notes were refreshed** (umbrella `455a2e8`), with public advisories only.
+- **The [AUD-01] full-surface run, started the same day** (the maintainer's call, instead of Tue 24 or Wed 25):
+  - **Scope:** 24 repositories plus the gateway, with the agentic, WebAuthn and calibration units, under the economy profile (verifiers and triager at high effort).
+  - **Calibration:** 3 of 4 known defects found, as in the pilot.
+  - **Finders and verification:** 26 finders raised 196 candidates. All 196 were verified blind (185 confirmed, 10 plausible, 1 refuted), and every HIGH got a verifier of its own.
+  - **Triage:** after merging, **177 findings (0 CRITICAL, 5 HIGH, 44 MEDIUM, 93 LOW, 35 INFO)**. `wfl audit:check` is clean. The proposal: 78 MUST, 7 SHOULD, 92 COULD.
+  - **Decisions:** none yet. They are the maintainer's.
+  - **Cost:** about 8.6 M tokens.
+  - **Evidence:** local, git-ignored, in `project_system/Audits/Beta8/release-audit/`.
+- **Pilot findings recorded today (afternoon to night):**
+  - **S-B3-05 (LOW, S):** queue `590e484`, umbrella `d1559ef`.
+  - **M-api-async-09 (LOW, S):** serializer `36e3edb`, with utils `961831a` and `2fff09f`, and openapi `1926f6b`; umbrella `c4b755e`.
+    - The first version, `2543674`, hid an author's mistake: an abstract `#[Dto]` class was dropped from the build silently. The skeptic caught it, and the rework keeps that error loud.
+  - **M-api-async-05 (LOW, S):** queue `5d21a87`. Follow-up: queue `48076a5`.
+  - **M-api-async-13 (LOW, S):** queue `24f6a73`. Follow-up: queue `87c11a1`, umbrella `e127c20`.
+  - **S-B2-02 (LOW, M):** queue `57665b0`, workspace `cfad6e0`. Envelope signing is optional, the maintainer's choice for beta8. Follow-up: queue `156c5c9`, workspace `0fcbe0c`, umbrella `344c55d`.
+- **The pilot ledger has 26 of 31 fixed.** The other five wait on the maintainer:
+  - **M-api-async-06, -07, -14 and -15:** to re-sign as post-v1 (D9).
+  - **S-B1-08:** waits for private vulnerability reporting in the public repositories.
+- **Nothing pushed** (D6).
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
