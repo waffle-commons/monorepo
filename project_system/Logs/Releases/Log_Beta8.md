@@ -443,6 +443,20 @@ aliases: []
 - **The pilot ledger has 18 of 31 fixed.** Residuals outside the pilot's repositories are carried to the full-surface run.
 - **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
 
+### 2026-11-21 17:45–20:30 CET — S-B3-04, S-B2-10 and M-api-async-10 recorded
+
+- The maintainer: "go with your recommendations", then "proceed with your recommendations". Tests first for each fix; each recorded only on HOLDS from its official verifier and a skeptic (one skeptic covered all three).
+- **S-B3-04 (LOW, S): recorded** at queue `546e4e2`; documentation `ecf03a7`, umbrella `023180c`.
+  - **Known limit kept** (the maintainer's call): `acknowledge()` and `release()` return nothing, so `queue:work` cannot see a settle that did nothing. Carried to the FRZ-01 BC review; changing it means a contracts signature change.
+- **S-B2-10 (LOW, S; merges M-api-async-11): recorded** at serializer `192db97`, with utils `f5638b6` (`File\PhpLint`). Follow-up on both agents' residuals: serializer `9e0d93c` (a lint refusal reported and tested).
+- **M-api-async-10 (LOW, M; kept whole, D9): recorded** at serializer `192db97`, with utils `5a9cb8c` (`File\AtomicFile`) adopted by console `9e97dde`, openapi `9624c29`, data `7e43062` and cache `01dd9a5`; umbrella `aa1de0c`.
+  - data and cache now require `waffle-commons/utils`, inside the perimeter.
+  - The first fix-check answered FAILS: a verification that throws left a temporary file. Corrected in utils `e0475e2` and data `363fa80`, umbrella `ff54198`; the re-check answers HOLDS. Follow-up: utils `5ca4e18`, serializer `ec00b9e`, umbrella `02c5fae`.
+  - **Found while correcting it:** `frankenphp php-cli -l` runs the file instead of linting it. The shared lint refuses that binary, so the code generators fail closed unless run with the `php` CLI (serializer README).
+- **At push time:** utils goes first; then the utils lock entry is refreshed in serializer, console, openapi, data and cache, whose locks still pin utils at its beta7 commit.
+- **The pilot ledger has 21 of 31 fixed.**
+- **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
