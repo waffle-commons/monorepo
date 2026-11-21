@@ -368,6 +368,23 @@ aliases: []
 - **Umbrella:** `d9fa729` and `c8bc6e4` (the queue gitlink). Nothing pushed (D6).
 - **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/`, and the verdict files in `project_system/Audits/Beta8/pilot/verdicts/`.
 
+### 2026-11-21 03:40–05:30 CET — Wave 2A day 1, continued: S-B3-07 recorded, S-B1-04, S-B3-02, S-B2-03
+
+- The maintainer: "go with your recommendations" (the residual decisions offered at 03:40).
+- **Decisions on the residuals:** S-B2-04's residual is kept as it is and measured again once S-B2-01, S-B2-05 and S-B1-03 have landed. The residuals outside the pilot's repositories go to the full-surface run.
+- **S-B3-07 (LOW, S): recorded.** On `61ef284` both agents answer HOLDS: `wfl audit:fixed … S-B3-07 queue@61ef284defac --run pilot`. Its docblocks and the queue reference then say what the fix restores: queue `f85d49d`, documentation `9ad1a46`, umbrella `8b3e0e7`.
+- **S-B1-04 (LOW, S): fixed and recorded.** The tests were changed first and failed on the audited code. serializer `938bd48`, documentation `16a6120`, umbrella `d1157d6`; both agents answer HOLDS: `wfl audit:fixed … S-B1-04 serializer@938bd4883e09 --run pilot`.
+  - It changes behaviour for applications, recorded under `Changed` in serializer's CHANGELOG: only a validation exception gives a 422 its own message (RFC-011).
+  - The skeptic found that the docs promised more than the error handler does; corrected in serializer `063d10e`, documentation `00301e2`, umbrella `0ff248e`.
+- **S-B3-02 (MEDIUM, M; merges M-api-async-12): fixed and recorded.** The tests came first and failed on the audited code. queue `694e100`, documentation `ba1684f`, umbrella `cb2ba86`; the queue and workspace DoDs pass. Both agents answer HOLDS: `wfl audit:fixed … S-B3-02 queue@694e1008ad73 --run pilot`.
+  - It adds public surface for the freeze's BC review, all additive: `QueueObservers` (the optional last parameter of both Redis classes), `EnvelopeCodec::read()`, `Envelope\Unreadable` and `Envelope\Enum\UnreadableReason`, and a direct `psr/log` requirement.
+  - The skeptic's residuals were acted on after the recording, in follow-up commits: queue `ae8ca75`, workspace `5a3c36a` (the demo worker now passes its logger), documentation `967f9bc`, umbrella `61d6277`. The skeptic checks them again.
+- **S-B2-03 (LOW, S; merges M-api-async-08): fixed, corrected after its fix-check.**
+  - The first version (serializer `0b9af0f`, documentation `a87a2b4`, umbrella `fea1c51`) removed the per-value cost, but the skeptic measured a new cost on common requests, a behaviour change and a public class too open for the freeze. The official verifier on it was stopped before it wrote a verdict.
+  - The correction (serializer `7d02a87`, documentation `4d4b1f8`, umbrella `22e797c`) is a per-lookup memo, internal and worker-safe. The skeptic now answers HOLDS: the per-value cost is gone, common requests cost what they did before, and the behaviour is unchanged. The official verifier is running; S-B2-03 is recorded only on its HOLDS.
+- **The pilot ledger has 6 of 31 fixed** (S-B1-02, S-B1-04, S-B1-07, S-B2-04, S-B3-02, S-B3-07).
+- **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
