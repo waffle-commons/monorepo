@@ -417,6 +417,19 @@ aliases: []
 - **For the maintainer** (decisions, not taken): whether the queue-name rule is stated in contracts before the freeze (so that `queue:work` and `testing`'s in-memory queue apply it too); whether a list-element error carries its full nesting path, which changes the generated normalizers' signature.
 - **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
 
+### 2026-11-21 11:30–14:00 CET — the maintainer's two calls; S-B2-01 and S-B1-01 recorded
+
+- The maintainer: "go with your recommendations" on the two decisions offered at 11:30.
+  - **The portable queue name is in the contracts:** `QueueDispatcherInterface::QUEUE_NAME_PATTERN` (additive), which the Redis Streams driver, `queue:work --queue` (a usage error, exit 64) and `testing`'s in-memory queue apply. contracts `a68786e`, queue `a4aa229`, console `330c9be`, testing `5c16064`, documentation `f003867`, umbrella `08b0e65`. Five DoDs pass.
+  - **List-element errors keep naming the field only**; the generated normalizers' signature is unchanged.
+- **S-B2-01 (MEDIUM, M; merges S-B3-01): fixed and recorded.** Tests first, one against the real Redis. queue `028ce8a`, console `c9f373d`, documentation `bb9ed94`, umbrella `dd18182`.
+  - The official verifier ran real worker processes under a supervisor loop: the parent code loops, the fix gives up after the attempt limit. Both agents answer HOLDS: `wfl audit:fixed … S-B2-01 queue@028ce8a0c80b --run pilot`.
+  - Follow-up on both agents' residuals (the dead-letter reason, the guidance on the claim idle time): console `4b7f221`, queue `0307cb1`, documentation `3161f13`.
+- **S-B1-01 (LOW, S; merges S-B2-12): fixed and recorded,** within the decided scope (documentation and fixtures). Tests first. utils `708711c`, serializer `0087d12`, documentation `68925c5`, umbrella `1308315`. Both agents answer HOLDS: `wfl audit:fixed … S-B1-01 serializer@0087d12d76f1 --run pilot`.
+  - Follow-up on both agents' residuals (utils' own fixture, a stricter test, one more line of guidance): utils `f3e18ef`, serializer `04d16c0`; the umbrella pins both follow-ups at `1d2fb9f`.
+- **The pilot ledger has 14 of 31 fixed.** Residuals outside the pilot's repositories are carried to the full-surface run.
+- **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
