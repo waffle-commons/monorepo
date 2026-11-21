@@ -402,6 +402,21 @@ aliases: []
 - **New public surface for the freeze's BC review (FRZ-01)**, all additive: `EnvelopeCodec::encodeForDispatch()` and its payload limits; `StreamOptions::$unreadableMaxLength`; `RedisFailedMessageStore::$retentionSeconds`; `QueueException::outOfBounds()` and `setAsideTransport()`; the `queue:failed` command.
 - **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
 
+### 2026-11-21 08:00–11:30 CET — Wave 2A day 1, continued: S-B2-09, S-B1-06 and M-api-async-01 recorded
+
+- **S-B2-09 (LOW, M): recorded.** Both agents answer HOLDS on `queue@37e6e08`: `wfl audit:fixed … S-B2-09 queue@37e6e08b8d27 --run pilot`.
+  - Follow-ups on both agents' residuals: queue `5275143` (a bounded trim), console `f40450d` (stricter options), documentation `23f7a8d`, umbrella `992f376`.
+  - That follow-up's own re-check found a regression in it (the command refused the application's verbosity flags); fixed in console `d251830`, documentation `2d416fc`, umbrella `c90e541`.
+- **S-B1-06 (LOW, S; merges S-B2-08 and M-api-async-02): fixed, corrected, recorded.**
+  - The first version (queue `4a57d38`, documentation `27e9fc3`, umbrella `4faf59c`) moved a key; its skeptic showed that a rolling upgrade would lose data, and its official verifier was stopped before it wrote a verdict.
+  - The correction (queue `236923c`, documentation `803ffcb`, umbrella `f8efd16`) keeps the key layout and reserves a name instead, so no migration is needed. The skeptic also found a case that stopped the worker in a loop; it is set aside now.
+  - Both agents answer HOLDS on `236923c`: `wfl audit:fixed … S-B1-06 queue@236923c4c1b2 --run pilot`. Follow-up on the verifier's residuals: queue `c1c4f77`, documentation `937481d`, umbrella `e600652`.
+  - **Breaking for applications**, recorded as such in queue's CHANGELOG: queue names keep to `[A-Za-z0-9._-]`, at most 200 characters, and `failed` is reserved.
+- **M-api-async-01 (MEDIUM, M): fixed and recorded.** The tests came first. serializer `c4a4650`, umbrella `fba3c4a`; both agents answer HOLDS: `wfl audit:fixed … M-api-async-01 serializer@c4a465054a65 --run pilot`. Docs follow-up: serializer `0a48ea8`, documentation `cf626b9`, umbrella `46e2caf`.
+- **The pilot ledger has 12 of 31 fixed.**
+- **For the maintainer** (decisions, not taken): whether the queue-name rule is stated in contracts before the freeze (so that `queue:work` and `testing`'s in-memory queue apply it too); whether a list-element error carries its full nesting path, which changes the generated normalizers' signature.
+- **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
