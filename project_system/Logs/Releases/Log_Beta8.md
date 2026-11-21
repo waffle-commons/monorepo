@@ -353,6 +353,21 @@ aliases: []
 - **Nothing pushed** (D6).
 - **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave1-composer-images/` and `project_system/Audits/Beta8/wave1-hooks/`.
 
+### 2026-11-21 02:40–03:40 CET — Wave 2A day 1: S-B2-04 and S-B3-07, settled test first
+
+- The maintainer: "go with your recommendations" (start Wave 2A with the two PLAUSIBLE findings, test first).
+- **S-B2-04 (MEDIUM, S): confirmed.** Its regression test fails on the audited code against the dev stack's Redis 7.4.10, and a control run with `redis-cli` isolates the cause. Fixed in queue `c35dd82`.
+  - Fix-check: the official `finding-verifier` and an independent skeptic both answer HOLDS. Recorded: `wfl audit:fixed 0.1.0-beta8 S-B2-04 queue@c35dd82b3f30 --run pilot`, so the pilot ledger has 3 of 31 fixed.
+  - One residual is introduced by the fix: a cost per receive that grows with the pending list. Decision (2026-11-21, on the recommendation): keep the fix, measure again once S-B2-01, S-B2-05 and S-B1-03 have landed, and change the method only if the measurement asks for it.
+- **S-B3-07 (LOW, S): confirmed.** Its regression test fails on the audited code. Fixed in queue `2b99fd7`.
+  - The fix marks one method `#[WorkerSafe]` (igor 0.11.0 grades the change it makes on a leased client, which it undoes before the lease goes back), and queue's guard now permits igor's attribute namespace, as data's does.
+  - **The first fix-check did not hold.** The skeptic showed that the fix broke one client configuration it was meant to protect, and the first regression test could not see it. Corrected in queue `61ef284`, with two more regression tests that fail on `2b99fd7`. The official verifier on `2b99fd7` was stopped before it wrote a verdict.
+  - On `61ef284` the skeptic answers HOLDS WITH RESIDUALS. The official verifier is running; S-B3-07 is recorded only on its HOLDS.
+  - The residuals outside this finding's scope go to the full-surface run (data and cache are in its scope).
+- **Gates:** queue's DoD passes at `61ef284` (Mago clean, PHPUnit OK, coverage 97.93 %, igor 0 KO, no advisories).
+- **Umbrella:** `d9fa729` and `c8bc6e4` (the queue gitlink). Nothing pushed (D6).
+- **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/`, and the verdict files in `project_system/Audits/Beta8/pilot/verdicts/`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
