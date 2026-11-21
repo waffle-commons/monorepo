@@ -385,6 +385,23 @@ aliases: []
 - **The pilot ledger has 6 of 31 fixed** (S-B1-02, S-B1-04, S-B1-07, S-B2-04, S-B3-02, S-B3-07).
 - **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
 
+### 2026-11-21 05:30–08:00 CET — Wave 2A day 1, continued: S-B2-03, S-B2-07, M-api-async-03 recorded; S-B2-09
+
+- **S-B3-02's follow-ups:** a second re-check found one more LOW residual of the follow-up itself, fixed in queue `0718258`, documentation `64f32c3`, umbrella `ba52b21`.
+- **S-B2-03 (LOW, S): recorded.** On the corrected `7d02a87` both agents answer HOLDS: `wfl audit:fixed … S-B2-03 serializer@7d02a87af5c8 --run pilot`. The verifier counted the reads before and after the fix and measured the common requests back at their audited cost.
+- **S-B2-07 (LOW, S; merges S-B3-06): fixed and recorded.** The tests came first. queue `ed2c94f`, documentation `552c3d0`, umbrella `92aa65b`; both agents answer HOLDS: `wfl audit:fixed … S-B2-07 queue@ed2c94f29e21 --run pilot`.
+  - Both agents found the same new LOW residual in the fix's own scope; corrected after the recording in queue `62b31be`, documentation `aa96e74`, umbrella `80f750f`, then checked again by the skeptic: it holds.
+- **M-api-async-03 (LOW, S): fixed and recorded.** Tests first. serializer `57b73c6`, then queue's half in `62b31be`.
+  - The first fix-check failed for a missing regression test on queue's half, and the skeptic found two more frames the fix could reach. Corrected in serializer `99fcbc4` and queue `c645d53`, umbrella `ce4ca12`; both agents then answer HOLDS: `wfl audit:fixed … M-api-async-03 serializer@99fcbc4cb550 --run pilot`.
+  - The verdict's fix line named two repositories; it was split into the parsed `fix:` line and an `also verified:` line, its content unchanged, so `audit:fixed` could read it.
+  - One residual, in a third-party extension's frame, is carried to the full-surface run; a further one in queue's set-aside was closed in queue `37e6e08`.
+- **S-B2-09 (LOW, M): fixed, its fix-check running.** The maintainer chose (2026-11-21) that both parts land in beta8, so the BC review sees their final shape.
+  - The retention half: queue `37e6e08`, documentation `6daaa71`, umbrella `92479f1`.
+  - The console half, the new `queue:failed` command: console `0797452`, workspace `0e5e357` (registered on the worker's store), documentation `80f0d77`, umbrella `6786614`. The console, queue and workspace DoDs pass.
+- **The pilot ledger has 9 of 31 fixed.**
+- **New public surface for the freeze's BC review (FRZ-01)**, all additive: `EnvelopeCodec::encodeForDispatch()` and its payload limits; `StreamOptions::$unreadableMaxLength`; `RedisFailedMessageStore::$retentionSeconds`; `QueueException::outOfBounds()` and `setAsideTransport()`; the `queue:failed` command.
+- **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
