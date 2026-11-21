@@ -430,6 +430,19 @@ aliases: []
 - **The pilot ledger has 14 of 31 fixed.** Residuals outside the pilot's repositories are carried to the full-surface run.
 - **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
 
+### 2026-11-21 14:00–17:30 CET — M-api-async-04, S-B2-05, S-B1-03 and S-B1-05 recorded
+
+- The maintainer: "go with your recommendations" (carry on both lines). Every fix below came with its tests first; each was recorded only on HOLDS from its official verifier and a skeptic (one skeptic covered two small fixes at a time).
+- **M-api-async-04 (LOW, S): recorded** at serializer `6119373`. Follow-ups: serializer `55a92ed` (a boundary test), documentation `58c7449` (a status code the reference had wrong).
+- **S-B2-05 (LOW, S): recorded** at queue `a8109ac`. Follow-up: queue `3cfd00a`. Umbrella `a21e7a1` pins both follow-ups.
+- **S-B1-03 (LOW, S; merges S-B2-06 and S-B3-03): recorded** at queue `cb139ce`, with contracts `c9d44b4` (a behaviour guard, no signature change) and S-B1-06's `236923c`; documentation `b099515`, umbrella `3576f0c`. Part of the proposed fix is left to S-B3-04, which has its own trigger; both agents found the claim closed without it.
+- **S-B1-05 (LOW, S; merges S-B2-11): recorded** at serializer `b23421a`, documentation `508dd3e`, umbrella `ff5b2df`. Follow-up on both agents' residuals: serializer `4c6f389`, documentation `f4daf4e`, umbrella `b316a00`.
+  - **For applications:** a compiled serializer build made before this release is not loaded until it is rebuilt (the CHANGELOG says so).
+- **A regression from this wave, found by S-B1-03's two agents:** a part of S-B2-01's fix could be driven to hold workers for a long time. Corrected in queue `0d3a7a4`, with a bound added in console `42d2f03`; umbrella `948a8f7`. The skeptic's re-check answers HOLDS.
+- A background process left by an agent stopped earlier in the day was found running in the dev container and stopped.
+- **The pilot ledger has 18 of 31 fixed.** Residuals outside the pilot's repositories are carried to the full-surface run.
+- **Nothing pushed** (D6). **Evidence** (local, git-ignored): `project_system/Audits/Beta8/wave2a-fix-checks/` and `pilot/verdicts/`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
