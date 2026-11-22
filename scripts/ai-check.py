@@ -11,6 +11,8 @@ What it checks:
   runtimes    no opencode / Antigravity left in the live files (history excluded)
   plugins     the repo marketplace, the vendored mattpocock-skills pin and curation
   settings    .claude/settings.json enables what the marketplace lists
+  mcp pin     the PostgreSQL MCP launcher installs only from its lockfile (npm ci --ignore-scripts,
+              no npx), and every package in that lockfile has a sha512 integrity
   scripts     scripts/tests/test_*.py, the unit tests of the wfl helpers, pass
   claude      `claude plugin validate --strict` + `claude plugin test` (skipped with
               --no-claude or when the CLI is absent, e.g. in CI)
@@ -273,6 +275,13 @@ if os.path.isfile(settings):
         err(settings, f'invalid JSON ({e})')
 else:
     notes.append(f'{settings} not present yet (apply the team settings)')
+
+# --- mcp pin ------------------------------------------------------------------------
+sys.path.insert(0, os.path.join(ROOT, 'scripts', 'mcp'))
+import pin_check  # noqa: E402  (scripts/mcp/pin_check.py)
+
+for problem in pin_check.check():
+    err('scripts/mcp/postgres', problem)
 
 # --- script tests -------------------------------------------------------------------
 if os.path.isdir('scripts/tests'):
