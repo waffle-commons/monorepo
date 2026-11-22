@@ -34,6 +34,7 @@ import {
   withRecords,
 } from './evidence'
 import { isSecretPath, verdictOf } from './guard'
+import type { GuardContext } from './guard'
 import {
   backgrounded,
   dropped,
@@ -81,6 +82,9 @@ const RUNS_DOD = /(^|[\s/;&|(])(wfl|dod\.sh)\b[^;&|]*\bdod\b|scripts\/dod\.sh/
 
 /** How often the local-only count and the backup age are read. */
 const LOCAL_GAP_MS = 5 * 60_000
+
+/** How often the secret files under the umbrella are listed again, for the guard's glob and recursive-read rules. */
+const SECRET_SCAN_GAP_MS = 10 * 60_000
 
 /** Where the store keeps the DoD history across sessions. */
 const HISTORY_KEY = 'dodHistory'
@@ -143,6 +147,12 @@ const local: {
   runningCommands: number
   /** The redraw timer, alive only while a command runs or lingers. */
   pulseTimer: Timer | undefined
+  /** The person's home folder, once asked; empty when unset. */
+  home: string | undefined
+  /** The secret files under the umbrella, absolute, from the last scan; undefined before the first. */
+  secretFiles: readonly string[] | undefined
+  /** When the secret files were last scanned (clock ms). */
+  secretsScannedAt: number
 } = {
   rootPromise: undefined,
   refreshing: undefined,
@@ -162,6 +172,39 @@ const local: {
   commands: 0,
   runningCommands: 0,
   pulseTimer: undefined,
+  home: undefined,
+  secretFiles: undefined,
+  secretsScannedAt: -SECRET_SCAN_GAP_MS,
+}
+
+/** The person's home folder, asked once; undefined when unset. */
+async function homeOf($: EngineInterface): Promise<string | undefined> {
+  if (local.home === undefined) local.home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
+  return local.home === '' ? undefined : local.home
+}
+
+/** Lists the secret files under the umbrella by name (never their content): a recursive read or a glob that reaches one is refused. */
+async function scanSecrets($: EngineInterface, root: string): Promise<void> {
+  const argv = [
+    'find', root, '-maxdepth', '6', '(', '-name', 'vendor', '-o', '-name', 'node_modules', '-o', '-name', '.git', ')', '-prune', '-o', '-type', 'f',
+    '(', '-name', '.env*', '-o', '-name', '*.pem', '-o', '-name', '*.key', '-o', '-name', '*.p12', '-o', '-name', '*.pfx', '-o', '-name', '*.jks',
+    '-o', '-name', '*.keystore', '-o', '-name', 'id_*', '-o', '-name', 'auth.json', '-o', '-name', '.npmrc', ')', '-print',
+  ]
+  const { stdout } = await $.process.run(argv, { cwd: root, timeoutMs: 20_000 })
+  local.secretFiles = stdout.split('\n').filter(line => line.startsWith(`${root}/`) && isSecretPath(line))
+}
+
+/** What the Bash guard knows of the machine; a stale scan is renewed in the background. */
+async function guardContextOf($: EngineInterface, root: string | undefined): Promise<GuardContext> {
+  const home = await homeOf($)
+  if (root !== undefined) {
+    const now = await $.clock.now()
+    if (now - local.secretsScannedAt >= SECRET_SCAN_GAP_MS) {
+      local.secretsScannedAt = now
+      void scanSecrets($, root).catch(ignoreFailure)
+    }
+  }
+  return { root, home, secretFiles: root === undefined ? [] : local.secretFiles }
 }
 
 /** Work started without awaiting (a refresh, a /dod run) reports nothing when it fails. */
@@ -785,12 +828,13 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const root = await rootOf($)
+    const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
     if (root !== undefined) {
-      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag)
+      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag, context)
       if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
     } else if (local.options.secretScan) {
       // Outside the umbrella only the secret-file rule applies.
-      const verdict = verdictOf(e.command, 0, true, false)
+      const verdict = verdictOf(e.command, 0, true, false, '', context)
       if (verdict !== undefined && /holds secrets/.test(verdict)) return { deny: `${PLUGIN}: ${verdict}` }
     }
 
