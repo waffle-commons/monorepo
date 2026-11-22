@@ -1,0 +1,9 @@
+{
+  "name": "waffle-commons-mcp-postgres",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pins the PostgreSQL MCP server and its whole dependency tree for scripts/mcp/postgres.sh (npm ci --ignore-scripts).",
+  "dependencies": {
+    "@henkey/postgres-mcp-server": "1.0.7"
+  }
+}
