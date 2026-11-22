@@ -189,6 +189,32 @@ function signs(on: On, world: World, files: Record<string, string>, seen: { argv
 const AUDIT_PANE = { ...PANE, plugin: 'waffle-cockpit', requestId: 'waffle-audit', props: { ...PANE.props, title: 'Release audit' } }
 
 describe('the /audit pane', () => {
+  test('a full-surface ledger (177 findings, long fields) draws its picker and the first finding', async ($, on) => {
+    // The beta8 run's ledger: the pane opened with 177 findings and drew nothing.
+    const long = (id: string, n: number) => `${id} \`code\` \$x → "quoted" ${'word '.repeat(n)}`.trim()
+    const many = Array.from({ length: 177 }, (_, i) => {
+      const id = `${i < 69 ? 'S' : 'M'}-A${String(i % 14).padStart(2, '0')}-${String(i).padStart(2, '0')}`
+      return { ...finding(id, ['HIGH', 'MEDIUM', 'LOW', 'INFO'][i % 4] ?? 'LOW'), title: long(id, 30), summary: long(id, 110), fix: long(id, 65) }
+    })
+    const files: Record<string, string> = { [LEDGER_PATH]: ledgerText(...many) }
+    inUmbrella(on, { auditStatus: statusJson('decisions'), files })
+    await $.session.start(SESSION)
+
+    const { text } = await $.command.run(commandOf('audit', '0.1.0-beta8'))
+    expect(text).toContain('177 finding(s), 0 decided')
+
+    const ui = await $.ui.mount(AUDIT_PANE)
+    expect((await ui.find({ type: 'Text', text: /177 finding\(s\)/ }))?.text).toContain('decided 0/177')
+    expect(await ui.find({ type: 'Select', key: 'audit-finding' })).toBeDefined()
+    expect(await ui.find({ type: 'Select', key: 'audit-page' })).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: / · HIGH · / }))?.text).toContain('HIGH')
+
+    // The last page (121–177, most severe first: LOW then INFO here) selects its first undecided finding.
+    await $.ui.select({ plugin: 'waffle-cockpit', key: 'audit-page', value: 'p3' })
+    expect((await ui.find({ type: 'Text', text: /^[SM]-A\d\d-\d+ · LOW · / }))?.text).toContain('LOW')
+    expect((await ui.find({ type: 'Select', key: 'audit-page' }))?.props.value).toBe('p3')
+  })
+
   test('without a run it says so and opens nothing', async ($, on) => {
     const world = inUmbrella(on)
     await $.session.start(SESSION)

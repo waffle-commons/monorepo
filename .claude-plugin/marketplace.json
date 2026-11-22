@@ -1,7 +1,9 @@
 {
   "name": "waffle-commons",
   "description": "The waffle-commons repository's own Claude Code plugins: the waffle-cockpit mod and a pinned, curated copy of Matt Pocock's engineering skills.",
-  "owner": { "name": "Waffle-Commons" },
+  "owner": {
+    "name": "Waffle-Commons"
+  },
   "plugins": [
     {
       "name": "waffle-cockpit",

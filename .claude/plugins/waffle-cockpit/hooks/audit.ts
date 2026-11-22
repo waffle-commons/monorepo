@@ -149,6 +149,36 @@ export function firstOf(findings: readonly AuditFinding[]): AuditFinding | undef
   return findings.find(f => f.decision === '') ?? findings[0]
 }
 
+/** The most options a `Select` takes (the engine refuses a tree with more): the picker pages past it. */
+export const PICKER_LIMIT = 64
+
+/** How many findings one page of the picker holds, when the ledger holds more than PICKER_LIMIT. */
+export const PAGE_SIZE = 60
+
+/** One page of the picker: its findings, in the ledger's order, and the line the page select shows. */
+export type AuditPage = { value: string; label: string; findings: AuditFinding[] }
+
+/**
+ * The picker's pages: one page holding every finding when they fit a `Select`, else pages of PAGE_SIZE in the
+ * same order (most severe first), each labelled with its range, its severities and how many wait for a decision.
+ */
+export function pagesOf(findings: readonly AuditFinding[]): AuditPage[] {
+  if (findings.length <= PICKER_LIMIT) return [{ value: 'p1', label: 'all', findings: [...findings] }]
+  const pages: AuditPage[] = []
+  for (let start = 0; start < findings.length; start += PAGE_SIZE) {
+    const slice = findings.slice(start, start + PAGE_SIZE)
+    const severities = [...new Set(slice.map(f => f.severity))].join('/')
+    const open = slice.filter(f => f.decision === '').length
+    pages.push({ value: `p${pages.length + 1}`, label: `${start + 1}–${start + slice.length} · ${severities} · ${open} undecided`, findings: slice })
+  }
+  return pages
+}
+
+/** The page that holds a finding (the first page when none does). */
+export function pageOf(pages: readonly AuditPage[], id: string): AuditPage | undefined {
+  return pages.find(page => page.findings.some(f => f.id === id)) ?? pages[0]
+}
+
 /** The picker's line for a finding: id, severity, decided or not, title. */
 export function optionLabelOf(finding: AuditFinding): string {
   return `${finding.id}  ${finding.severity.padEnd(8)} ${finding.decision === '' ? '○' : '●'}  ${finding.title}`

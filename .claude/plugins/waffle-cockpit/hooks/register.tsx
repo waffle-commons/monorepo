@@ -14,6 +14,8 @@ import {
   firstOf,
   notStarted,
   optionLabelOf,
+  pageOf,
+  pagesOf,
   requiresAudit,
 } from './audit'
 import { applyLine, emptyRun, excerptOf, LineSplitter, summaryOf } from './dod'
@@ -1173,6 +1175,9 @@ export const register: Register = (on, options) => {
 
     const decided = view.findings.filter(f => f.decision !== '').length
     const finding = view.findings.find(f => f.id === view.selected)
+    // A Select takes at most 64 options: past that the picker pages, and the page follows the selected finding.
+    const pages = pagesOf(view.findings)
+    const page = pageOf(pages, view.selected)
     const toneOf = (severity: string) => (severity === 'CRITICAL' ? 'red' : severity === 'HIGH' ? 'yellow' : undefined)
     const select = (id: string) =>
       void update($, auditView, was => {
@@ -1180,6 +1185,12 @@ export const register: Register = (on, options) => {
         const picked = was.findings.find(f => f.id === id)
         return picked === undefined ? was : { ...was, selected: id, choice: choiceOf(picked.proposal), reason: '', residual: '', message: '' }
       }).catch(ignoreFailure)
+    // Turning the page selects its first undecided finding (else its first).
+    const turn = (value: string) => {
+      const target = pages.find(p => p.value === value)
+      const first = target === undefined ? undefined : (target.findings.find(f => f.decision === '') ?? target.findings[0])
+      if (first !== undefined) select(first.id)
+    }
     const choose = (value: string) =>
       void update($, auditView, was =>
         was === null || !isChoice(value)
@@ -1193,8 +1204,11 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         <Text bold>{`Release audit ${view.version} (${view.run}) · ${view.findings.length} finding(s) · decided ${decided}/${view.findings.length}`}</Text>
         {view.findings.length === 0 && <Text dimColor>The ledger holds no finding: nothing to decide.</Text>}
-        {view.findings.length > 0 && (
-          <Select key="audit-finding" label="Finding " options={view.findings.map(f => ({ value: f.id, label: optionLabelOf(f) }))} value={view.selected} onSelect={select} />
+        {pages.length > 1 && page !== undefined && (
+          <Select key="audit-page" label="Page " options={pages.map(p => ({ value: p.value, label: p.label }))} value={page.value} onSelect={turn} />
+        )}
+        {page !== undefined && page.findings.length > 0 && (
+          <Select key="audit-finding" label="Finding " options={page.findings.map(f => ({ value: f.id, label: optionLabelOf(f) }))} value={view.selected} onSelect={select} />
         )}
         {finding !== undefined && (
           <Box flexDirection="column">
