@@ -195,6 +195,11 @@ export type GuardContext = {
    * the refusal for a file it may not write, absolute, or undefined. Undefined: no confinement.
    */
   writeScope?: (path: string) => string | undefined
+  /**
+   * The scripts a folder's `composer.json` declares, by the folder on the host (absolute), or
+   * undefined when it cannot be read: `composer <script>` runs only the documented scripts and these.
+   */
+  composerScripts?: (folder: string) => readonly string[] | undefined
 }
 
 /** How deep the guard is in a command line, where it runs, and what it knows. */
@@ -442,22 +447,48 @@ export const PROCESS_INPUT = '\u{E006}'
  */
 export const LOOP_VALUE = '\u{E007}'
 
+/**
+ * Stands in a word for the variable of a `for` loop over `$(scripts/list-components.sh)`, the
+ * umbrella's own list of its components (AGENTS.md §4): one component folder name. It names a folder
+ * like `LOOP_VALUE`, and a reader may take a file under it whose name is spelled out
+ * (`cat /r/$c/composer.json`); anywhere else it counts as `DYNAMIC`.
+ */
+export const COMPONENT_VALUE = '\u{E009}'
+
 /** Whether a word holds an expansion the guard cannot read, a read-only substitution included. */
-const isDynamic = (word: string) => /[\u{E000}\u{E002}\u{E006}\u{E007}]/u.test(word)
+const isDynamic = (word: string) => /[\u{E000}\u{E002}\u{E006}\u{E007}\u{E009}]/u.test(word)
 
 /** Whether a word holds an expansion the guard cannot read, not counting a read-only substitution. */
-const isUnknown = (word: string) => /[\u{E000}\u{E006}\u{E007}]/u.test(word)
+const isUnknown = (word: string) => /[\u{E000}\u{E006}\u{E007}\u{E009}]/u.test(word)
 
 /** Whether a word is a folder a loop's variable completes after a literal path (`/r/$c`): it can be no option and no other word. */
 const isLoopFolder = (word: string) => {
-  const at = word.indexOf(LOOP_VALUE)
+  const at = word.includes(LOOP_VALUE) ? word.indexOf(LOOP_VALUE) : word.indexOf(COMPONENT_VALUE)
   const slash = word.indexOf('/')
   return at !== -1 && slash !== -1 && slash < at && !word.startsWith('-') && !/[\u{E000}\u{E002}\u{E006}]/u.test(word)
 }
 
+/**
+ * Whether a reader's word names a file under one component of a `list-components.sh` loop, as
+ * `<literal folder>/$c/<literal path>`: the file's name is spelled out, and no secret file the scan
+ * knows matches it, or sits under it, whatever folder the component is.
+ */
+function isComponentRead(word: string, ctx: Ctx): boolean {
+  const at = word.indexOf(COMPONENT_VALUE)
+  if (at === -1 || word.indexOf(COMPONENT_VALUE, at + 1) !== -1 || word.startsWith('-') || /[\u{E000}\u{E001}\u{E002}\u{E006}\u{E007}]/u.test(word)) return false
+  const before = word.slice(0, at)
+  const after = word.slice(at + 1)
+  if (!before.endsWith('/') || !/^\/[^*?[\]{}]*[^/*?[\]{}.][^/*?[\]{}]*$/.test(after) || isGlob(before)) return false
+  const folder = absoluteOf(before, ctx)
+  const secrets = ctx.guard.secretFiles
+  if (folder === undefined || secrets === undefined) return false
+  const reach = new RegExp(`^${regexLiteral(folder === '/' ? '' : folder)}/.+${regexLiteral(after)}(/|$)`)
+  return !secrets.some(file => reach.test(file))
+}
+
 /** A word as the person would read it in a refusal. */
 const shown = (word: string) =>
-  word.replaceAll(REDIRECT, '').replaceAll(DYNAMIC, '$…').replaceAll(LITERAL_SUBSTITUTION, '$(…)').replaceAll(PROCESS_INPUT, '<(…)').replaceAll(LOOP_VALUE, '$…')
+  word.replaceAll(REDIRECT, '').replaceAll(DYNAMIC, '$…').replaceAll(LITERAL_SUBSTITUTION, '$(…)').replaceAll(PROCESS_INPUT, '<(…)').replaceAll(LOOP_VALUE, '$…').replaceAll(COMPONENT_VALUE, '$…')
 
 /** The git subcommands whose output a substitution may take as a literal. */
 const LITERAL_GIT = new Set(['rev-parse', 'log'])
@@ -880,7 +911,7 @@ function substituted(body: string, name: string, value: string): string {
  * expanded or globbed word, a body that sets NAME, too many iterations) stays as it is, and its
  * `$NAME` fails closed where a guarded command reads it.
  */
-export function unrolledLoops(line: string, depth = 0): string {
+export function unrolledLoops(line: string, depth = 0, isLister: (word: string) => boolean = () => false): string {
   let out = ''
   let i = 0
   while (i < line.length) {
@@ -891,13 +922,13 @@ export function unrolledLoops(line: string, depth = 0): string {
       continue
     }
     const head = keywordAt(line, i, 'for') ? /^for[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+in[ \t]/.exec(line.slice(i)) : null
-    const loop = head === null || depth >= 3 ? undefined : loopAt(line, i, head[0].length, head[1] ?? '')
+    const loop = head === null || depth >= 3 ? undefined : loopAt(line, i, head[0].length, head[1] ?? '', isLister)
     if (loop === undefined) {
       out += line[i] ?? ''
       i++
       continue
     }
-    const bodies = loop.words.map(word => unrolledLoops(substituted(loop.body, loop.name, word), depth + 1))
+    const bodies = loop.words.map(word => unrolledLoops(substituted(loop.body, loop.name, word), depth + 1, isLister))
     const unrolled = bodies.join('\n')
     if (unrolled.length > MAX_UNROLLED) {
       out += line[i] ?? ''
@@ -965,7 +996,7 @@ export function resolvedAssignments(line: string): string {
 }
 
 /** The loop a `for NAME in` at `i` opens, when its words are literal and its body leaves NAME alone; undefined otherwise. */
-function loopAt(line: string, i: number, headLength: number, name: string): { name: string; words: string[]; body: string; end: number; prefix: string } | undefined {
+function loopAt(line: string, i: number, headLength: number, name: string, isLister: (word: string) => boolean): { name: string; words: string[]; body: string; end: number; prefix: string } | undefined {
   let j = i + headLength
   const listStart = j
   while (j < line.length && line[j] !== ';' && line[j] !== '\n') {
@@ -978,8 +1009,11 @@ function loopAt(line: string, i: number, headLength: number, name: string): { na
   const own = listed.at(-1) ?? []
   const isLiteral = listed.length === 1 && own.every(w => LOOP_WORD.test(w))
   if (own.length === 0 || own.length > MAX_ITERATIONS || own.some(w => w.startsWith(REDIRECT))) return undefined
+  // `$(scripts/list-components.sh)` alone lists the umbrella's components: each is one `COMPONENT_VALUE`.
+  const lister = listed[0] ?? []
+  const isComponents = listed.length === 2 && own.length === 1 && own[0] === DYNAMIC && lister.length === 1 && isLister(lister[0] ?? '')
   // A list the guard cannot read runs once more with `LOOP_VALUE`, its substitutions kept as `:`'s words.
-  const words = isLiteral ? own : [...new Set([...own.filter(w => LOOP_WORD.test(w)), LOOP_VALUE])]
+  const words = isLiteral ? own : isComponents ? [COMPONENT_VALUE] : [...new Set([...own.filter(w => LOOP_WORD.test(w)), LOOP_VALUE])]
   const prefix = isLiteral ? '' : `: ${list}\n`
   j++
   while (/\s/.test(line[j] ?? '')) j++
@@ -1073,17 +1107,17 @@ function isReleaseTagSpec(spec: string, releaseTag: string): boolean {
 
 /**
  * Whether a refspec may name a tag on either side, as git resolves it: `refs/tags/…`, `tags/…` (git
- * completes it to `refs/tags/…`), a bare version, any glob (`refs/*:refs/*`, `*:*`), a `+` prefix
- * taken off first.
+ * completes it to `refs/tags/…`), a bare version, any glob (`refs/*:refs/*`, `*:*`, and the `?` or
+ * `[…]` the shell may expand into a tag ref: `ta[g]s/…`), a `+` prefix taken off first.
  */
-const namesTagRef = (spec: string) => spec.includes('*') || spec.split(':').some(side => /^(refs\/)?tags\//.test(side.replace(/^\+/, '')) || VERSION_TAG.test(side.replace(/^\+/, '')))
+const namesTagRef = (spec: string) => /[*?[]/.test(spec) || spec.split(':').some(side => /^(refs\/)?tags\//.test(side.replace(/^\+/, '')) || VERSION_TAG.test(side.replace(/^\+/, '')))
 
 /** Whether a fetch refspec writes a tag ref, or a glob of refs, on this side: its destination is `refs/tags/…`, `tags/…`, a version or a glob. */
 const fetchesIntoTag = (spec: string) => {
   const at = spec.indexOf(':')
   if (at === -1) return false
   const destination = spec.slice(at + 1)
-  return destination.includes('*') || /^(refs\/)?tags\//.test(destination) || VERSION_TAG.test(destination) || isDynamic(destination)
+  return /[*?[]/.test(destination) || /^(refs\/)?tags\//.test(destination) || VERSION_TAG.test(destination) || isDynamic(destination)
 }
 
 /** The `git push` options the push rules read, spelled in full. */
@@ -2695,6 +2729,97 @@ function awkVerdictOf(args: string[], ctx: Ctx): string | undefined {
 /** The Composer configuration keys that hold a registry credential. */
 const COMPOSER_AUTH = /^(github-oauth|gitlab-oauth|gitlab-token|http-basic|bearer|bitbucket-oauth|forgejo-token|custom-headers)(\.|$)/
 
+/** The `composer` options that take a separate value. */
+const COMPOSER_VALUED = new Set(['-d', '--working-dir'])
+
+/** Composer's own commands and their aliases, apart from those that run code (`exec`, `run-script`, `global`). */
+const COMPOSER_COMMANDS = new Set([
+  'about', 'archive', 'audit', 'browse', 'home', 'bump', 'check-platform-reqs', 'clear-cache', 'clearcache', 'cc', 'config', 'create-project',
+  'depends', 'why', 'diagnose', 'dump-autoload', 'dumpautoload', 'fund', 'help', 'init', 'install', 'i', 'licenses', 'list', 'outdated',
+  'prohibits', 'why-not', 'reinstall', 'remove', 'rm', 'uninstall', 'require', 'r', 'search', 'self-update', 'selfupdate', 'show', 'info',
+  'status', 'suggests', 'update', 'u', 'upgrade', 'validate',
+])
+
+/** The component scripts the docs name (CLAUDE.md): always run. */
+const DOCUMENTED_SCRIPTS = new Set(['formatter', 'linter', 'analyzer', 'guard', 'mago', 'tests', 'igor'])
+
+/** The component scripts that rewrite source files (`mago fmt`, directly or through `@formatter`). */
+const FORMATTING_SCRIPTS = new Set(['formatter', 'mago', 'scan', 'ci'])
+
+/** The variables that hand composer another `composer.json`, another vendor or bin folder, or another home (its global plugins). */
+const COMPOSER_VARIABLE = /^COMPOSER(_HOME|_BIN_DIR|_VENDOR_DIR)?=/
+
+/**
+ * Why a `composer` command in the container is refused, or undefined. `composer exec <command>`
+ * runs the command: it is read as one, behind `composer exec`. A script (`composer <name>`,
+ * `composer run-script <name>`) runs only when the docs name it or the target folder's
+ * `composer.json` declares it; an unknown word, an abbreviation included, fails closed. `global`
+ * reads the rest as a command of its own. A confined agent runs no formatter.
+ */
+function composerVerdictOf(words: string[], args: string[], ctx: Ctx): string | undefined {
+  if (ctx.depth > 3) return TOO_DEEP
+  const variable = words.find(w => COMPOSER_VARIABLE.test(w))
+  if (variable !== undefined) return `\`${shown(variable)}\` makes composer read another \`composer.json\` or home, whose scripts and plugins the guard has not read. Run the component's own scripts.`
+  const end = args.includes('--') ? args.indexOf('--') : args.length
+  let folder = ctx.cwd
+  const folderOf = (value: string) => (isDynamic(value) ? undefined : absoluteOf(value, ctx))
+  for (let k = 0; k < end; k++) {
+    const a = args[k] ?? ''
+    if (COMPOSER_VALUED.has(a)) folder = folderOf(args[k + 1] ?? '')
+    else if (a.startsWith('--working-dir=')) folder = folderOf(a.slice('--working-dir='.length))
+    else if (/^-d./.test(a)) folder = folderOf(a.slice(2))
+  }
+  let i = 0
+  while (i < args.length && (args[i] ?? '').startsWith('-') && args[i] !== '--') i += COMPOSER_VALUED.has(args[i] ?? '') ? 2 : 1
+  const sub = args[i]
+  const rest = args.slice(i + 1)
+  if (sub === undefined || sub === '--') return undefined
+  const unknown = (what: string) =>
+    `\`composer ${shown(what)}\` runs a script that neither the docs name (${[...DOCUMENTED_SCRIPTS].join(', ')}) nor the target folder's \`composer.json\` declares, or a word composer may read as an abbreviation of \`exec\`: the guard cannot read what it runs (fail closed). Spell out the script's name.`
+  if (isDynamic(sub)) return unknown(sub)
+  const deeper = { ...ctx, depth: ctx.depth + 1 }
+  if (sub === 'global') return composerVerdictOf([], rest, { ...deeper, cwd: undefined })
+  if (sub === 'exec') {
+    let k = 0
+    while (k < rest.length && (rest[k] ?? '').startsWith('-') && rest[k] !== '--') k++
+    const inner = rest.slice(k).filter((a, n) => !(n === 0 && a === '--'))
+    if (inner.length === 0) return undefined
+    return verdictOfWords(inner, { ...deeper, via: 'composer exec' })
+  }
+  const script = sub === 'run-script' || sub === 'run' ? rest.find(a => !a.startsWith('-')) : COMPOSER_COMMANDS.has(sub) ? undefined : sub
+  if (script === undefined) return undefined
+  if (isDynamic(script)) return unknown(script)
+  if (ctx.guard.writeScope !== undefined && FORMATTING_SCRIPTS.has(script)) return CONFINED_FORMAT
+  if (DOCUMENTED_SCRIPTS.has(script)) return undefined
+  const declared = folder === undefined ? undefined : ctx.guard.composerScripts?.(folder)
+  return declared?.includes(script) === true ? undefined : unknown(script)
+}
+
+/** The script names a `composer.json` text declares, or undefined when it is no JSON object. */
+export function composerScriptsOf(text: string): string[] | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null || !('scripts' in parsed)) return typeof parsed === 'object' && parsed !== null ? [] : undefined
+  const scripts = parsed.scripts
+  return typeof scripts === 'object' && scripts !== null && !Array.isArray(scripts) ? Object.keys(scripts) : []
+}
+
+/** The folders on the host whose `composer.json` a command may reach: the umbrella, and each `/waffle-commons/…` path it names. */
+export function composerFoldersOf(command: string, root: string): string[] {
+  if (!/\bcomposer\b/.test(command)) return []
+  const folders = new Set([root])
+  for (const m of command.matchAll(/\/waffle-commons((?:\/[A-Za-z0-9._-]+)*)/g)) folders.add(`${root}${m[1] ?? ''}`.replace(/\/+$/, ''))
+  return [...folders].filter(f => !f.split('/').includes('..'))
+}
+
+/** Why a confined agent's formatter is refused. */
+const CONFINED_FORMAT =
+  "this agent writes only where its Write may, and a formatter (`mago fmt`, `composer formatter`, `composer mago`) rewrites the component's source files: run the checks that only read (`composer linter`, `composer analyzer`, `mago fmt --check`)."
+
 /** The credential a `composer config` reads or writes (`github-oauth.…`, `--auth`, the global list), or undefined. */
 function composerAuthOf(args: string[]): string | undefined {
   if (!args.includes('config')) return undefined
@@ -2789,6 +2914,13 @@ function gitRepoVerdictOf(args: string[], ctx: Ctx): string | undefined {
   if (gitDir !== undefined) return refuse(`git ${gitDir} ${sub}`)
   const root = ctx.guard.root
   if (root === undefined) return undefined
+  const dir = gitFolderOf(globals, ctx)
+  if (dir === undefined || holds(root, dir)) return undefined
+  return refuse(`git -C ${shown(dir)} ${sub}`)
+}
+
+/** The folder a git command runs in, past its `-C` options; undefined when it cannot be resolved. */
+function gitFolderOf(globals: string[], ctx: Ctx): string | undefined {
   let dir = ctx.cwd
   for (let k = 0; k < globals.length; k++) {
     if (globals[k] !== '-C') continue
@@ -2796,8 +2928,103 @@ function gitRepoVerdictOf(args: string[], ctx: Ctx): string | undefined {
     dir = dir === undefined && !value.startsWith('/') ? undefined : absoluteOf(value, { ...ctx, cwd: dir })
     k++
   }
-  if (dir === undefined || holds(root, dir)) return undefined
-  return refuse(`git -C ${shown(dir)} ${sub}`)
+  return dir
+}
+
+/** The umbrella's own folders: a git command run in one works on the umbrella's tree, never a component's. */
+const UMBRELLA_FOLDERS = ['.claude', '.git', '.github', '.scratch', 'bin', 'docs', 'project_system', 'scripts']
+
+/** The files a git command never writes from another revision: the permission settings, the cockpit, the hooks (relative to the umbrella). */
+const ROLLBACK_PROTECTED = ['.claude/settings.json', '.claude/settings.local.json', '.claude/plugins/waffle-cockpit', '.git/hooks', 'scripts/hooks']
+
+/** The git commands that write the working tree from a revision, the index, a stash or a patch. */
+const TREE_WRITERS = new Set(['checkout', 'switch', 'restore', 'reset', 'stash', 'apply', 'am', 'checkout-index', 'read-tree'])
+
+/** The git commands a confined agent never runs: each writes the working tree, the index or the history. */
+const CONFINED_GIT = new Set([
+  ...TREE_WRITERS, 'add', 'stage', 'commit', 'rm', 'mv', 'clean', 'merge', 'rebase', 'cherry-pick', 'revert', 'pull', 'worktree', 'update-index', 'notes',
+])
+
+/** The `git checkout|switch|restore|reset` options that take a separate value. */
+const TREE_VALUED = new Set(['-b', '-B', '-c', '-C', '--orphan', '--create', '--force-create', '-s', '--source', '--conflict', '--pathspec-from-file'])
+
+/**
+ * Why a git command that writes the working tree is refused, or undefined: a confined agent runs
+ * none; elsewhere none writes the permission settings, the cockpit or the hooks from another
+ * revision (a path that is, holds or may name one), and in the umbrella none switches the tree to
+ * another revision or applies a stash or a patch, which may hold an older cockpit. A component's
+ * branch work (`git -C <component> checkout pre-release/…`) stays allowed, as do new branches.
+ */
+function gitTreeVerdictOf(args: string[], ctx: Ctx): string | undefined {
+  const sub = gitSubOf(args)
+  if (sub === undefined) return undefined
+  if (ctx.guard.writeScope !== undefined && CONFINED_GIT.has(sub)) {
+    return `this agent writes only where its Write may, and \`git ${sub}\` writes the working tree, the index or the history: it reads the repository (\`git log\`, \`git diff\`, \`git show\`, \`git status\`), never changes it.`
+  }
+  if (!TREE_WRITERS.has(sub)) return undefined
+  const at = args.indexOf(sub)
+  const globals = args.slice(0, at)
+  const rest = args.slice(at + 1)
+  const refuse = (what: string) =>
+    `\`git ${what}\` writes the permission settings, the cockpit or the git hooks from another revision (or may): an older guard would let through what this one refuses. Change those files with the Edit tool, or ask the person.`
+  if (globals.some(a => /^--(work-tree|git-dir)(=|$)/.test(a))) return refuse(`${globals.join(' ')} ${sub}`)
+  const root = ctx.guard.root
+  const dir = gitFolderOf(globals, ctx)
+  const isUmbrella =
+    root !== undefined &&
+    (dir === undefined || /[\u{E000}\u{E002}\u{E006}\u{E007}]/u.test(dir) || dir === root || UMBRELLA_FOLDERS.some(f => holds(`${root}/${f}`, dir)))
+  const protectedPaths = root === undefined ? [] : ROLLBACK_PROTECTED.map(p => `${root}/${p}`)
+  const reaches = (word: string): boolean => {
+    if (word.startsWith(':')) return isUmbrella // pathspec magic (`:/`, `:(top)`) names paths from the repository's top
+    if (isUnknown(word)) return isUmbrella
+    const literal = isGlob(word) ? word.slice(0, Math.max(word.search(/[*?[{]/), 0)).replace(/[^/]*$/, '') : word
+    if (isAiLayerPath(literal) || isGitHookPath(literal)) return true
+    const path = dir === undefined || /[\u{E000}\u{E002}\u{E006}\u{E007}\u{E009}]/u.test(dir) ? undefined : absoluteOf(literal === '' ? '.' : literal, { ...ctx, cwd: dir })
+    if (path === undefined) return isUmbrella
+    return protectedPaths.some(p => holds(path, p) || holds(p, path))
+  }
+  const dash = rest.indexOf('--')
+  const operands: string[] = []
+  const options: string[] = []
+  for (let k = 0; k < (dash === -1 ? rest.length : dash); k++) {
+    const a = rest[k] ?? ''
+    if (a.startsWith('-') && a !== '-') {
+      options.push(a)
+      if (TREE_VALUED.has(a)) options.push(rest[++k] ?? '')
+    } else operands.push(a)
+  }
+  const paths = dash === -1 ? [] : rest.slice(dash + 1)
+  const has = (...names: string[]) => options.some(o => names.includes(o) || names.some(n => n.startsWith('--') && o.startsWith(`${n}=`)))
+  const creates = has('-b', '-B', '--orphan', '-c', '-C', '--create', '--force-create')
+
+  if (sub === 'checkout' || sub === 'switch') {
+    // Without `--` every operand may be a path; a new branch's name is an option value, never one.
+    const touched = [...paths, ...(sub === 'checkout' ? operands : [])].find(reaches)
+    if (touched !== undefined) return refuse(`${sub} … ${shown(touched)}`)
+    if (isUmbrella && dash === -1 && (operands.length > 0 || has('--detach', '-d')) && !(creates && operands.length === 0)) return refuse(`${sub} ${shown(operands[0] ?? '--detach')}`)
+    if (isUmbrella && creates && operands.length > 0) return refuse(`${sub} … ${shown(operands[0] ?? '')}`)
+    if (isUmbrella && dash !== -1 && operands.length > 0 && paths.length === 0) return refuse(`${sub} ${shown(operands[0] ?? '')}`)
+    return undefined
+  }
+  if (sub === 'restore') {
+    if (has('--staged', '-S') && !has('--worktree', '-W')) return undefined
+    const touched = [...operands, ...paths].find(reaches)
+    return touched === undefined && !has('--pathspec-from-file') ? undefined : refuse(`restore … ${shown(touched ?? '--pathspec-from-file')}`)
+  }
+  if (sub === 'reset') {
+    if (isUmbrella && has('--hard', '--merge', '--keep')) return refuse(`reset ${options.join(' ')}`)
+    const touched = [...operands, ...paths].find(reaches)
+    return touched === undefined ? undefined : refuse(`reset … ${shown(touched)}`)
+  }
+  if (!isUmbrella) return undefined
+  if (sub === 'stash') {
+    const action = rest.find(a => !a.startsWith('-')) ?? 'push'
+    if (['list', 'show', 'drop', 'clear', 'create'].includes(action)) return undefined
+    if ((action === 'push' || action === 'save') && paths.length > 0 && !paths.some(reaches)) return undefined
+    return refuse(`stash ${action}`)
+  }
+  if (sub === 'apply') return has('--check', '--stat', '--numstat', '--summary') && !has('--apply') ? undefined : refuse('apply')
+  return refuse(sub)
 }
 
 /** The `docker` words that point it at another daemon (`--context`, `-c`, `-H`, `--host`), or a context it switches to; undefined for the local one. */
@@ -2878,13 +3105,20 @@ const GIT_CONFIG_READS = new Set(['--get', '--get-all', '--get-regexp', '--get-u
 /** The variables that hand git its configuration from the environment: `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, … */
 const GIT_CONFIG_VARIABLE = /^GIT_CONFIG(_\w*)?$/
 
+/** An assignment of a variable that moves where git and gh read their global configuration from. */
+const HOME_VARIABLE = /^(HOME|XDG_CONFIG_HOME)=/
+
 /** The word that sets or exports a `GIT_CONFIG*` variable, in any form (`X=…`, `export X=…`, `env X=…`, `export X`), or undefined; a searched pattern is no setting. */
 function gitConfigVariableOf(words: string[]): string | undefined {
   const patterns = new Set(searchPatternsOf(words))
   const assigned = words.find(w => w.includes('=') && !patterns.has(w) && GIT_CONFIG_VARIABLE.test(w.slice(0, w.indexOf('='))))
   if (assigned !== undefined) return assigned
   const cmd = commandWordsOf(words)
-  return SETTERS.has(basenameOf(cmd[0] ?? '')) ? cmd.slice(1).find(a => GIT_CONFIG_VARIABLE.test(a)) : undefined
+  const head = basenameOf(cmd[0] ?? '')
+  // `HOME` and `XDG_CONFIG_HOME` move git's (and gh's) global configuration: set for git or gh, or exported for every later command.
+  const home = head === 'git' || head === 'gh' || SETTERS.has(head) ? words.find(w => HOME_VARIABLE.test(w) && !patterns.has(w)) : undefined
+  if (home !== undefined) return home
+  return SETTERS.has(head) ? cmd.slice(1).find(a => GIT_CONFIG_VARIABLE.test(a)) : undefined
 }
 
 /** The `watch` options that take a separate value. */
@@ -3050,6 +3284,13 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (name === 'composer') {
     const auth = composerAuthOf(args)
     if (auth !== undefined) return `\`composer config … ${auth}\` reads or writes a registry credential (a GitHub or GitLab token, a password): Claude never handles one. Ask the person.`
+    const composer = ctx.isInContainer ? composerVerdictOf(words, args, ctx) : undefined
+    if (composer !== undefined) return composer
+  }
+
+  // A confined agent runs no formatter: `mago fmt` rewrites source files (`--check` and `--dry-run` only read).
+  if (ctx.guard.writeScope !== undefined && name === 'mago' && (args[0] === 'fmt' || args[0] === 'format') && !args.some(a => a === '--check' || a === '--dry-run')) {
+    return CONFINED_FORMAT
   }
 
   const tree = copiedTreeOf(name, args, ctx)
@@ -3138,7 +3379,7 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     return verdictOfWords(exec.command, { ...deeper, isInContainer: true, cwd })
   }
 
-  if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitRepoVerdictOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
+  if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitRepoVerdictOf(args, ctx) ?? gitTreeVerdictOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
 
   const gh = name === 'gh' ? ghArgsOf(args) : []
   if (name === 'gh') {
@@ -3252,7 +3493,7 @@ function failClosedVerdictOf(words: string[], ctx: Ctx): string | undefined {
     // Any word but a pattern given with `-e`: an expanded word may be a file, or an option (`--pre`).
     // A process substitution (`diff <(git show …) <(…)`) is a pipe the guard reads on its own, but to a program that runs it as code.
     const isPipe = (a: string) => a === PROCESS_INPUT && !RUNS_ITS_INPUT.has(name) && !INLINE_CODE.test(name)
-    const dynamic = args.find((a, i) => isDynamic(a) && !isPipe(a) && !['-e', '--regexp'].includes(args[i - 1] ?? ''))
+    const dynamic = args.find((a, i) => isDynamic(a) && !isPipe(a) && !isComponentRead(a, ctx) && !['-e', '--regexp'].includes(args[i - 1] ?? ''))
     if (dynamic !== undefined) return unread(`\`${name} ${shown(dynamic)}\` reads a file, or takes an option, the shell names at run time`)
   }
   if (family === 'docker') {
@@ -3309,7 +3550,9 @@ function verdictOfLine(line: string, ctx: Ctx): string | undefined {
   const heredoc = (ctx.isStrict ? heredocVerdictOf(line) : undefined) ?? heredocBodyVerdictOf(line, ctx)
   if (heredoc !== undefined) return heredoc
 
-  for (const words of simpleCommandsOf(unrolledLoops(resolvedAssignments(withoutHeredocBodies(line))))) {
+  const root = ctx.guard.root
+  const isLister = (word: string) => root !== undefined && !isDynamic(word) && absoluteOf(word, ctx) === `${root}/scripts/list-components.sh`
+  for (const words of simpleCommandsOf(unrolledLoops(resolvedAssignments(withoutHeredocBodies(line)), 0, isLister))) {
     const verdict = verdictOfWords(words, ctx)
     if (verdict !== undefined) return verdict
   }

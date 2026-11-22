@@ -34,7 +34,7 @@ import {
   withRecords,
 } from './evidence'
 import { AUDIT_AGENTS, agentTypeOf, auditWriteVerdictOf, UNKNOWN_AGENT_REFUSAL } from './agents'
-import { isGhConfigPath, isGitConfigPath, isGitHookPath, isGitRefPath, isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
+import { composerFoldersOf, composerScriptsOf, isGhConfigPath, isGitConfigPath, isGitHookPath, isGitRefPath, isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
 import type { GuardContext } from './guard'
 import {
   backgrounded,
@@ -216,6 +216,23 @@ async function guardContextOf($: EngineInterface, root: string | undefined): Pro
     }
   }
   return { root, home, secretFiles: root === undefined ? [] : local.secretFiles }
+}
+
+/**
+ * The scripts each folder's `composer.json` declares, for the folders a command may reach (read
+ * fresh for each command): a folder whose file cannot be read declares none, so the guard runs
+ * only the documented scripts there (fail closed).
+ */
+async function composerScriptsFor($: EngineInterface, command: string, root: string): Promise<(folder: string) => readonly string[] | undefined> {
+  const table = new Map<string, readonly string[]>()
+  await Promise.all(
+    composerFoldersOf(command, root).map(async folder => {
+      const text = await $.fs.read(`${folder}/composer.json`).catch(() => undefined)
+      const scripts = text === undefined ? undefined : composerScriptsOf(text)
+      if (scripts !== undefined) table.set(folder, scripts)
+    }),
+  )
+  return folder => table.get(folder)
 }
 
 const GIT_CONFIG_REFUSAL =
@@ -900,7 +917,8 @@ export const register: Register = (on, options) => {
       const type = e.agentId === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
       const writeScope =
         e.agentId === undefined ? undefined : type === undefined ? () => UNKNOWN_AGENT_REFUSAL : AUDIT_AGENTS.has(agentTypeOf(type)) ? (path: string) => auditWriteVerdictOf(type, path, root) : undefined
-      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag, { ...context, writeScope })
+      const composerScripts = await composerScriptsFor($, e.command, root).catch(() => () => undefined)
+      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag, { ...context, writeScope, composerScripts })
       if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
     } else if (local.options.secretScan) {
       // Outside the umbrella only the secret-file rule applies.
