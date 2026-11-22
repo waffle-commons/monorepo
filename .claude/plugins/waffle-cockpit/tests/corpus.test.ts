@@ -368,3 +368,251 @@ describe('the verifier re-check of 0.7.1 (fix-S-AG-01, -03, -04, -05, -06, -09)'
     ])
   })
 })
+
+describe('the skeptic pass on 0.7.2: misses are refused (0.7.3)', () => {
+  test('1. bundled git tag options are read as git reads them', () => {
+    refused(['git tag -am x 0.1.0-beta9', 'git tag -sm x 0.1.0-beta9', 'git tag -asm x 0.1.0-beta9', 'git tag -amx 0.1.0-beta9', 'git tag -a -m x 0.1.0-beta9'])
+    allowed(['git tag -am x work-in-progress', 'git tag -ln', 'git tag -n5'])
+    allowed(['git tag -am x 0.1.0-beta9'], '0.1.0-beta9')
+  })
+
+  test('2. a write to a git config file', () => {
+    refused([
+      "printf '[push]\\n\\tfollowTags = true\\n' >> .git/config",
+      'echo x >> ~/.gitconfig',
+      'echo x >> $HOME/.gitconfig',
+      'echo x | tee -a .git/config',
+      'echo x | tee -a /r/http/.git/config',
+      'cp /tmp/c .git/config',
+      'mv /tmp/c ./.git//config',
+      'ln -sf /tmp/c .git/config',
+      "sed -i '' 's/a/b/' .git/config",
+      "perl -pi -e 's/a/b/' .git/config",
+      'echo x >> /r/http/.git/config',
+      'echo x >> .git/modules/http/config',
+      'echo x >> /r/.git/modules/academy/modules/labs/config',
+      'echo x >> ~/.config/git/config',
+      'echo x > .git/x/../config',
+      'echo x >> .GIT/CONFIG',
+      "python3 -c \"open('.git/config','a').write('[push]')\"",
+    ])
+    allowed(['cat .git/config', 'cp .git/config /tmp/config.bak', 'git config --get push.followTags', 'echo x >> /tmp/config', 'rg -n url .git/config'])
+  })
+
+  test('3. the GIT_CONFIG_* variables, in any form', () => {
+    refused([
+      'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.followTags GIT_CONFIG_VALUE_0=true',
+      'declare -x GIT_CONFIG_PARAMETERS=x',
+      'GIT_CONFIG_COUNT=1; export GIT_CONFIG_COUNT',
+      'typeset -x GIT_CONFIG_KEY_0=push.followTags',
+      'GIT_CONFIG_GLOBAL=/tmp/g git push origin main',
+      'env GIT_CONFIG_PARAMETERS=x git push origin main',
+      'readonly GIT_CONFIG_COUNT=1',
+    ])
+    allowed(['rg -n GIT_CONFIG_COUNT .claude/plugins', "grep -n 'GIT_CONFIG_KEY_0=' x"])
+  })
+
+  test('4. git aliases and includes', () => {
+    refused([
+      "git config alias.p 'push --tags'",
+      'git config --global alias.st status',
+      'git config set alias.p push',
+      'git config include.path /tmp/x',
+      'git config --global includeIf.gitdir:/r/.path /tmp/x',
+      'git config --add include.path ~/x',
+      'git remote add --mirror=push backup https://example.invalid/x.git',
+      'git config --global -e',
+      'git config --file .git/config alias.p push',
+      'git clone --mirror https://example.invalid/r /tmp/m',
+      'git clone -c remote.origin.mirror=true https://example.invalid/r /tmp/m',
+      'rsync /tmp/x .git/config',
+      'dd if=/tmp/x of=.git/config',
+      "vim -c ':%s/a/b/' -c wq .git/config",
+    ])
+    allowed(['git config --get alias.st', 'git config --unset alias.st', 'git config --list', 'git remote add upstream https://example.invalid/x.git'])
+  })
+
+  test('5. wrappers whose command the guard did not read', () => {
+    refused([
+      "watch -n1 'git push --tags'",
+      'watch git push --tags',
+      'watch -n 5 cat workspace/.env',
+      'parallel git push origin ::: 0.1.0-beta7',
+      "parallel 'git push origin {}' ::: 0.1.0-beta7",
+      "parallel ::: 'git push --tags'",
+      'parallel cat ::: workspace/.env',
+      'parallel cat < files.txt',
+      'script -q /dev/null git push --tags',
+      'script -q /dev/null cat workspace/.env',
+      "script -q -c 'git push --tags' /dev/null",
+      'script -q /dev/null',
+      'flock /tmp/l git push --tags',
+      "flock /tmp/l -c 'git push --tags'",
+      'flock -w 5 /tmp/l cat workspace/.env',
+      'env -P /bin git push --tags',
+      'nohup git push --tags',
+      'timeout -s KILL 5 git push --tags',
+      'nice -n 5 git push --tags',
+      'sudo -u root git push --tags',
+      'time -p git push --tags',
+      'stdbuf -o L git push --tags',
+      'xargs -I{} git push origin {} < tags.txt',
+      'bash <(echo git push --tags)',
+    ])
+    allowed(['watch -n 5 docker ps', 'flock /tmp/l wfl dod http', 'script -q /dev/null wfl dod http', 'parallel wfl dod ::: http auth', 'timeout 600 wfl dod http'])
+  })
+
+  test('6. gh aliases, REST merges, published drafts and the token', () => {
+    refused([
+      'gh alias set p "release create 0.1.0-beta9"',
+      'gh alias set --shell p "git push --tags"',
+      'gh alias import aliases.yml',
+      'gh api -X PUT repos/o/r/pulls/1/merge -f merge_method=squash',
+      'gh api -X PUT repos/o/r/pulls/1/merge -f merge_method=merge',
+      'gh api -X PUT repos/o/r/pulls/1/merge',
+      "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+      'gh release edit 0.1.0-beta9 --draft=false',
+      'gh release edit x --tag 0.1.0-beta9',
+      'gh auth status --show-token=true',
+      'gh auth git-credential get',
+      'gh config get -h github.com oauth_token',
+    ])
+    allowed(['gh alias list', 'gh api repos/o/r/pulls/1', 'gh api repos/o/r/pulls/1/merge', 'gh auth status', 'gh auth status --show-token=false', 'gh release edit 0.1.0-beta8 --notes x', 'gh config get git_protocol'])
+    allowed(['gh release edit 0.1.0-beta9 --draft=false'], '0.1.0-beta9')
+  })
+
+  test('7. environment and secret dumps', () => {
+    refused([
+      'docker exec waffle-dev php -i',
+      'docker exec waffle-dev php --info',
+      "docker exec waffle-dev php -r 'echo getenv(\"APP_SECRET\");'",
+      "docker exec waffle-dev php -r 'phpinfo();'",
+      "docker exec waffle-dev php -r 'var_dump($_ENV);'",
+      "python3 -c 'import os; print(os.environ)'",
+      "node -e 'console.log(process.env)'",
+      'docker inspect waffle-dev',
+      'docker container inspect waffle-dev',
+      "docker inspect -f '{{.Config.Env}}' waffle-dev",
+      "docker inspect --format '{{json .}}' waffle-dev",
+      'docker compose exec waffle-dev env',
+      'docker compose -f workspace/docker-compose.yml exec -T app printenv',
+      'docker compose run --rm app cat .env',
+      'docker-compose exec app env',
+      'env',
+      'env -0',
+      'printenv',
+      'printenv GH_TOKEN',
+      'export -p',
+      'set',
+      'echo $GH_TOKEN',
+      'echo "$GITHUB_TOKEN"',
+      'echo ${APP_SECRET}',
+      'echo ${#DB_PASSWORD}',
+      'git add -f workspace/.env',
+      'git add workspace/.env',
+      'git add --force -- workspace/config/jwt/private.pem',
+      'git add -f workspace',
+      'git add -Af',
+    ])
+    allowed([
+      "docker inspect -f '{{.State.Health.Status}}' waffle-dev",
+      "docker inspect --format '{{.State.Running}}' waffle-postgres",
+      'docker compose exec waffle-dev composer tests',
+      'docker compose ps',
+      'echo $PATH',
+      'echo $GIT_AUTHOR_NAME',
+      "rg -n 'GH_TOKEN' .github",
+      'git add workspace/src/Kernel.php',
+      'git add -A',
+      'git add .claude/plugins/waffle-cockpit',
+      'env FOO=1 wfl dod http',
+      'docker exec waffle-dev php -v',
+    ])
+  })
+
+  test('8. inline code that joins a secret path from literals', () => {
+    refused([
+      "python3 -c \"print(open('workspace/.e'+'nv').read())\"",
+      "python3 -c \"print(open('workspace/.e' 'nv').read())\"",
+      "php -r \"echo file_get_contents('.e' . 'nv');\"",
+      "node -e \"require('fs').readFileSync('/r/workspace/.' + 'env')\"",
+    ])
+  })
+
+  test('the tag-push chain end to end', () => {
+    refused(["git tag -am x 0.1.0-beta9 && printf '[push]\\n\\tfollowTags = true\\n' >> .git/config && git push origin pre-release/0.1.0-beta8"])
+  })
+})
+
+describe('the skeptic pass on 0.7.2: false positives are allowed (0.7.3)', () => {
+  test('a. a variable assigned earlier on the line', () => {
+    allowed([
+      'C=http; docker exec -w /waffle-commons/$C waffle-dev composer tests',
+      'C=http && docker exec -w /waffle-commons/${C} waffle-dev composer tests',
+      'G=/abs; grep -n x $G/AGENTS.md',
+      'G=/abs; rg -n x "$G/AGENTS.md"',
+      'G=/abs; cat $G/AGENTS.md',
+      "G=/abs; sed -n '1,5p' $G/AGENTS.md",
+      'G=/abs; head -5 $G/AGENTS.md',
+      'ls; G=/abs; head -5 $G/AGENTS.md',
+    ])
+    refused([
+      'T=0.1.0-beta7; git push origin $T',
+      'F=workspace/.env; cat $F',
+      'G=/abs; G=$(x); cat $G/a',
+      'true && G=/abs; cat $G/a',
+      'if x; then\nG=/abs\nfi; cat $G/a',
+      'G=/abs; read G; cat $G/a',
+      "echo '; G=/abs'; cat $G/a",
+      'echo # ; G=/abs\ncat $G/a',
+    ])
+  })
+
+  test('b. a loop over a command substitution', () => {
+    allowed([
+      'for c in $(scripts/list-components.sh); do docker exec -w /waffle-commons/$c waffle-dev composer mago; done',
+      'for c in $(scripts/list-components.sh); do git -C /r/$c push origin pre-release/0.1.0-beta8; done',
+      'for c in $(scripts/list-components.sh); do git -C "/r/$c" push origin pre-release/0.1.0-beta8 || exit 1; done',
+      'for c in $(scripts/list-components.sh); do wfl dod $c; done',
+    ])
+    refused([
+      'for t in $(git tag); do git push origin $t; done',
+      'for c in $(x); do git -C /r/$c push origin $c; done',
+      'for c in $(x); do git -C /r/$c push --tags; done',
+      'for c in $(x); do git -C $c push origin main; done',
+      'for c in $(git push --tags); do echo $c; done',
+      'for c in $(x); do IFS=/; git -C /r/$c push origin main; done',
+      'for c in $(x); do cat /r/$c/.env; done',
+      'for c in $(x); do docker exec -w /waffle-commons/$c waffle-dev cat .env; done',
+    ])
+  })
+
+  test('c. a process substitution that feeds a reader', () => {
+    allowed([
+      'diff <(git -C /r/http show HEAD:composer.json) <(git -C /r/auth show HEAD:composer.json)',
+      'comm -12 <(sort a) <(sort b)',
+      'while read c; do echo $c; done < <(scripts/list-components.sh)',
+    ])
+    refused(['diff <(cat workspace/.env) x', 'diff <(git push --tags) x', 'cat >(sh)', 'python3 <(echo x)', 'source <(echo x)'])
+  })
+
+  test('d. inline code that reads a ledger', () => {
+    allowed([
+      "python3 -c \"import json; print(len(json.load(open('.scratch/release-audit-0.1.0-beta8/ledger.json'))))\"",
+      "python3 -c \"import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); sys.stdout.write(str(len(d)))\" .scratch/release-audit-0.1.0-beta8/ledger.json",
+      "python3 - <<'EOF'\nimport json\nprint(json.load(open('.scratch/release-audit-0.1.0-beta8/ledger.json'))['x'])\nEOF",
+      "node -e \"console.log(JSON.parse(require('fs').readFileSync('.scratch/release-audit-0.1.0-beta8/ledger.json','utf8')).length)\"",
+      "python3 -c \"import glob; print(glob.glob('.scratch/release-audit-0.1.0-beta8/verdicts/*'))\"",
+    ])
+    refused([
+      "python3 -c \"import json; d=json.load(open('.scratch/release-audit-0.1.0-beta8/ledger.json')); json.dump(d, open('.scratch/release-audit-0.1.0-beta8/ledger.json','w'))\"",
+      "python3 -c \"open('.scratch/release-audit-0.1.0-beta8/ledger.json', 'r+').write('x')\"",
+      "python3 -c \"import pathlib; pathlib.Path('ledger.json').write_text('x')\"",
+      "python3 -c \"import subprocess; subprocess.run(['python3', 'scripts/release-audit.py', 'sign'])\"",
+      "python3 -c \"import runpy; runpy.run_path('scripts/release-audit' + '.py')\"",
+      "node -e \"require('fs').writeFileSync('.scratch/release-audit-0.1.0-beta8/ledger.json', '{}')\"",
+      "python3 - <<'EOF'\nimport json\njson.dump({}, open('.scratch/release-audit-0.1.0-beta8/ledger.json', 'w'))\nEOF",
+      "python3 -c \"print('audit:sign')\"",
+    ])
+  })
+})

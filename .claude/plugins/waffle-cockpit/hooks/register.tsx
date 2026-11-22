@@ -34,7 +34,7 @@ import {
   withRecords,
 } from './evidence'
 import { auditWriteVerdictOf, UNKNOWN_AGENT_REFUSAL } from './agents'
-import { isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
+import { isGitConfigPath, isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
 import type { GuardContext } from './guard'
 import {
   backgrounded,
@@ -218,6 +218,8 @@ async function guardContextOf($: EngineInterface, root: string | undefined): Pro
   return { root, home, secretFiles: root === undefined ? [] : local.secretFiles }
 }
 
+const GIT_CONFIG_REFUSAL =
+  "a git config file is git's own: an alias, an include, `push.followTags` or a push refspec written there makes an ordinary push send tags and fire the LIVE release wave (AGENTS.md §6). Ask the person to change git's configuration."
 const SIGN_TOKEN_REFUSAL = "the /audit pane's one-time sign token folder belongs to the pane: Claude never reads or writes it."
 
 /** The type of the agent whose loop makes a call: from its spawn, else the session's agent list; undefined on the main loop. */
@@ -368,6 +370,7 @@ async function ledgerTextsOf($: EngineInterface, e: { tool: string; file_path: s
 async function editVerdictOf($: EngineInterface, e: { tool: string; file_path: string; old_string?: string; new_string?: string; content?: string }): Promise<string | undefined> {
   const { options } = local
   if (isSignTokenPath(e.file_path)) return SIGN_TOKEN_REFUSAL
+  if (isGitConfigPath(e.file_path)) return GIT_CONFIG_REFUSAL
   if (isLedgerPath(e.file_path)) {
     const whole = await ledgerTextsOf($, e)
     const ledger = ledgerVerdictOf(e.file_path, whole.before, whole.after)

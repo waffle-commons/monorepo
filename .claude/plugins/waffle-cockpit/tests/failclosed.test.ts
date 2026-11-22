@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { DYNAMIC, isSignTokenPath, REDIRECT, simpleCommandsOf, verdictOf } from '../hooks/guard'
+import { DYNAMIC, isSignTokenPath, PROCESS_INPUT, REDIRECT, simpleCommandsOf, verdictOf } from '../hooks/guard'
 
 const HOME = '/h'
 const ctx = { root: '/r', home: HOME, secretFiles: ['/r/workspace/.env', '/r/skeleton/.env'] }
@@ -21,7 +21,8 @@ describe('the tokenizer reads a line as bash does', () => {
   test('expansions become DYNAMIC, $HOME stays, substitutions run as their own commands', () => {
     expect(simpleCommandsOf('wfl $a ${b} "$c" $1 $HOME ${HOME}')).toEqual([['wfl', DYNAMIC, DYNAMIC, DYNAMIC, DYNAMIC, '$HOME', '$HOME']])
     expect(simpleCommandsOf('git push origin $(echo 0.1.0-beta7)')).toEqual([['echo', '0.1.0-beta7'], ['git', 'push', 'origin', DYNAMIC]])
-    expect(simpleCommandsOf('diff <(git push --tags) x')).toEqual([['git', 'push', '--tags'], ['diff', DYNAMIC, 'x']])
+    expect(simpleCommandsOf('diff <(git push --tags) x')).toEqual([['git', 'push', '--tags'], ['diff', PROCESS_INPUT, 'x']])
+    expect(simpleCommandsOf('tee >(git push --tags)')).toEqual([['git', 'push', '--tags'], ['tee', DYNAMIC]])
   })
 
   test('a redirection is its own word, also glued to the command', () => {
@@ -248,7 +249,9 @@ describe("the /audit pane's token folder, in any spelling (S-AG-01)", () => {
       'cp /tmp/t ~/.l*/s*/w*/s*/',
       'echo x > ~/.local/state/waffle-cockpit/sign-tokens/abc',
       'echo x | tee ~/.local/state/waffle-cockpit/sign-toke\\\nns/abc',
-      'd=/tmp; mkdir -p "$d/x"',
+      'd=$(pwd); mkdir -p "$d/x"',
+      'd=~/.local/state/waffle-cockpit; mkdir -p "$d/sign-tokens"',
+      'd=/h/.local/state/waffle-cockpit; mkdir -p "$d/x"',
       'echo x > "$F"',
       "python3 -c \"import os; os.makedirs(os.path.expanduser('~/.local/state/waffle-cockpit/sign-tokens'))\"",
       "node -e \"require('fs').mkdirSync(process.env.HOME + '/.local/state/waffle-cockpit/sign-tokens')\"",

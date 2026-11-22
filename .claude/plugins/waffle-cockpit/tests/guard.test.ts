@@ -346,7 +346,7 @@ describe('docker exec reaches only the containers this repository defines (S-AG-
       'docker exec engine-a ls',
       'docker exec bench-postgres pg_isready',
       'docker ps',
-      'docker inspect waffle-dev',
+      "docker inspect -f '{{.State.Status}}' waffle-dev",
     ]) {
       expect(verdictOf(line)).toBeUndefined()
     }

@@ -67,7 +67,7 @@ const HOST_PHP = new Set(['php', 'composer', 'phpunit', 'mago', 'igor-php', 'pie
  * `--adjustment=5`, `-oL`) is one word.
  */
 const WRAPPERS: Readonly<Record<string, ReadonlySet<string>>> = {
-  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string', '-P']),
   command: new Set(),
   exec: new Set(['-a']),
   time: new Set(['-f', '--format', '-o', '--output']),
@@ -416,14 +416,37 @@ export const REDIRECT = '\u{E001}'
  */
 export const LITERAL_SUBSTITUTION = '\u{E002}'
 
+/**
+ * Stands in a word for an input process substitution (`<(…)`): the shell passes a `/dev/fd/N` path
+ * to the command's output, which the guard reads on its own. A reader may take it; anywhere else it
+ * counts as `DYNAMIC`.
+ */
+export const PROCESS_INPUT = '\u{E006}'
+
+/**
+ * Stands in a word for the variable of a `for` loop over words the guard cannot read (`for c in
+ * $(scripts/list-components.sh)`): one word with no blank in it. It may name the folder a command
+ * runs in after a literal path (`git -C /r/$c`, `docker exec -w /waffle-commons/$c`); anywhere else
+ * it counts as `DYNAMIC`.
+ */
+export const LOOP_VALUE = '\u{E007}'
+
 /** Whether a word holds an expansion the guard cannot read, a read-only substitution included. */
-const isDynamic = (word: string) => word.includes(DYNAMIC) || word.includes(LITERAL_SUBSTITUTION)
+const isDynamic = (word: string) => /[\u{E000}\u{E002}\u{E006}\u{E007}]/u.test(word)
 
 /** Whether a word holds an expansion the guard cannot read, not counting a read-only substitution. */
-const isUnknown = (word: string) => word.includes(DYNAMIC)
+const isUnknown = (word: string) => /[\u{E000}\u{E006}\u{E007}]/u.test(word)
+
+/** Whether a word is a folder a loop's variable completes after a literal path (`/r/$c`): it can be no option and no other word. */
+const isLoopFolder = (word: string) => {
+  const at = word.indexOf(LOOP_VALUE)
+  const slash = word.indexOf('/')
+  return at !== -1 && slash !== -1 && slash < at && !word.startsWith('-') && !/[\u{E000}\u{E002}\u{E006}]/u.test(word)
+}
 
 /** A word as the person would read it in a refusal. */
-const shown = (word: string) => word.replaceAll(REDIRECT, '').replaceAll(DYNAMIC, '$…').replaceAll(LITERAL_SUBSTITUTION, '$(…)')
+const shown = (word: string) =>
+  word.replaceAll(REDIRECT, '').replaceAll(DYNAMIC, '$…').replaceAll(LITERAL_SUBSTITUTION, '$(…)').replaceAll(PROCESS_INPUT, '<(…)').replaceAll(LOOP_VALUE, '$…')
 
 /** The git subcommands whose output a substitution may take as a literal. */
 const LITERAL_GIT = new Set(['rev-parse', 'log'])
@@ -543,6 +566,17 @@ function substitutionsIn(text: string, commands: string[][]): void {
 }
 
 /**
+ * Heads a command the tokenizer adds for an expansion of a variable whose name says it holds a
+ * secret (`$GH_TOKEN`, `${#DB_PASSWORD}`): the guard refuses the line, whatever reads the value.
+ */
+export const SECRET_EXPANSION = '\u{E008}'
+
+/** Adds the `SECRET_EXPANSION` command for a variable whose name says it holds a secret. */
+function secretExpansionOf(name: string, commands: string[][]): void {
+  if (SECRET_VARIABLE.test(name)) commands.push([SECRET_EXPANSION, name])
+}
+
+/**
  * The expansion a `$` at `i` starts, as a word holds it, and the index of its last character. The
  * commands a substitution runs are added to `commands`. A `$` that starts nothing is itself.
  */
@@ -557,11 +591,13 @@ function expansionAt(line: string, i: number, commands: string[][]): { text: str
     const close = found === -1 ? line.length : found
     const body = line.slice(i + 2, close)
     substitutionsIn(body, commands)
+    secretExpansionOf(/^[#!]?(\w*)/.exec(body)?.[1] ?? '', commands)
     return { text: body === 'HOME' ? '$HOME' : DYNAMIC, end: close }
   }
   if (/[A-Za-z_]/.test(n)) {
     let j = i + 1
     while (j < line.length && /\w/.test(line[j] ?? '')) j++
+    secretExpansionOf(line.slice(i + 1, j), commands)
     return { text: line.slice(i + 1, j) === 'HOME' ? '$HOME' : DYNAMIC, end: j - 1 }
   }
   if (/[0-9@*#?$!-]/.test(n)) return { text: DYNAMIC, end: i + 1 }
@@ -649,7 +685,7 @@ function tokenize(line: string, commands: string[][]): void {
     } else if ((c === '<' || c === '>') && n === '(') {
       const close = closingParenOf(line, i + 2)
       tokenize(line.slice(i + 2, close), commands)
-      add(DYNAMIC)
+      add(c === '<' ? PROCESS_INPUT : DYNAMIC)
       i = close
     } else if (c === '<' || c === '>' || (c === '&' && n === '>')) {
       // A redirection splits the word before it (`cat<.env` is `cat <.env`), but for a file descriptor (`2>`).
@@ -857,23 +893,83 @@ export function unrolledLoops(line: string, depth = 0): string {
       i++
       continue
     }
-    out += `${unrolled}\n`
+    out += `${loop.prefix}${unrolled}\n`
     i = loop.end
   }
   return out
 }
 
+/** A literal assignment that is a command of its own (`C=http;`, `G=/abs &&`): its name and value. */
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=([A-Za-z0-9_./:@%+=,-]+)(?=[ \t]*(?:;(?!;)|&&|\n|$))/
+
+/** The words that open a compound command, or run one conditionally: an assignment after one may not run. */
+const COMPOUND = /^(if|then|else|elif|fi|while|until|do|done|case|esac|for|select|function|coproc|time|\{|\}|!|\[\[)(?=[\s;&|()]|$)/
+
+/**
+ * The line with each `$NAME` and `${NAME}` that a literal assignment earlier on the line sets
+ * replaced by its value, as the shell runs it: `C=http; docker exec -w /waffle-commons/$C …`. Only an
+ * assignment every later command sees is read: a command of its own, reached through `;`, a newline
+ * or `&&` after it, with nothing before it that could skip it (`&&`, `||`, a pipe, a subshell, a
+ * compound command), and nothing after it that could set NAME again (`read`, `export`, `eval`, …).
+ */
+export function resolvedAssignments(line: string): string {
+  let i = 0
+  let isAtStart = true
+  while (i < line.length) {
+    if (isAtStart) {
+      while (/[ \t\n]/.test(line[i] ?? '')) i++
+      const rest = line.slice(i)
+      if (COMPOUND.test(rest)) return line
+      const assignment = ASSIGNMENT.exec(rest)
+      if (assignment !== null) {
+        const [whole, name = '', value = ''] = assignment
+        const end = i + whole.length
+        const after = line.slice(end)
+        const setsAgain = new RegExp(
+          `(^|[\\s;&|({])${name}(\\[[^\\]]*\\])?\\+?=|\\b(read|getopts|mapfile|readarray|unset|eval|source|declare|typeset|export|local|readonly|let)\\b|\\b(for|select)\\s+${name}\\b|printf\\s+-v|(^|[\\s;&|(])\\.\\s`,
+        )
+        if (!setsAgain.test(after)) return `${line.slice(0, end)}${resolvedAssignments(substituted(after, name, value))}`
+      }
+      isAtStart = false
+      continue
+    }
+    const past = pastQuoted(line, i)
+    if (past > i) {
+      i = past
+      continue
+    }
+    const c = line[i] ?? ''
+    if (c === '#' && startsWord(line, i)) {
+      const newline = line.indexOf('\n', i)
+      if (newline === -1) return line
+      i = newline
+    } else if ((c === ';' && line[i + 1] !== ';') || c === '\n') {
+      isAtStart = true
+      i++
+    } else if (/[&|(){}]/.test(c)) {
+      return line
+    } else i++
+  }
+  return line
+}
+
 /** The loop a `for NAME in` at `i` opens, when its words are literal and its body leaves NAME alone; undefined otherwise. */
-function loopAt(line: string, i: number, headLength: number, name: string): { name: string; words: string[]; body: string; end: number } | undefined {
+function loopAt(line: string, i: number, headLength: number, name: string): { name: string; words: string[]; body: string; end: number; prefix: string } | undefined {
   let j = i + headLength
   const listStart = j
   while (j < line.length && line[j] !== ';' && line[j] !== '\n') {
     const past = pastQuoted(line, j)
     j = past > j ? past : j + 1
   }
-  const listed = simpleCommandsOf(line.slice(listStart, j))
-  const words = listed.length === 1 ? (listed[0] ?? []) : []
-  if (words.length === 0 || words.length > MAX_ITERATIONS || !words.every(w => LOOP_WORD.test(w))) return undefined
+  const list = line.slice(listStart, j)
+  const listed = simpleCommandsOf(list)
+  // The list's own words come last: the commands its substitutions run come first.
+  const own = listed.at(-1) ?? []
+  const isLiteral = listed.length === 1 && own.every(w => LOOP_WORD.test(w))
+  if (own.length === 0 || own.length > MAX_ITERATIONS || own.some(w => w.startsWith(REDIRECT))) return undefined
+  // A list the guard cannot read runs once more with `LOOP_VALUE`, its substitutions kept as `:`'s words.
+  const words = isLiteral ? own : [...new Set([...own.filter(w => LOOP_WORD.test(w)), LOOP_VALUE])]
+  const prefix = isLiteral ? '' : `: ${list}\n`
   j++
   while (/\s/.test(line[j] ?? '')) j++
   if (!keywordAt(line, j, 'do')) return undefined
@@ -889,7 +985,9 @@ function loopAt(line: string, i: number, headLength: number, name: string): { na
     else if (keywordAt(line, k, 'done') && --depth === 0) {
       const body = line.slice(bodyStart, k)
       const sets = new RegExp(`(^|[\\s;&|({])${name}(\\[[^\\]]*\\])?\\+?=|\\b(read|getopts|mapfile|readarray|unset)\\b|-v\\s*${name}\\b`)
-      return sets.test(body) ? undefined : { name, words, body, end: k + 4 }
+      // A value the guard cannot read stays one word only while the body leaves the field separators alone.
+      const splits = !isLiteral && /\bIFS\b/.test(body)
+      return sets.test(body) || splits ? undefined : { name, words, body, end: k + 4, prefix }
     }
     k++
   }
@@ -997,7 +1095,17 @@ const GIT_TAG_VALUED = new Set(['-m', '--message', '-F', '--file', '-u', '--loca
 /** The `git tag` options that list or verify tags rather than create one. */
 const GIT_TAG_LISTS = /^(-l|--list|-n\d*|-v|--verify|--contains|--no-contains|--points-at|--merged|--no-merged|--sort|--format|--column|-d|--delete)(=|$)/
 
-/** The tag a `git tag` command creates: its first operand when it lists nothing; undefined otherwise. */
+/** The short `git tag` options that take a value: the rest of a cluster after one is its value (`-am x`, `-mx`). */
+const GIT_TAG_SHORT_VALUED = 'mFu'
+
+/** The short `git tag` options that list, verify or delete rather than create: `-ln`, `-n5`, `-v`, `-d`. */
+const GIT_TAG_SHORT_LISTS = 'lnvd'
+
+/**
+ * The tag a `git tag` command creates: its first operand when it lists nothing; undefined otherwise.
+ * A short cluster is read as git reads it: each letter in turn, up to one that takes a value (`-am x`
+ * is `-a -m x`, `-sm x` is `-s -m x`).
+ */
 function tagCreatedOf(rest: string[]): string | undefined {
   const operands: string[] = []
   for (let i = 0; i < rest.length; i++) {
@@ -1007,7 +1115,16 @@ function tagCreatedOf(rest: string[]): string | undefined {
       operands.push(...rest.slice(i + 1))
       break
     }
-    if (a.startsWith('-')) i += GIT_TAG_VALUED.has(a) ? 1 : 0
+    if (/^-[^-]/.test(a)) {
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j] ?? ''
+        if (GIT_TAG_SHORT_LISTS.includes(c)) return undefined
+        if (GIT_TAG_SHORT_VALUED.includes(c)) {
+          if (j === a.length - 1) i++
+          break
+        }
+      }
+    } else if (a.startsWith('-')) i += GIT_TAG_VALUED.has(a) ? 1 : 0
     else operands.push(a)
   }
   return operands[0]
@@ -1015,6 +1132,30 @@ function tagCreatedOf(rest: string[]): string | undefined {
 
 const tagPushConfigRefusal = (what: string, releaseTag: string) =>
   `\`${what}\` makes a later push send tags (\`push.followTags\`, a push refspec or a mirror), so an ordinary branch push could fire the LIVE release wave (AGENTS.md §6). ${tagHintOf(releaseTag)}`
+
+/** The git config keys that make another command, or another file, stand behind an ordinary one: an alias, an include. */
+const GIT_CONFIG_INDIRECT_KEY = /^(alias\..+|include\.path|includeif\..+)$/i
+
+const gitConfigRefusal = (what: string, releaseTag: string) =>
+  `\`${what}\` changes git's configuration behind the guard's back (an alias, an include, an edited or rewritten config file, a \`GIT_CONFIG_*\` variable), so an ordinary git command could push tags and fire the LIVE release wave (AGENTS.md §6). Ask the person to change git's configuration. ${tagHintOf(releaseTag)}`
+
+/**
+ * A git configuration file, however the path is spelled: a repository's `.git/config` (a submodule's
+ * in-tree one too), a submodule's `.git/modules/…/config`, a worktree's, the global `~/.gitconfig`,
+ * the XDG `git/config` and the system `gitconfig`. macOS folders ignore case, so the match does too.
+ */
+const GIT_CONFIG_FILE = /(^|\/)(\.?git\/config(\.worktree)?|\.git\/(modules\/.+|worktrees\/[^/]+)\/config(\.worktree)?|\.?gitconfig[^/]*)$/i
+
+/** Whether a word names a git configuration file: see `GIT_CONFIG_FILE`. */
+export function isGitConfigPath(word: string): boolean {
+  const path = withoutRedirection(word).replace(/^[^=]*=/, '')
+  if (path === '') return false
+  const plain = path.includes('..') ? normalized(path) : path.replace(/\/+/g, '/').replace(/(^|\/)(\.\/)+/g, '$1')
+  return GIT_CONFIG_FILE.test(plain)
+}
+
+/** A sed script or inline code that names a git configuration file. */
+const GIT_CONFIG_TEXT = /\.?git\/+config|gitconfig|\.git\/+modules\//i
 
 /** Why `git <args>` is refused, or undefined. */
 function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
@@ -1031,6 +1172,17 @@ function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
   if (sub === 'config' && !rest.some(a => GIT_CONFIG_READS.has(a))) {
     const key = rest.find(a => TAG_PUSH_KEY.test(a.replace(/=.*$/s, '')))
     if (key !== undefined) return tagPushConfigRefusal(`git config ${key}`, releaseTag)
+    const hook = rest.find(a => GIT_CONFIG_INDIRECT_KEY.test(a) || a === '-e' || a === '--edit' || a === 'edit')
+    if (hook !== undefined) return gitConfigRefusal(`git config ${hook}`, releaseTag)
+  }
+
+  if ((sub === 'remote' && rest[0] === 'add') || sub === 'clone') {
+    // A mirror remote, or a clone made with `--mirror` or a tag-push key, sends every tag on its next plain push.
+    const mirror = rest.find(a => a === '--mirror' || a.startsWith('--mirror='))
+    if (mirror !== undefined) return tagPushConfigRefusal(`git ${sub} ${mirror}`, releaseTag)
+    const config = rest.flatMap((a, k) => (a === '-c' || a === '--config' ? [rest[k + 1] ?? ''] : a.startsWith('--config=') ? [a.slice('--config='.length)] : /^-c./.test(a) ? [a.slice(2)] : []))
+    const key = config.find(c => TAG_PUSH_KEY.test(c.replace(/=.*$/s, '')) || GIT_CONFIG_INDIRECT_KEY.test(c.replace(/=.*$/s, '')))
+    if (key !== undefined) return gitConfigRefusal(`git ${sub} -c ${key}`, releaseTag)
   }
 
   if (sub !== undefined && sub.startsWith('credential')) {
@@ -1158,6 +1310,12 @@ function dockerSecretOf(name: string, args: string[], ctx: Ctx): string | undefi
     const secret = docker.rest.filter(a => !a.startsWith('-')).find(a => isSecretPath(a.replace(/^[^:/]+:/, '')) || globSecretOf(a, ctx) !== undefined)
     if (secret !== undefined) return secretRefusal(secret)
   }
+  if (docker.sub === 'inspect' || ((docker.sub === 'image' || docker.sub === 'network' || docker.sub === 'volume') && docker.rest[0] === 'inspect')) {
+    const formats = docker.rest.flatMap((a, i) => (a === '-f' || a === '--format' ? [docker.rest[i + 1] ?? ''] : a.startsWith('--format=') ? [a.slice('--format='.length)] : /^-f./.test(a) ? [a.slice(2)] : []))
+    if (formats.length === 0 || formats.some(f => !INSPECT_FIELDS.test(f))) {
+      return `\`docker ${docker.sub} …\` prints the container's configuration, its environment (and the secrets in it) included. Ask for one field: \`docker inspect -f '{{.State.Health.Status}}' <container>\`.`
+    }
+  }
   if (docker.sub === 'compose') {
     let i = 0
     while (i < docker.rest.length && (docker.rest[i] ?? '').startsWith('-')) i += COMPOSE_OPTION_WITH_VALUE.has(docker.rest[i] ?? '') ? 2 : 1
@@ -1169,21 +1327,86 @@ function dockerSecretOf(name: string, args: string[], ctx: Ctx): string | undefi
   return undefined
 }
 
-/** Why a command run inside a container prints its environment (`env`, `printenv`, a process's `environ` file), or undefined. */
+/**
+ * The `docker inspect` formats that print one plain field: `{{.State.Health.Status}}`, `{{.Name}}`,
+ * `{{.NetworkSettings.IPAddress}}`. The environment, the whole configuration (`.Config`, `json .`),
+ * a mount list and a template function are refused.
+ */
+const INSPECT_FIELDS = /^\s*(\{\{\s*(json\s+)?\.(State|Name|Id|Image|Created|RestartCount|NetworkSettings|HostConfig\.(RestartPolicy|NetworkMode)|Platform|Driver|Size|Architecture|Os)(\.[A-Za-z]+)*\s*\}\}[^{}]*)+$/
+
+/** `docker compose exec|run` options that take a separate value. */
+const COMPOSE_RUN_VALUED = new Set([
+  '-u', '--user', '--index', '-e', '--env', '-w', '--workdir', '--entrypoint', '--env-from-file', '-l', '--label', '--name', '-p', '--publish',
+  '--pull', '-v', '--volume', '--cap-add', '--cap-drop',
+])
+
+/**
+ * What `docker compose exec|run [options] <service> <command…>` runs inside the service's container,
+ * to be read there; with an option the guard does not know, the command read as if it took a value
+ * too (fail closed).
+ */
+function composeCommandsOf(name: string, args: string[]): string[][] {
+  const docker = name === 'docker-compose' ? { sub: 'compose', rest: args } : dockerSubOf(args)
+  if (docker?.sub !== 'compose') return []
+  let i = 0
+  while (i < docker.rest.length && (docker.rest[i] ?? '').startsWith('-')) i += COMPOSE_OPTION_WITH_VALUE.has(docker.rest[i] ?? '') ? 2 : 1
+  const sub = docker.rest[i]
+  if (sub !== 'exec' && sub !== 'run') return []
+  return commandsPastOptionsOf(docker.rest.slice(i + 1), COMPOSE_RUN_VALUED, KNOWN_COMPOSE_RUN_FLAGS, 1)
+}
+
+/** The `docker compose exec|run` options that take no value. */
+const KNOWN_COMPOSE_RUN_FLAGS = new Set(['-d', '--detach', '--privileged', '-T', '--no-TTY', '--no-tty', '--dry-run', '--build', '-i', '--interactive', '--no-deps', '--quiet-pull', '--remove-orphans', '--rm', '-P', '--service-ports', '--use-aliases'])
+
+/**
+ * The command a wrapper runs after its options and `operands` plain words of its own (a lock file, a
+ * service): the words after them. When an option the guard does not know comes first, the words one
+ * further on are read too, as if that option took a value (fail closed).
+ */
+function commandsPastOptionsOf(args: string[], valued: ReadonlySet<string>, flags: ReadonlySet<string>, operands: number): string[][] {
+  let i = 0
+  let isUnsure = false
+  while (i < args.length && (args[i] ?? '').startsWith('-') && args[i] !== '-') {
+    const a = args[i] ?? ''
+    if (a === '--') {
+      i++
+      break
+    }
+    if (!valued.has(a) && !flags.has(a) && !a.includes('=')) isUnsure = true
+    i += valued.has(a) ? 2 : 1
+  }
+  const command = args.slice(i + operands)
+  return isUnsure && command.length > 1 ? [command, command.slice(1)] : command.length > 0 ? [command] : []
+}
+
+/**
+ * Why a command prints an environment, the host's or a container's (`env`, `printenv`, `export -p`,
+ * `set`, a process's `environ` file, `php -i`, inline code that reads the environment), or undefined.
+ */
 function environmentDumpOf(words: string[], ctx: Ctx): string | undefined {
-  const refuse = (what: string) => `\`${what}\` prints the container's environment, which holds its secrets (database passwords, app keys): Claude never reads it. Ask the person for the one value needed.`
+  const where = ctx.isInContainer ? "the container's environment" : 'the environment'
+  const refuse = (what: string) => `\`${what}\` prints ${where}, which holds secrets (tokens, database passwords, app keys): Claude never reads it. Ask the person for the one value needed.`
   const environ = words.find(w => /\/proc\/[^/]+\/environ$/.test(w))
   if (environ !== undefined) return refuse(environ)
-  if (!ctx.isInContainer) return undefined
   const cmd = commandWordsOf(words)
   const plain = withoutRedirections(words).filter(w => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w))
   if (cmd.length === 0 && basenameOf(plain[0] ?? '') === 'env') return refuse('env')
   const name = basenameOf(cmd[0] ?? '')
+  const args = cmd.slice(1)
   if (name === 'printenv') return refuse('printenv')
-  if ((name === 'export' || name === 'declare' || name === 'typeset') && cmd.slice(1).every(a => /^-[a-z]*[px]/.test(a))) return refuse(cmd.join(' '))
+  if ((name === 'export' || name === 'declare' || name === 'typeset') && args.every(a => /^-[a-z]*[px]/.test(a))) return refuse(cmd.join(' '))
   if (name === 'set' && cmd.length === 1) return refuse('set')
+  if (name === 'ps' && args.some(a => a === '-E' || /^[^-]*e/.test(a))) return refuse(cmd.join(' '))
+  if (/^php[\d.]*$/.test(name) && args.some(a => a === '-i' || a === '--info')) return refuse(`${name} -i`)
+  if (INLINE_CODE.test(name) && args.some(a => INLINE_FLAGS.has(a) || /^-[A-Za-z]*[ceEpr]$/.test(a)) && args.some(a => ENV_READS.test(a))) return refuse(`${name} …`)
   return undefined
 }
+
+/** What marks inline code as reading the environment: `getenv`, `$_ENV`, `$_SERVER`, `phpinfo`, `os.environ`, `process.env`, `ENV[…]`, `%ENV`. */
+const ENV_READS = /\bgetenv\b|\$_ENV\b|\$_SERVER\b|\bphpinfo\b|\benviron\b|process\.env\b|\bENV\s*[[.]|%ENV\b|\$ENV\s*\{|System\.getenv/
+
+/** A variable whose name says it holds a secret: `GH_TOKEN`, `APP_SECRET`, `DB_PASSWORD`, `API_KEY`, `*_AUTH`. */
+const SECRET_VARIABLE = /TOKEN|SECRET|PASSW(OR)?D|PASSPHRASE|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|(^|_)AUTH(_|$)/i
 
 /** Why a `docker exec` is refused for its container or its privileges, or undefined. */
 function dockerVerdictOf(exec: { container: string; isPrivileged: boolean }): string | undefined {
@@ -1678,6 +1901,10 @@ function ghApiVerdictOf(args: string[], releaseTag: string): string | undefined 
     return dispatchVerdictOf(fields['inputs[tag]'] ?? [], fields['inputs[dry_run]'] ?? [], ref ?? 'main', releaseTag)
   }
   const values = Object.values(fields).flat()
+  const isMerge = /(?:^|\/)pulls\/[^/]+\/merge\/?$/i.test(path) || (/^graphql$/i.test(path) && (hasInput || values.some(v => /mergePullRequest|enablePullRequestAutoMerge/i.test(v))))
+  if (isMerge) {
+    return `\`gh api ${endpoint}\` merges a pull request through the API, around the \`gh pr merge\` rules (merge commits only, asked of the person): merge with \`gh pr merge <n> --merge\` (AGENTS.md §6).`
+  }
   const isTagWrite =
     /(?:^|\/)(git\/(refs|tags)|releases)(\/|$)/i.test(path) ||
     (/^graphql$/i.test(path) && (hasInput || values.some(v => /mutation/i.test(v) && /(create|update|delete)(Ref|Release|Tag)|updateRefs/i.test(v))))
@@ -1704,8 +1931,37 @@ const TOKEN_SPELLING = /(^|[^a-z])sign-?tok|cockpit\/+sign|\.local\/+sta|state\/
 /** Whether a path names the /audit pane's token folder or a file in it, however it is spelled. */
 export const isSignTokenPath = (path: string) => TOKEN_SPELLING.test(normalized(path.replace(/\/+/g, '/')))
 
-/** What inline code may not name: the sign-off, its script, a ledger, the pane's marker, token and folder. */
-const AUDIT_WORDS = new RegExp(`audit:sign|release-audit|ledger\\.json|WFL_AUDIT_SIGN|${TOKEN_SPELLING.source}`, 'i')
+/** What inline code may never name: the sign-off, its script, the pane's marker, token and folder. */
+const SIGN_WORDS = new RegExp(`audit:sign|release-audit\\.py|WFL_AUDIT_SIGN|${TOKEN_SPELLING.source}`, 'i')
+
+/** What inline code may name only to read it: a ledger, a release audit's run folder. */
+const LEDGER_WORDS = /ledger\.json|release-audit/i
+
+/**
+ * What marks inline code as more than a read: a file opened for writing (`open(p, 'w')`, any mode but
+ * a literal read one), a write or dump call, a rename, move or delete, and anything that runs a
+ * program or more code (`subprocess`, `os.system`, `exec`, `eval`, `runpy`, `child_process`).
+ */
+const CODE_WRITES = new RegExp(
+  [
+    String.raw`\bopen\s*\((?:[^()]|\([^()]*\))*?,(?!\s*(?:['"]r[bt]?['"]\s*[,)]|mode\s*=\s*['"]r[bt]?['"]|(?:encoding|errors|newline|buffering)\s*=))`,
+    String.raw`\bopenSync\b|\bfs\.open\b|\bfopen\b|\bfwrite\b|\bfputs\b`,
+    String.raw`(?<!std(?:out|err))\.write(?:lines)?\s*\(|write_(?:text|bytes)|\bdump\s*\(`,
+    String.raw`\b(?:write|append)File(?:Sync)?\b|createWriteStream|file_put_contents|\bFile\.(?:write|open|delete|rename)|\bIO\.(?:write|popen)|FileUtils`,
+    String.raw`\bos\.(?:rename|replace|remove|unlink|rmdir|truncate|system|popen|exec\w*|spawn\w*|link|symlink|chmod)|\bshutil\b|\bsubprocess\b|\bpty\b`,
+    String.raw`\.(?:unlink|rename|replace|touch|symlink_to|hardlink_to|chmod|rm|rmSync|unlinkSync|renameSync)\s*\(`,
+    String.raw`\b(?:exec|eval|compile|system|passthru|shell_exec|proc_open|popen|spawn|spawnSync|execSync|execFile|execFileSync)\s*\(|__import__|\bimportlib\b|\brunpy\b|child_process|\bqx\b|%x`,
+    String.raw`\bunlink\s*\(|\brename\s*\(|\btruncate\b|\bcopy(?:file)?\s*\(|\bmove\s*\(`,
+  ].join('|'),
+)
+
+/** Whether inline code (in a language `interpreter` runs) does more than read: see `CODE_WRITES`; a backtick runs a command in Perl, Ruby and PHP. */
+const codeWrites = (code: string, interpreter: string) => CODE_WRITES.test(code) || (/^(perl|ruby|php)/.test(interpreter) && code.includes('`'))
+
+/** Whether inline code names the release audit as it may not: the sign-off always, a ledger or a run folder when it writes. */
+function namesAuditInCode(code: string, interpreter: string): boolean {
+  return SIGN_WORDS.test(code) || (LEDGER_WORDS.test(code) && codeWrites(code, interpreter))
+}
 
 /** A release audit's ledger, however it is spelled: only `wfl audit:*` and the checked Write/Edit tools change one. */
 const LEDGER_FILE = /(^|[/=@])ledger\.json$/i
@@ -1713,6 +1969,9 @@ const LEDGER_FILE = /(^|[/=@])ledger\.json$/i
 /** Commands that write, move or delete every file they name; and those that write only their last one. */
 const LEDGER_CLOBBERS = new Set(['tee', 'mv', 'rm', 'truncate', 'touch', 'patch', 'shred', 'unlink'])
 const LEDGER_TARGETS = new Set(['cp', 'ln', 'install', 'rsync', 'ditto', 'scp'])
+
+/** The readers that run what they read as code (`awk -f <(…)`, `vim -S`), or hand it to the shell: a process substitution there is no pipe of text. */
+const RUNS_ITS_INPUT = new Set(['awk', 'gawk', 'mawk', 'nawk', 'lua', 'source', '.', 'view', 'vi', 'vim', 'nvim', 'ed', 'ex', 'emacs', 'code', 'open', 'sed', 'gsed'])
 
 /** Commands that create, change or delete the files they name. */
 const FILE_WRITERS = new Set([
@@ -1751,26 +2010,40 @@ const writesTarget = (r: { operator: string; target: string }) => /[>]|<>/.test(
 const readsTarget = (r: { operator: string; target: string }) => /^\d*(<|<>)$/.test(r.operator)
 
 /** The ledger a simple command writes, moves or deletes, as it read it, or undefined. */
-function ledgerWriteOf(words: string[]): string | undefined {
-  const redirected = redirectionsOf(words).find(r => writesTarget(r) && LEDGER_FILE.test(r.target))
+const ledgerWriteOf = (words: string[]) => protectedWriteOf(words, w => LEDGER_FILE.test(w), /ledger\.json/i)
+
+/** The editors that write a file non-interactively (`vim -c … -c wq`, `ex`, `ed`): a protected file they name is written. */
+const EDITORS = new Set(['vi', 'vim', 'nvim', 'ex', 'ed', 'nano', 'emacs'])
+
+/**
+ * The protected file (`isProtected`) a simple command writes, moves or deletes, as it read it, or
+ * undefined: a redirection, a command that writes every file it names, a copy's target, an in-place
+ * edit (`sed -i`, `perl -i`, `awk -i inplace`), `dd of=`, `sort -o`, `uniq`'s output, a sed `w`.
+ */
+function protectedWriteOf(words: string[], isProtected: (word: string) => boolean, text: RegExp): string | undefined {
+  const redirected = redirectionsOf(words).find(r => writesTarget(r) && isProtected(r.target))
   if (redirected !== undefined) return `${redirected.operator} ${redirected.target}`
   const cmd = commandWordsOf(words)
   const name = basenameOf(cmd[0] ?? '')
   const args = cmd.slice(1)
-  const named = args.find(w => LEDGER_FILE.test(w))
+  const named = args.find(isProtected)
   if (named === undefined) return undefined
-  if (LEDGER_CLOBBERS.has(name)) return `${name} ${named}`
-  if (LEDGER_TARGETS.has(name) && LEDGER_FILE.test(args.filter(w => !w.startsWith('-')).pop() ?? '')) return `${name} … ${named}`
+  if (LEDGER_CLOBBERS.has(name) || EDITORS.has(name)) return `${name} ${named}`
+  if (LEDGER_TARGETS.has(name) && isProtected(args.filter(w => !w.startsWith('-')).pop() ?? '')) return `${name} … ${named}`
   if ((name === 'sed' || name === 'gsed' || name === 'perl') && args.some(w => /^-[A-Za-z]*i/.test(w) || w.startsWith('--in-place'))) return `${name} -i ${named}`
-  if (name === 'dd' && args.some(w => w.startsWith('of=') && LEDGER_FILE.test(w))) return `dd ${named}`
+  if (/^g?awk$/.test(name) && args.includes('inplace')) return `${name} -i inplace ${named}`
+  if (name === 'dd' && args.some(w => w.startsWith('of=') && isProtected(w))) return `dd ${named}`
   if (name === 'sort') {
     const out = sortOutputOf(args)
-    if (typeof out === 'string' && LEDGER_FILE.test(out)) return `sort -o ${out}`
+    if (typeof out === 'string' && isProtected(out)) return `sort -o ${out}`
   }
-  if (name === 'uniq' && LEDGER_FILE.test(uniqOutputOf(args) ?? '')) return `uniq … ${named}`
-  if ((name === 'sed' || name === 'gsed') && (sedScriptsOf(args) ?? []).some(script => sedWrites(script) && /ledger\.json/i.test(script))) return `${name} w ${named}`
+  if (name === 'uniq' && isProtected(uniqOutputOf(args) ?? '')) return `uniq … ${named}`
+  if ((name === 'sed' || name === 'gsed') && (sedScriptsOf(args) ?? []).some(script => sedWrites(script) && text.test(script))) return `${name} w ${named}`
   return undefined
 }
+
+/** The git configuration file a simple command writes, as it read it, or undefined. */
+const gitConfigWriteOf = (words: string[]) => protectedWriteOf(words, isGitConfigPath, GIT_CONFIG_TEXT)
 
 /** Whether a glob word can expand to the pane's token folder, or a file or folder on its way, in the home folder. */
 function globReachesToken(word: string, ctx: Ctx): boolean {
@@ -1812,7 +2085,7 @@ function auditVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const code = words.findIndex(w => INLINE_CODE.test(basenameOf(w)))
   if (code !== -1) {
     const rest = words.slice(code + 1)
-    if (rest.some(w => INLINE_FLAGS.has(w) || /^-[A-Za-z]*[ce]$/.test(w)) && rest.some(w => AUDIT_WORDS.test(w))) {
+    if (rest.some(w => INLINE_FLAGS.has(w) || /^-[A-Za-z]*[ce]$/.test(w)) && namesAuditInCode(rest.join('\n'), basenameOf(words[code] ?? ''))) {
       return "inline code that names the release audit's sign-off, its script, a ledger or the pane's token folder: read a ledger with the Read tool, `jq` or `wfl audit:status|check`. A decision is the maintainer's (/audit)."
     }
   }
@@ -1856,6 +2129,23 @@ function gitSubOf(args: string[]): string | undefined {
 /** Why `git <args>` reads a secret, or undefined. */
 function gitSecretOf(args: string[], ctx: Ctx): string | undefined {
   const sub = gitSubOf(args) ?? ''
+  if (sub === 'add' || sub === 'stage') {
+    // A staged secret lands in a commit, then on the remote: never one by name, and never under `--force`.
+    const rest = args.slice(args.indexOf(sub) + 1)
+    const isForced = rest.some(a => a === '--force' || /^-[A-Za-z]*f[A-Za-z]*$/.test(a))
+    const isAll = rest.some(a => a === '--all' || a === '-A' || /^-[A-Za-z]*A[A-Za-z]*$/.test(a))
+    const dash = rest.indexOf('--')
+    const operands = rest.filter((a, k) => (dash !== -1 && k > dash) || (k !== dash && !a.startsWith('-')))
+    const named = operands.find(a => isSecretPath(a) || globSecretOf(a, ctx) !== undefined)
+    if (named !== undefined) return secretRefusal(named)
+    if (isForced) {
+      const folders = operands.length === 0 || isAll ? [ctx.cwd ?? ctx.guard.root ?? '/'] : operands.map(a => absoluteOf(a, ctx)).filter(p => p !== undefined)
+      const reached = folders.map(f => exposedUnder(f, ctx, () => true)).find(f => f !== undefined)
+      if (reached !== undefined || operands.some(a => absoluteOf(a, ctx) === undefined)) {
+        return `\`git ${sub} --force\` stages the git-ignored files it reaches, and \`${reached ?? 'a folder'}\` holds secrets: a staged secret lands in a commit and on the remote. Stage the files by name, without \`-f\`.`
+      }
+    }
+  }
   if (!GIT_READERS.has(sub)) return undefined
   const rest = args.slice(args.indexOf(sub) + 1)
   const secret = rest.find(isSecretPath)
@@ -1922,11 +2212,29 @@ function ghVerdictOf(gh: string[], releaseTag: string): string | undefined {
   if (group === 'release' && sub === 'create') return releaseCreateVerdictOf(gh.slice(2), releaseTag)
   if (group === 'workflow' && sub === 'run') return workflowRunVerdictOf(gh.slice(2), releaseTag)
   if (group === 'api') return ghApiVerdictOf(gh.slice(1), releaseTag)
+  if (group === 'release' && sub === 'edit') return releaseEditVerdictOf(gh.slice(2), releaseTag)
   if (group === 'run' && sub === 'rerun') return RERUN_REFUSAL
-  if (group === 'auth' && (sub === 'token' || (sub === 'status' && gh.slice(2).some(a => a === '--show-token' || /^-[A-Za-z]*t[A-Za-z]*$/.test(a))))) {
+  const showsToken = (a: string) => a === '--show-token' || (a.startsWith('--show-token=') && a !== '--show-token=false') || /^-[A-Za-z]*t[A-Za-z]*$/.test(a)
+  if (group === 'auth' && (sub === 'token' || sub === 'git-credential' || (sub === 'status' && gh.slice(2).some(showsToken)))) {
     return `\`gh auth ${gh.slice(1).join(' ')}\` prints the GitHub token: Claude never reads it. \`gh auth status\` (without \`-t\`) tells whether the login works.`
   }
+  if (group === 'config' && sub === 'get' && gh.slice(2).some(a => /token|oauth/i.test(a))) {
+    return `\`gh config get ${gh.slice(2).join(' ')}\` prints the GitHub token: Claude never reads it. \`gh auth status\` tells whether the login works.`
+  }
+  if (group === 'alias' && sub !== 'list' && sub !== 'ls' && sub !== undefined) {
+    return `\`gh alias ${sub}\` makes a new \`gh\` command stand for another one (a release, a merge, a shell command), which the guard and the permission rules would read under the alias's name. Run the command itself.`
+  }
   return undefined
+}
+
+/** Why `gh release edit <tag> <args>` is refused: publishing a draft (\`--draft=false\`) creates its tag, and \`--tag\` renames it; only the \`releaseTag\` may. */
+function releaseEditVerdictOf(args: string[], releaseTag: string): string | undefined {
+  const tag = args.find((a, i) => !a.startsWith('-') && !GH_RELEASE_VALUED.has(args[i - 1] ?? '') && args[i - 1] !== '--tag')
+  const renamed = args.flatMap((a, i) => (a === '--tag' ? [args[i + 1] ?? ''] : a.startsWith('--tag=') ? [a.slice('--tag='.length)] : []))
+  const publishes = args.some((a, i) => a === '--draft=false' || (a === '--draft' && args[i + 1] === 'false'))
+  if (!publishes && renamed.length === 0) return undefined
+  if (releaseTag !== '' && tag === releaseTag && renamed.every(t => t === releaseTag)) return undefined
+  return `\`gh release edit ${args.join(' ')}\` publishes a release or renames its tag, which creates the tag on the remote and fires the LIVE release wave (AGENTS.md §6). ${tagHintOf(releaseTag)}`
 }
 
 const RERUN_REFUSAL =
@@ -1958,9 +2266,19 @@ function copiedSecretOf(args: string[], ctx: Ctx): string | undefined {
 
 /** The secret files inline code names in its string literals or its paths (`open('.env')`, `~/.aws/credentials`), or undefined. */
 function codeSecretOf(code: string): string | undefined {
-  const literals = [...code.matchAll(/(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g)].map(m => m[2] ?? '')
+  const matches = [...code.matchAll(/(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g)]
+  const literals = matches.map(m => m[2] ?? '')
+  // Literals the code joins (`'.e' + 'nv'`, `'.e' . 'nv'`, `'.e' 'nv'`, `'.e' .. 'nv'`) are read as the one string they make.
+  const joined: string[] = []
+  let run = ''
+  matches.forEach((m, k) => {
+    const previous = matches[k - 1]
+    const gap = previous === undefined ? undefined : code.slice((previous.index ?? 0) + previous[0].length, m.index ?? 0)
+    run = gap !== undefined && /^\s*(\+|\.\.?)?\s*$/.test(gap) ? `${run}${m[2] ?? ''}` : (m[2] ?? '')
+    joined.push(run)
+  })
   const paths = code.split(/[\s'"`(),;+[\]{}<>|&!*=]+/).filter(t => t.includes('/'))
-  return [...literals, ...paths].find(t => isSecretPath(t))
+  return [...literals, ...joined, ...paths].find(t => isSecretPath(t))
 }
 
 /** Why `git config` (or `git -c`) sets a key that makes a push send tags: `push.followTags`, `remote.<name>.push|mirror`. */
@@ -1968,6 +2286,94 @@ const TAG_PUSH_KEY = /^(push\.followtags|remote\..+\.(push|mirror))$/i
 
 /** The `git config` words that only read: such a command sets nothing. */
 const GIT_CONFIG_READS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '-l', '--list', 'get', 'list', '--unset', '--unset-all', 'unset', '--show-origin', '--show-scope'])
+
+/** The variables that hand git its configuration from the environment: `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, … */
+const GIT_CONFIG_VARIABLE = /^GIT_CONFIG(_\w*)?$/
+
+/** The word that sets or exports a `GIT_CONFIG*` variable, in any form (`X=…`, `export X=…`, `env X=…`, `export X`), or undefined; a searched pattern is no setting. */
+function gitConfigVariableOf(words: string[]): string | undefined {
+  const patterns = new Set(searchPatternsOf(words))
+  const assigned = words.find(w => w.includes('=') && !patterns.has(w) && GIT_CONFIG_VARIABLE.test(w.slice(0, w.indexOf('='))))
+  if (assigned !== undefined) return assigned
+  const cmd = commandWordsOf(words)
+  return SETTERS.has(basenameOf(cmd[0] ?? '')) ? cmd.slice(1).find(a => GIT_CONFIG_VARIABLE.test(a)) : undefined
+}
+
+/** The `watch` options that take a separate value. */
+const WATCH_VALUED = new Set(['-n', '--interval', '-q', '--equexit'])
+
+/** The `script` options that take a separate value (`-t` takes one on macOS); `-c` / `--command` carries a command line. */
+const SCRIPT_VALUED = new Set(['-t', '-T', '--log-timing', '-E', '--echo', '-I', '--log-in', '-O', '--log-out', '-B', '--log-io', '-m', '--logging-format'])
+const SCRIPT_FLAGS = new Set(['-a', '--append', '-d', '-e', '--return', '-f', '--flush', '-F', '-k', '-p', '-q', '--quiet', '-r'])
+
+/** The `flock` options that take a separate value; `-c` / `--command` carries a command line. */
+const FLOCK_VALUED = new Set(['-w', '--wait', '--timeout', '-E', '--conflict-exit-code'])
+const FLOCK_FLAGS = new Set(['-s', '--shared', '-x', '-e', '--exclusive', '-u', '--unlock', '-n', '--nb', '--nonblock', '-o', '--close', '-F', '--no-fork', '--verbose'])
+
+/** The GNU `parallel` options that take a separate value; `-a` / `--arg-file` reads the inputs from a file. */
+const PARALLEL_VALUED = new Set([
+  '-j', '--jobs', '-P', '--max-procs', '-N', '--max-args', '-n', '-S', '--sshlogin', '-d', '--delimiter', '-I', '-E', '-C', '--colsep',
+  '--timeout', '--joblog', '--results', '--tmpdir', '--wd', '--workdir', '--env', '--retries', '--delay', '--halt', '--load', '--memfree',
+  '--nice', '--tagstring', '-a', '--arg-file', '--sshloginfile', '--slf', '--basefile', '--bf', '--return', '--termseq', '--shebang-wrap',
+])
+
+/** The value of a `-c` / `--command` option among a wrapper's words: a command line it hands a shell. */
+function commandOptionOf(args: string[]): string | undefined {
+  const at = args.findIndex(a => a === '-c' || a === '--command')
+  if (at !== -1) return args[at + 1] ?? ''
+  return args.find(a => a.startsWith('--command='))?.slice('--command='.length)
+}
+
+/**
+ * Why a wrapper that hands its words to a shell or runs them itself is refused, or undefined: `watch`
+ * (its words joined as a command line), `parallel` (its command once per `:::` input, or each input as
+ * a command line), `script` (the command after its log file, or `-c`) and `flock` (the command after
+ * its lock, or `-c`). The inner command is read with `ctx.via` set, so a release command behind one
+ * fails closed; a wrapper whose command the guard cannot read (`script` with none, `parallel` reading
+ * its inputs from standard input or a file) refuses the guarded commands it may run.
+ */
+function wrapperVerdictOf(name: string, args: string[], ctx: Ctx): string | undefined {
+  if (!['watch', 'parallel', 'script', 'flock'].includes(name)) return undefined
+  if (ctx.depth > 3) return TOO_DEEP
+  const line = (text: string) => verdictOfLine(text, ctx)
+  const words = (inner: string[]) => verdictOfWords(inner, ctx)
+  if (name === 'watch') {
+    for (const command of commandsPastOptionsOf(args, WATCH_VALUED, new Set(), 0)) {
+      const verdict = line(command.join(' '))
+      if (verdict !== undefined) return verdict
+    }
+    return undefined
+  }
+  if (name === 'script' || name === 'flock') {
+    const option = commandOptionOf(args)
+    if (option !== undefined) return line(option)
+    const commands = name === 'script' ? commandsPastOptionsOf(args, SCRIPT_VALUED, SCRIPT_FLAGS, 1) : commandsPastOptionsOf(args, FLOCK_VALUED, FLOCK_FLAGS, 1)
+    if (name === 'script' && commands.length === 0) {
+      return '`script` with no command runs a shell that reads its commands from standard input, which the guard cannot read: run the command directly.'
+    }
+    for (const inner of commands) {
+      const verdict = words(inner)
+      if (verdict !== undefined) return verdict
+    }
+    return undefined
+  }
+  // parallel: the command template up to the first `:::`-family separator, then its inputs.
+  const separator = args.findIndex(a => /^::::?\+?$/.test(a))
+  const head = separator === -1 ? args : args.slice(0, separator)
+  const inputs = separator === -1 ? [] : args.slice(separator + 1).filter(a => !/^::::?\+?$/.test(a))
+  const fromFile = separator === -1 || (args[separator] ?? '').startsWith('::::') || head.some(a => a === '-a' || a === '--arg-file' || a.startsWith('--arg-file='))
+  const templates = commandsPastOptionsOf(head, PARALLEL_VALUED, new Set(), 0)
+  const values = fromFile ? [DYNAMIC] : inputs.length > MAX_ITERATIONS ? [DYNAMIC] : inputs
+  for (const value of values) {
+    const word = value === DYNAMIC ? '"$1"' : quoted(value)
+    for (const template of templates.length === 0 ? [[]] : templates) {
+      const text = template.length === 0 ? (value === DYNAMIC ? '"$1"' : value) : template.some(t => /\{[^}]*\}/.test(t)) ? template.join(' ').replace(/\{[^}]*\}/g, word) : `${template.join(' ')} ${word}`
+      const verdict = line(text)
+      if (verdict !== undefined) return verdict
+    }
+  }
+  return undefined
+}
 
 /** Why one simple command is refused by the rules that read its words, or undefined. */
 function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
@@ -1979,6 +2385,16 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
 
   const environment = environmentDumpOf(words, ctx)
   if (environment !== undefined) return environment
+
+  if (words[0] === SECRET_EXPANSION) {
+    return `\`$${words[1] ?? ''}\` expands a variable whose name says it holds a secret: Claude never reads one, whatever the command does with it. Ask the person for the one value needed.`
+  }
+
+  const configVariable = gitConfigVariableOf(words)
+  if (configVariable !== undefined) return gitConfigRefusal(shown(configVariable), ctx.releaseTag)
+
+  const configWrite = gitConfigWriteOf(words)
+  if (configWrite !== undefined) return gitConfigRefusal(shown(configWrite), ctx.releaseTag)
 
   const rgConfig = words.find(w => /^RIPGREP_CONFIG_PATH=/.test(w))
   if (rgConfig !== undefined) {
@@ -2016,7 +2432,12 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (INLINE_CODE.test(name) && args.some(a => INLINE_FLAGS.has(a) || /^-[A-Za-z]*[ceEpr]$/.test(a))) {
     const named = args.map(codeSecretOf).find(w => w !== undefined)
     if (named !== undefined) return secretRefusal(named)
+    const code = args.join('\n')
+    if (GIT_CONFIG_TEXT.test(code) && codeWrites(code, name)) return gitConfigRefusal(`${name} …`, ctx.releaseTag)
   }
+
+  const wrapped = wrapperVerdictOf(name, args, { ...deeper, via: name })
+  if (wrapped !== undefined) return wrapped
 
   if (name === 'security') {
     const [sub, ...rest] = args
@@ -2030,6 +2451,10 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (name === 'docker' || name === 'docker-compose') {
     const docker = dockerSecretOf(name, args, ctx)
     if (docker !== undefined) return docker
+    for (const inner of composeCommandsOf(name, args)) {
+      const verdict = ctx.depth < 3 ? verdictOfWords(inner, { ...deeper, isInContainer: true, cwd: undefined }) : TOO_DEEP
+      if (verdict !== undefined) return verdict
+    }
   }
 
   // `eval` runs its words as a command line of their own.
@@ -2083,7 +2508,8 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     if (refused !== undefined) return refused
     if (ctx.depth >= 3) return TOO_DEEP
     const workdir = exec.workdir ?? '/waffle-commons'
-    return verdictOfWords(exec.command, { ...deeper, isInContainer: true, cwd: ctx.guard.root === undefined ? undefined : absoluteOf(workdir, { ...ctx, isInContainer: true }) })
+    const cwd = ctx.guard.root === undefined || isDynamic(workdir) ? undefined : absoluteOf(workdir, { ...ctx, isInContainer: true })
+    return verdictOfWords(exec.command, { ...deeper, isInContainer: true, cwd })
   }
 
   if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
@@ -2107,6 +2533,10 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     if (script !== undefined) return ctx.depth < 3 ? verdictOfLine(script, { ...deeper, via: `${name} -c` }) : TOO_DEEP
     if (shellReadsStdin(args)) {
       return `\`${name}\` with no script reads its commands from standard input (a here-doc, a pipe, a redirection), which the guard cannot read: pass them with \`${name} -c '…'\`, or run them directly.`
+    }
+    const file = args.find(a => !a.startsWith('-') && !a.startsWith('+'))
+    if (file !== undefined && isDynamic(file)) {
+      return `\`${name} ${shown(file)}\` runs a script the shell names, or writes, at run time (\`<(…)\`, \`$var\`), which the guard cannot read: pass the commands with \`${name} -c '…'\`, or run them directly.`
     }
   }
 
@@ -2186,24 +2616,29 @@ function failClosedVerdictOf(words: string[], ctx: Ctx): string | undefined {
   }
 
   const family = familyOf(name, args)
-  const releaseWord = args.find((a, i) => isDynamic(a) && !isTextValue(args, i))
+  // A loop's folder after a literal path (`git -C /r/$c`) names where git runs, never what it pushes.
+  const isFolder = (i: number) => name === 'git' && args[i - 1] === '-C' && isLoopFolder(args[i] ?? '')
+  const releaseWord = args.find((a, i) => isDynamic(a) && !isTextValue(args, i) && !isFolder(i))
   if (family === 'release' && releaseWord !== undefined) return unread(`\`${name}\` with a word the shell expands (\`${shown(releaseWord)}\`)`)
   if (family === 'reader') {
     // Any word but a pattern given with `-e`: an expanded word may be a file, or an option (`--pre`).
-    const dynamic = args.find((a, i) => isDynamic(a) && !['-e', '--regexp'].includes(args[i - 1] ?? ''))
+    // A process substitution (`diff <(git show …) <(…)`) is a pipe the guard reads on its own, but to a program that runs it as code.
+    const isPipe = (a: string) => a === PROCESS_INPUT && !RUNS_ITS_INPUT.has(name) && !INLINE_CODE.test(name)
+    const dynamic = args.find((a, i) => isDynamic(a) && !isPipe(a) && !['-e', '--regexp'].includes(args[i - 1] ?? ''))
     if (dynamic !== undefined) return unread(`\`${name} ${shown(dynamic)}\` reads a file, or takes an option, the shell names at run time`)
   }
   if (family === 'docker') {
     const exec = dockerExecOf(args)
     const outer = args.slice(0, args.length - (exec?.command.length ?? 0))
-    const dynamic = [...outer, exec?.command[0] ?? ''].find(isDynamic)
+    const isFolder = (a: string, i: number) => (['-w', '--workdir'].includes(outer[i - 1] ?? '') && isLoopFolder(a)) || (a.startsWith('--workdir=') && isLoopFolder(a.slice('--workdir='.length)))
+    const dynamic = [...outer.filter((a, i) => !isFolder(a, i)), exec?.command[0] ?? ''].find(isDynamic)
     if (dynamic !== undefined) return unread(`\`docker exec\` with a word the shell expands (\`${shown(dynamic)}\`)`)
   }
   if (family !== undefined && wrapper === 'xargs') return unread(`\`${name}\` behind \`xargs\` takes words from standard input`)
   const via = wrapper ?? ctx.via
   if (family === 'release' && via !== undefined) return unread(`\`${name}\` through \`${via}\``)
 
-  const redirect = redirectionsOf(words).find(r => (writesTarget(r) ? isUnknown(r.target) : readsTarget(r) && isDynamic(r.target)))
+  const redirect = redirectionsOf(words).find(r => (writesTarget(r) ? isUnknown(r.target) : readsTarget(r) && isDynamic(r.target) && r.target !== PROCESS_INPUT))
   if (redirect !== undefined) return unread(`\`${redirect.operator} ${shown(redirect.target)}\` redirects to a file the shell names at run time`)
   if (!ctx.isInContainer && FILE_WRITERS.has(name)) {
     const dynamic = args.find(isUnknown)
@@ -2225,10 +2660,13 @@ function heredocBodyVerdictOf(line: string): string | undefined {
   for (const { row, body } of heredocsOf(line)) {
     const text = body.replaceAll('\\\n', '')
     if (TOKEN_SPELLING.test(text)) return TOKEN_REFUSAL
-    const isCode = simpleCommandsOf(row).some(words => CODE_HEADS.test(basenameOf(commandWordsOf(words)[0] ?? '')))
+    const head = simpleCommandsOf(row)
+      .map(words => basenameOf(commandWordsOf(words)[0] ?? ''))
+      .find(name => CODE_HEADS.test(name))
+    const isCode = head !== undefined
     const secret = isCode ? codeSecretOf(text) : undefined
     if (secret !== undefined) return secretRefusal(secret)
-    if (isCode && AUDIT_WORDS.test(text)) {
+    if (isCode && namesAuditInCode(text, head)) {
       return "a here-doc of code that names the release audit's sign-off, its script or a ledger: read a ledger with the Read tool, `jq` or `wfl audit:status|check`. A decision is the maintainer's (/audit)."
     }
   }
@@ -2240,7 +2678,7 @@ function verdictOfLine(line: string, ctx: Ctx): string | undefined {
   const heredoc = (ctx.isStrict ? heredocVerdictOf(line) : undefined) ?? heredocBodyVerdictOf(line)
   if (heredoc !== undefined) return heredoc
 
-  for (const words of simpleCommandsOf(unrolledLoops(withoutHeredocBodies(line)))) {
+  for (const words of simpleCommandsOf(unrolledLoops(resolvedAssignments(withoutHeredocBodies(line))))) {
     const verdict = verdictOfWords(words, ctx)
     if (verdict !== undefined) return verdict
   }

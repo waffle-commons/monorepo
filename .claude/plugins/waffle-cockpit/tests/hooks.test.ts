@@ -162,3 +162,15 @@ describe('the local-only segment', () => {
     expect(textOf(await $.ui.render({ ...PANE, component: 'PromptHint', requestId: 'prompt-hint', props: { isDraft: false, isWorking: false, hint: '' } }))).toContain('⇡91 · backup 2h00 ago')
   })
 })
+
+describe('git config files (0.7.3)', () => {
+  test('an Edit or Write of a git config file is refused', async ($, on) => {
+    inUmbrella(on)
+    await $.session.start(SESSION)
+
+    for (const file_path of [`${ROOT}/.git/config`, `${ROOT}/http/.git/config`, `${ROOT}/.git/modules/http/config`, '/h/.gitconfig']) {
+      const ran = await $.tool.call({ tool: 'Write', file_path, content: '[push]\n\tfollowTags = true\n' })
+      expect(ran.deny).toContain('git config')
+    }
+  })
+})
