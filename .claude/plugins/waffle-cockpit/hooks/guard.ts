@@ -44,6 +44,15 @@
  *   and never names either in inline code (the release-audit skill). The
  *   person decides in /audit, or types it in their own terminal.
  *
+ * - A workflow run is never re-run (`gh run rerun`, the REST re-run endpoints): a LIVE wave would fire
+ *   again. No release tag is created but the `releaseTag`, and no config makes a push send tags
+ *   (`push.followTags`, `remote.*.push|mirror`).
+ * - Secrets are never copied, moved or linked out (`cp`, `mv`, `ln`, `install`, `docker cp`), named in
+ *   inline code, or printed (`docker compose config`, a container's environment, `gh auth token`,
+ *   `git credential`, the keychain).
+ * - The line is read as bash reads it: braces expanded, a `for` loop over literal words unrolled, an
+ *   ANSI-C string cut at a NUL. An internal error refuses the command (fail closed).
+ *
  * The guard only ever denies. Everything it lets through still meets the
  * permission rules in .claude/settings.json. It is a guard rail, not a sandbox:
  * it reads words, and a determined program can still spell around it.
@@ -196,7 +205,12 @@ const DEV_CONTAINERS = new Set([
   'waffle-app-dev', 'waffle-app-prod',
   'engine-a', 'engine-a-mem', 'engine-b', 'engine-b-dyn', 'engine-c', 'engine-c-mem', 'engine-d', 'engine-d-mem', 'bench-postgres', 'bench-k6',
   'rolling-app-1', 'rolling-app-2', 'rolling-lb',
+  // contributions/ecoshield-gateway's compose files: the named containers, and the default project's.
+  'ecoshield-gateway', 'ecoshield-legacy-nginx', 'ecoshield-legacy-fpm', 'ecoshield-redis', 'ecoshield-postgres', 'ecoshield-lab-postgres',
 ])
+
+/** A container the gateway's compose files name by service, in its default project (`ecoshield-gateway-<service>-<n>`). */
+const GATEWAY_CONTAINER = /^ecoshield-gateway[-_](gateway|legacy-nginx|legacy-fpm|redis|bench-postgres|lab-postgres)[-_]\d+$/
 
 /** `docker` options before the subcommand that take a separate value. */
 const DOCKER_OPTION_WITH_VALUE = new Set(['-c', '--context', '-H', '--host', '--config', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey'])
@@ -238,30 +252,55 @@ const isGlob = (word: string) => /[*?[]|\{[^}]*,/.test(word)
  * leading dot, as the shell expands it; `isDotted` lets it (fnmatch, as `--include` reads it).
  */
 function globRegexOf(glob: string, isDotted = false): RegExp {
-  const escape = (c: string) => c.replace(/[.+^$()|\\/]/g, '\\$&')
   const segments = glob.split('/').map(segment => {
     let out = !isDotted && /^[*?[]/.test(segment) ? '(?!\\.)' : ''
     for (let i = 0; i < segment.length; i++) {
       const c = segment[i] ?? ''
+      const klass = c === '[' ? bracketOf(segment, i) : undefined
       if (c === '*') out += '[^/]*'
       else if (c === '?') out += '[^/]'
-      else if (c === '[' && segment.indexOf(']', i + 2) !== -1) {
-        const close = segment.indexOf(']', i + 2)
-        out += `[${segment.slice(i + 1, close).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`
-        i = close
+      else if (klass !== undefined) {
+        out += klass.source
+        i = klass.end
       } else if (c === '{' && segment.indexOf('}', i) !== -1) {
         const close = segment.indexOf('}', i)
-        out += `(?:${segment.slice(i + 1, close).split(',').map(alt => [...alt].map(escape).join('')).join('|')})`
+        out += `(?:${segment.slice(i + 1, close).split(',').map(alt => [...alt].map(regexLiteral).join('')).join('|')})`
         i = close
-      } else out += escape(c)
+      } else out += regexLiteral(c)
     }
     return out
   })
   try {
     return new RegExp(`^${segments.join('/')}$`)
   } catch {
-    return new RegExp(`^${[...glob].map(escape).join('')}$`)
+    return new RegExp(`^${[...glob].map(regexLiteral).join('')}$`)
   }
+}
+
+/** A character as a regular expression that matches it alone: every metacharacter escaped. */
+const regexLiteral = (c: string) => c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')
+
+/**
+ * The bracket expression a `[` at `i` opens, as a regular-expression class, and the index of its `]`;
+ * undefined when the shell reads the `[` as itself: no closing `]`, or a class no expression can
+ * hold (a reversed range such as `[z-a]`, `[FRZ-01\]`).
+ */
+function bracketOf(segment: string, i: number): { source: string; end: number } | undefined {
+  let j = i + 1
+  const isNegated = segment[j] === '!' || segment[j] === '^'
+  if (isNegated) j++
+  const start = j
+  if (segment[j] === ']') j++ // a `]` first in the class is itself
+  while (j < segment.length && segment[j] !== ']') j++
+  if (j >= segment.length || j === start) return undefined
+  const body = [...segment.slice(start, j)].map(ch => (ch === '-' ? '-' : regexLiteral(ch))).join('')
+  const source = `[${isNegated ? '^' : ''}${body}]`
+  try {
+    new RegExp(source)
+  } catch {
+    return undefined
+  }
+  return { source, end: j }
 }
 
 /** The secret file a glob word expands to, as far as the guard can tell, or undefined. */
@@ -279,6 +318,15 @@ function globSecretOf(word: string, ctx: Ctx): string | undefined {
   const known = secretFiles.find(file => re.test(file))
   if (known !== undefined) return glob
   return home !== undefined && HOME_SECRETS.some(name => re.test(`${home}/${name}`)) ? glob : undefined
+}
+
+/** Every secret file a read rooted at a folder reaches, filtered by name; the folder itself before the first scan. */
+function exposedAllUnder(folder: string, ctx: Ctx, isNamed: (name: string) => boolean): string[] {
+  const { home, root, secretFiles } = ctx.guard
+  const name = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+  if (secretFiles === undefined && root !== undefined && (holds(folder, root) || holds(root, folder))) return [folder]
+  const stored = home === undefined ? [] : HOME_SECRETS.map(s => `${home}/${s}`)
+  return [...(secretFiles ?? []), ...stored].filter(f => holds(folder, f) && isNamed(name(f)))
 }
 
 /** The secret files a read rooted at a folder reaches, filtered by name; the folder itself before the first scan. */
@@ -360,11 +408,44 @@ export const DYNAMIC = '\u{E000}'
 /** Starts a word that is an unquoted redirection operator (`<`, `2>>`, `<<`, `&>`); its target is the next word. */
 export const REDIRECT = '\u{E001}'
 
-/** Whether a word holds an expansion the guard cannot read. */
-const isDynamic = (word: string) => word.includes(DYNAMIC)
+/**
+ * Stands in a word for a command substitution that only reads and prints a literal: a commit id,
+ * a date (`$(git rev-parse HEAD)`, `$(git log -1 --format=%h)`, `$(date +%s)`). Where a word names a
+ * ref, a tag, a file to read or a command, it counts as `DYNAMIC`; elsewhere (a file a command
+ * writes, a redirection's target, an ordinary command's argument) it is a literal.
+ */
+export const LITERAL_SUBSTITUTION = '\u{E002}'
+
+/** Whether a word holds an expansion the guard cannot read, a read-only substitution included. */
+const isDynamic = (word: string) => word.includes(DYNAMIC) || word.includes(LITERAL_SUBSTITUTION)
+
+/** Whether a word holds an expansion the guard cannot read, not counting a read-only substitution. */
+const isUnknown = (word: string) => word.includes(DYNAMIC)
 
 /** A word as the person would read it in a refusal. */
-const shown = (word: string) => word.replaceAll(REDIRECT, '').replaceAll(DYNAMIC, '$…')
+const shown = (word: string) => word.replaceAll(REDIRECT, '').replaceAll(DYNAMIC, '$…').replaceAll(LITERAL_SUBSTITUTION, '$(…)')
+
+/** The git subcommands whose output a substitution may take as a literal. */
+const LITERAL_GIT = new Set(['rev-parse', 'log'])
+
+/**
+ * The commands a command substitution runs, added to `commands`, and what stands in its place:
+ * `LITERAL_SUBSTITUTION` for one read-only command (`git … rev-parse|log …`, `date …`) whose words
+ * are all literal, `DYNAMIC` for the rest.
+ */
+function substitutionOf(inner: string, commands: string[][]): string {
+  const own: string[][] = []
+  tokenize(inner, own)
+  commands.push(...own)
+  const words = own.length === 1 ? (own[0] ?? []) : []
+  if (words.length === 0 || words.some(w => isDynamic(w) || w.startsWith(REDIRECT))) return DYNAMIC
+  const name = basenameOf(words[0] ?? '')
+  const args = words.slice(1)
+  if (name === 'date') return args.some(a => a === '-s' || a.startsWith('--set') || /^-[^-]*s/.test(a)) ? DYNAMIC : LITERAL_SUBSTITUTION
+  if (name !== 'git' || gitExecVerdictOf(words, args) !== undefined) return DYNAMIC
+  if (args.some(a => a === '-c' || a.startsWith('--config-env') || a.startsWith('--exec-path'))) return DYNAMIC
+  return LITERAL_GIT.has(gitSubOf(args) ?? '') ? LITERAL_SUBSTITUTION : DYNAMIC
+}
 
 /** The index of the `)` that closes a `(` opened just before `start`, past quotes and nesting; the line's length when none. */
 function closingParenOf(line: string, start: number): number {
@@ -441,7 +522,9 @@ function ansiCOf(line: string, start: number): { text: string; end: number } {
       i += 2
     }
   }
-  return { text, end: i }
+  // Bash ends the string at a NUL (`$'0.1.0-beta7\0x'` is `0.1.0-beta7`).
+  const nul = text.indexOf('\0')
+  return { text: nul === -1 ? text : text.slice(0, nul), end: i }
 }
 
 /** The command substitutions inside a text the guard does not otherwise split (a `${…}` body), added to `commands`. */
@@ -467,8 +550,7 @@ function expansionAt(line: string, i: number, commands: string[][]): { text: str
   const n = line[i + 1] ?? ''
   if (n === '(') {
     const close = closingParenOf(line, i + 2)
-    tokenize(line.slice(i + 2, close), commands)
-    return { text: DYNAMIC, end: close }
+    return { text: substitutionOf(line.slice(i + 2, close), commands), end: close }
   }
   if (n === '{') {
     const found = line.indexOf('}', i + 2)
@@ -502,8 +584,7 @@ function doubleQuotedOf(line: string, start: number, commands: string[][]): { te
       i = expansion.end + 1
     } else if (c === '`') {
       const close = closingBacktickOf(line, i + 1)
-      tokenize(line.slice(i + 1, close), commands)
-      text += DYNAMIC
+      text += substitutionOf(line.slice(i + 1, close), commands)
       i = close + 1
     } else {
       text += c
@@ -523,7 +604,7 @@ function tokenize(line: string, commands: string[][]): void {
   let hasWord = false
 
   const endWord = () => {
-    if (hasWord) words.push(word)
+    if (hasWord) words.push(...bracesExpanded(word))
     word = ''
     hasWord = false
   }
@@ -563,8 +644,7 @@ function tokenize(line: string, commands: string[][]): void {
       i = expansion.end
     } else if (c === '`') {
       const close = closingBacktickOf(line, i + 1)
-      tokenize(line.slice(i + 1, close).replaceAll('\\`', '`'), commands)
-      add(DYNAMIC)
+      add(substitutionOf(line.slice(i + 1, close).replaceAll('\\`', '`'), commands))
       i = close
     } else if ((c === '<' || c === '>') && n === '(') {
       const close = closingParenOf(line, i + 2)
@@ -590,10 +670,81 @@ function tokenize(line: string, commands: string[][]): void {
     } else if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')') {
       endCommand()
     } else {
-      add(c)
+      // An unquoted brace or comma may be a brace expansion: `bracesExpanded` reads it when the word ends.
+      add(c === '{' ? BRACE_OPEN : c === ',' ? BRACE_COMMA : c === '}' ? BRACE_CLOSE : c)
     }
   }
   endCommand()
+}
+
+/** An unquoted `{`, `,` and `}` while a word is read: quoted ones are themselves. */
+const BRACE_OPEN = '\u{E003}'
+const BRACE_COMMA = '\u{E004}'
+const BRACE_CLOSE = '\u{E005}'
+
+/** How many words one brace expansion may yield before the guard reads the word as one it cannot (fail closed). */
+const MAX_BRACE_WORDS = 1024
+
+/** A word with its unquoted braces back as characters. */
+const bracesAsText = (word: string) => word.replaceAll(BRACE_OPEN, '{').replaceAll(BRACE_COMMA, ',').replaceAll(BRACE_CLOSE, '}')
+
+/** The words a sequence expression (`1..3`, `01..03`, `a..e..2`) yields, padded and not (bash 3 and 5, zsh), or undefined. */
+function sequenceOf(inner: string): string[] | undefined {
+  const numbers = /^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$/.exec(inner)
+  const letters = /^([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?$/.exec(inner)
+  const match = numbers ?? letters
+  if (match === null) return undefined
+  const from = numbers === null ? (match[1] ?? 'a').charCodeAt(0) : Number(match[1])
+  const to = numbers === null ? (match[2] ?? 'a').charCodeAt(0) : Number(match[2])
+  const step = Math.abs(Number(match[3] ?? '1')) || 1
+  if (Math.abs(to - from) / step > MAX_BRACE_WORDS) return [DYNAMIC]
+  const width = numbers === null ? 0 : Math.max((match[1] ?? '').length, (match[2] ?? '').length)
+  const out: string[] = []
+  for (let n = from; from <= to ? n <= to : n >= to; n += from <= to ? step : -step) {
+    if (numbers === null) out.push(String.fromCharCode(n))
+    else {
+      out.push(String(n))
+      if (/^-?0\d/.test(match[1] ?? '') || /^-?0\d/.test(match[2] ?? '')) out.push(`${n < 0 ? '-' : ''}${String(Math.abs(n)).padStart(width - (n < 0 ? 1 : 0), '0')}`)
+    }
+  }
+  return out
+}
+
+/**
+ * The words a word yields once the shell expands its unquoted braces (`{a,b}`, `x{,y}`, `{1..3}`),
+ * as bash does: each alternative in turn, nested ones too, an empty result dropped. A brace with
+ * neither a comma nor a sequence is itself (`{}`, `{x}`, `HEAD@{1}`).
+ */
+function bracesExpanded(word: string, budget = { words: MAX_BRACE_WORDS }): string[] {
+  if (!word.includes(BRACE_OPEN)) return [bracesAsText(word)]
+  for (let i = 0; i < word.length; i++) {
+    if (word[i] !== BRACE_OPEN) continue
+    let depth = 0
+    let close = -1
+    const commas: number[] = []
+    for (let j = i; j < word.length; j++) {
+      const c = word[j]
+      if (c === BRACE_OPEN) depth++
+      else if (c === BRACE_CLOSE && --depth === 0) {
+        close = j
+        break
+      } else if (c === BRACE_COMMA && depth === 1) commas.push(j)
+    }
+    if (close === -1) continue
+    const inner = word.slice(i + 1, close)
+    const alternatives =
+      commas.length > 0 ? [i, ...commas].map((at, k) => word.slice(at + 1, [...commas, close][k])) : sequenceOf(bracesAsText(inner))
+    if (alternatives === undefined) continue
+    const out: string[] = []
+    for (const alternative of alternatives) {
+      for (const expanded of bracesExpanded(`${word.slice(0, i)}${alternative}${word.slice(close + 1)}`, budget)) {
+        if (--budget.words < 0) return [DYNAMIC]
+        if (expanded !== '') out.push(expanded)
+      }
+    }
+    return out
+  }
+  return [bracesAsText(word)]
 }
 
 /**
@@ -607,6 +758,142 @@ export function simpleCommandsOf(line: string): string[][] {
   const commands: string[][] = []
   tokenize(line, commands)
   return commands
+}
+
+/** The index just past a quoted or substituted span that starts at `i` (`'…'`, `"…"`, a backtick, `$(…)`, `${…}`), or `i` when none does. */
+function pastQuoted(line: string, i: number): number {
+  const c = line[i]
+  const n = line[i + 1]
+  if (c === '\\') return i + 2
+  if (c === "'") {
+    const close = line.indexOf("'", i + 1)
+    return close === -1 ? line.length : close + 1
+  }
+  if (c === '$' && n === "'") return ansiCOf(line, i + 2).end + 1
+  if (c === '"') return closingQuoteOf(line, i + 1) + 1
+  if (c === '$' && n === '"') return closingQuoteOf(line, i + 2) + 1
+  if (c === '`') return closingBacktickOf(line, i + 1) + 1
+  if (c === '$' && n === '(') return closingParenOf(line, i + 2) + 1
+  if (c === '$' && n === '{') {
+    const close = line.indexOf('}', i + 2)
+    return close === -1 ? line.length : close + 1
+  }
+  return i
+}
+
+/** Whether a shell word may start at `i`: the line's start, or after a blank or an operator. */
+const startsWord = (line: string, i: number) => i === 0 || /[\s;&|()]/.test(line[i - 1] ?? '')
+
+/** Whether the keyword `word` sits at `i` as a word of its own. */
+const keywordAt = (line: string, i: number, word: string) => startsWord(line, i) && line.startsWith(word, i) && /^([\s;&|()]|$)/.test(line.slice(i + word.length, i + word.length + 1))
+
+/** A loop word the guard substitutes as it is: no quote, glob, blank, tilde or expansion to re-read. */
+const LOOP_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/
+
+/** How many iterations, and how many characters, the unrolled line may reach before the guard reads the loop as it stands. */
+const MAX_ITERATIONS = 256
+const MAX_UNROLLED = 200_000
+
+/** The body with each `$name` and `${name}` outside single quotes replaced by a literal word. */
+function substituted(body: string, name: string, value: string): string {
+  let out = ''
+  let isInDouble = false
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i] ?? ''
+    if (!isInDouble && (c === "'" || c === '\\' || (c === '$' && body[i + 1] === "'"))) {
+      const end = pastQuoted(body, i)
+      out += body.slice(i, end)
+      i = end - 1
+    } else if (c === '\\') {
+      out += body.slice(i, i + 2)
+      i++
+    } else if (c === '"') {
+      isInDouble = !isInDouble
+      out += c
+    } else if ((c === '$' && body[i + 1] === '(') || c === '`') {
+      // A substitution is a command line of its own, where single quotes quote again.
+      const start = c === '`' ? i + 1 : i + 2
+      const end = c === '`' ? closingBacktickOf(body, start) : closingParenOf(body, start)
+      out += `${body.slice(i, start)}${substituted(body.slice(start, end), name, value)}${body.slice(end, end + 1)}`
+      i = end
+    } else if (c === '$' && body.startsWith(`\${${name}}`, i)) {
+      out += value
+      i += name.length + 2
+    } else if (c === '$' && body.startsWith(name, i + 1) && !/\w/.test(body[i + 1 + name.length] ?? '')) {
+      out += value
+      i += name.length
+    } else out += c
+  }
+  return out
+}
+
+/**
+ * The line with each `for NAME in WORDS; do BODY; done` whose words are literal unrolled: the body once
+ * per word, `$NAME` replaced by it, as the shell runs it. A loop the guard cannot read as literal (an
+ * expanded or globbed word, a body that sets NAME, too many iterations) stays as it is, and its
+ * `$NAME` fails closed where a guarded command reads it.
+ */
+export function unrolledLoops(line: string, depth = 0): string {
+  let out = ''
+  let i = 0
+  while (i < line.length) {
+    const past = pastQuoted(line, i)
+    if (past > i) {
+      out += line.slice(i, past)
+      i = past
+      continue
+    }
+    const head = keywordAt(line, i, 'for') ? /^for[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+in[ \t]/.exec(line.slice(i)) : null
+    const loop = head === null || depth >= 3 ? undefined : loopAt(line, i, head[0].length, head[1] ?? '')
+    if (loop === undefined) {
+      out += line[i] ?? ''
+      i++
+      continue
+    }
+    const bodies = loop.words.map(word => unrolledLoops(substituted(loop.body, loop.name, word), depth + 1))
+    const unrolled = bodies.join('\n')
+    if (unrolled.length > MAX_UNROLLED) {
+      out += line[i] ?? ''
+      i++
+      continue
+    }
+    out += `${unrolled}\n`
+    i = loop.end
+  }
+  return out
+}
+
+/** The loop a `for NAME in` at `i` opens, when its words are literal and its body leaves NAME alone; undefined otherwise. */
+function loopAt(line: string, i: number, headLength: number, name: string): { name: string; words: string[]; body: string; end: number } | undefined {
+  let j = i + headLength
+  const listStart = j
+  while (j < line.length && line[j] !== ';' && line[j] !== '\n') {
+    const past = pastQuoted(line, j)
+    j = past > j ? past : j + 1
+  }
+  const listed = simpleCommandsOf(line.slice(listStart, j))
+  const words = listed.length === 1 ? (listed[0] ?? []) : []
+  if (words.length === 0 || words.length > MAX_ITERATIONS || !words.every(w => LOOP_WORD.test(w))) return undefined
+  j++
+  while (/\s/.test(line[j] ?? '')) j++
+  if (!keywordAt(line, j, 'do')) return undefined
+  const bodyStart = j + 2
+  let depth = 1
+  for (let k = bodyStart; k < line.length; ) {
+    const past = pastQuoted(line, k)
+    if (past > k) {
+      k = past
+      continue
+    }
+    if (keywordAt(line, k, 'do')) depth++
+    else if (keywordAt(line, k, 'done') && --depth === 0) {
+      const body = line.slice(bodyStart, k)
+      const sets = new RegExp(`(^|[\\s;&|({])${name}(\\[[^\\]]*\\])?\\+?=|\\b(read|getopts|mapfile|readarray|unset)\\b|-v\\s*${name}\\b`)
+      return sets.test(body) ? undefined : { name, words, body, end: k + 4 }
+    }
+    k++
+  }
+  return undefined
 }
 
 /** The words without their redirections (each operator and its target). */
@@ -638,6 +925,10 @@ function unwrap(all: string[]): { cmd: string[]; via: string | undefined } {
     const valued = WRAPPERS[name]
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || RESERVED.has(w)) {
       i++
+    } else if (w === 'function') {
+      i += 2 // `function f { …; }`: the name, then the body
+    } else if (w === 'coproc') {
+      i += words[i + 2] === '{' ? 2 : 1 // `coproc NAME { …; }` or `coproc <command>`
     } else if (valued !== undefined) {
       if (name === 'xargs') via = 'xargs'
       i++
@@ -700,6 +991,31 @@ function tagHintOf(releaseTag: string): string {
     : `Only \`${releaseTag}\` (the cockpit's \`releaseTag\`) may be pushed, by name, never forced or deleted.`
 }
 
+/** `git tag` options that take a separate value. */
+const GIT_TAG_VALUED = new Set(['-m', '--message', '-F', '--file', '-u', '--local-user', '--cleanup', '--sort', '--format', '--contains', '--no-contains', '--points-at', '--merged', '--no-merged', '--color', '--column', '--trailer'])
+
+/** The `git tag` options that list or verify tags rather than create one. */
+const GIT_TAG_LISTS = /^(-l|--list|-n\d*|-v|--verify|--contains|--no-contains|--points-at|--merged|--no-merged|--sort|--format|--column|-d|--delete)(=|$)/
+
+/** The tag a `git tag` command creates: its first operand when it lists nothing; undefined otherwise. */
+function tagCreatedOf(rest: string[]): string | undefined {
+  const operands: string[] = []
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i] ?? ''
+    if (GIT_TAG_LISTS.test(a)) return undefined
+    if (a === '--') {
+      operands.push(...rest.slice(i + 1))
+      break
+    }
+    if (a.startsWith('-')) i += GIT_TAG_VALUED.has(a) ? 1 : 0
+    else operands.push(a)
+  }
+  return operands[0]
+}
+
+const tagPushConfigRefusal = (what: string, releaseTag: string) =>
+  `\`${what}\` makes a later push send tags (\`push.followTags\`, a push refspec or a mirror), so an ordinary branch push could fire the LIVE release wave (AGENTS.md §6). ${tagHintOf(releaseTag)}`
+
 /** Why `git <args>` is refused, or undefined. */
 function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
   let i = 0
@@ -708,6 +1024,18 @@ function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
   }
   const sub = args[i]
   const rest = args.slice(i + 1)
+
+  const pushConfig = args.slice(0, i).find((a, k) => args[k - 1] === '-c' && TAG_PUSH_KEY.test(a.replace(/=.*$/s, '')))
+  if (pushConfig !== undefined) return tagPushConfigRefusal(`-c ${pushConfig}`, releaseTag)
+
+  if (sub === 'config' && !rest.some(a => GIT_CONFIG_READS.has(a))) {
+    const key = rest.find(a => TAG_PUSH_KEY.test(a.replace(/=.*$/s, '')))
+    if (key !== undefined) return tagPushConfigRefusal(`git config ${key}`, releaseTag)
+  }
+
+  if (sub !== undefined && sub.startsWith('credential')) {
+    return `\`git ${sub}\` hands out (or stores) the stored credentials: Claude never reads them. Ask the person.`
+  }
 
   if (sub === 'submodule' && rest[0] === 'update' && rest.includes('--remote')) {
     return 'never "sync" with `git submodule update --remote`: it detaches every submodule from its pre-release branch (AGENTS.md §6). Use `wfl sync:status` (read-only).'
@@ -745,6 +1073,10 @@ function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
     const movesOrDeletes = rest.some(a => a === '--delete' || a === '--force' || /^-[A-Za-z]*[df][A-Za-z]*$/.test(a))
     if (movesOrDeletes && versions.length > 0) {
       return `release tags are never moved or deleted: \`${versions.join(' ')}\` may already have fired the wave (AGENTS.md §6). Ask the person.`
+    }
+    const created = tagCreatedOf(rest)
+    if (created !== undefined && VERSION_TAG.test(created) && created !== releaseTag) {
+      return `\`git tag ${created}\`: a release tag, once pushed (\`--follow-tags\`, a mirror, a later push), fires the LIVE release wave (AGENTS.md §6). ${tagHintOf(releaseTag)}`
     }
   }
 
@@ -803,10 +1135,60 @@ function dockerExecOf(args: string[]): { container: string; command: string[]; w
   return { container: args[i] ?? '', command: args.slice(i + 1), workdir, isPrivileged }
 }
 
+/** A `docker` command's subcommand past its options (`container cp` is `cp`, `compose …` is `compose`), or undefined for `exec`. */
+function dockerSubOf(args: string[]): { sub: string; rest: string[] } | undefined {
+  let i = 0
+  while (i < args.length && (args[i] ?? '').startsWith('-')) i += DOCKER_OPTION_WITH_VALUE.has(args[i] ?? '') ? 2 : 1
+  if (args[i] === 'container') i++
+  const sub = args[i]
+  return sub === undefined || sub === 'exec' ? undefined : { sub, rest: args.slice(i + 1) }
+}
+
+/** `docker compose` options that take a separate value. */
+const COMPOSE_OPTION_WITH_VALUE = new Set(['-f', '--file', '-p', '--project-name', '--env-file', '--profile', '--project-directory', '--ansi', '--progress', '--parallel'])
+
+/** The `docker compose config` flags that print names only, never the environment. */
+const COMPOSE_CONFIG_LISTS = new Set(['--services', '--volumes', '--images', '--profiles', '--networks', '--hash', '-q', '--quiet'])
+
+/** Why a `docker cp` or `docker compose config` reads a secret into the conversation, or undefined. */
+function dockerSecretOf(name: string, args: string[], ctx: Ctx): string | undefined {
+  const docker = name === 'docker-compose' ? { sub: 'compose', rest: args } : dockerSubOf(args)
+  if (docker === undefined) return undefined
+  if (docker.sub === 'cp') {
+    const secret = docker.rest.filter(a => !a.startsWith('-')).find(a => isSecretPath(a.replace(/^[^:/]+:/, '')) || globSecretOf(a, ctx) !== undefined)
+    if (secret !== undefined) return secretRefusal(secret)
+  }
+  if (docker.sub === 'compose') {
+    let i = 0
+    while (i < docker.rest.length && (docker.rest[i] ?? '').startsWith('-')) i += COMPOSE_OPTION_WITH_VALUE.has(docker.rest[i] ?? '') ? 2 : 1
+    const sub = docker.rest[i]
+    if ((sub === 'config' || sub === 'convert') && !docker.rest.slice(i + 1).some(a => COMPOSE_CONFIG_LISTS.has(a))) {
+      return `\`docker compose ${sub}\` prints the resolved compose files with every \`.env\` value in them, which holds secrets. Use \`docker compose ${sub} --services\` (or \`--volumes\`, \`--images\`), or read the compose file itself.`
+    }
+  }
+  return undefined
+}
+
+/** Why a command run inside a container prints its environment (`env`, `printenv`, a process's `environ` file), or undefined. */
+function environmentDumpOf(words: string[], ctx: Ctx): string | undefined {
+  const refuse = (what: string) => `\`${what}\` prints the container's environment, which holds its secrets (database passwords, app keys): Claude never reads it. Ask the person for the one value needed.`
+  const environ = words.find(w => /\/proc\/[^/]+\/environ$/.test(w))
+  if (environ !== undefined) return refuse(environ)
+  if (!ctx.isInContainer) return undefined
+  const cmd = commandWordsOf(words)
+  const plain = withoutRedirections(words).filter(w => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w))
+  if (cmd.length === 0 && basenameOf(plain[0] ?? '') === 'env') return refuse('env')
+  const name = basenameOf(cmd[0] ?? '')
+  if (name === 'printenv') return refuse('printenv')
+  if ((name === 'export' || name === 'declare' || name === 'typeset') && cmd.slice(1).every(a => /^-[a-z]*[px]/.test(a))) return refuse(cmd.join(' '))
+  if (name === 'set' && cmd.length === 1) return refuse('set')
+  return undefined
+}
+
 /** Why a `docker exec` is refused for its container or its privileges, or undefined. */
 function dockerVerdictOf(exec: { container: string; isPrivileged: boolean }): string | undefined {
-  if (!DEV_CONTAINERS.has(exec.container)) {
-    return `\`docker exec ${exec.container}\`: Claude runs commands only in the containers this repository's compose files define (waffle-dev, waffle-redis, waffle-postgres, … in workspace/, skeleton/ and bench/): the allow rules cannot pin the container name. Ask the person.`
+  if (!DEV_CONTAINERS.has(exec.container) && !GATEWAY_CONTAINER.test(exec.container)) {
+    return `\`docker exec ${exec.container}\`: Claude runs commands only in the containers this repository's compose files define (waffle-dev, waffle-redis, waffle-postgres, … in workspace/, skeleton/, bench/ and contributions/ecoshield-gateway/): the allow rules cannot pin the container name. Ask the person.`
   }
   if (exec.isPrivileged) return '`docker exec --privileged` lifts the container\'s confinement: Claude never runs one. Ask the person.'
   return undefined
@@ -1036,7 +1418,20 @@ function readerExecVerdictOf(name: string, args: string[]): string | undefined {
 }
 
 /** The shape of a grep-family command: the files it reads, and whether it walks folders and which. */
-type GrepShape = { operands: string[]; isRecursive: boolean; isUnrestricted: boolean; globs: string[]; patternFiles: string[] }
+type GrepShape = {
+  operands: string[]
+  isRecursive: boolean
+  /** Whether it reads hidden files (a dot in the path), and files the ignore rules skip; grep reads both. */
+  readsHidden: boolean
+  readsIgnored: boolean
+  globs: string[]
+  patternFiles: string[]
+  /** The patterns it searches for, as given (the first operand, each `-e` / `--regexp`). */
+  patterns: string[]
+  /** The file names it skips (`--exclude`, `rg -g '!…'`), and the folder names (`--exclude-dir`). */
+  excludes: string[]
+  excludeDirs: string[]
+}
 
 /** Short options that take a value, by command: the rest of a cluster after one is its value. */
 const GREP_VALUED: Readonly<Record<string, string>> = { grep: 'efmABCdD', rg: 'efgtTABCmMjErd', ag: 'ABCGgm', git: 'efABCmO' }
@@ -1055,6 +1450,9 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
   const operands: string[] = []
   const globs: string[] = []
   const patternFiles: string[] = []
+  const patterns: string[] = []
+  const excludes: string[] = []
+  const excludeDirs: string[] = []
   let hasPattern = false
   let isRecursive = family !== 'grep'
   let unrestricted = 0
@@ -1072,7 +1470,10 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
       const name = a.replace(/=.*$/s, '')
       const value = a.includes('=') ? a.slice(a.indexOf('=') + 1) : GREP_LONG_VALUED.has(name) ? (args[++i] ?? '') : ''
       if (name === '--regexp' || name === '--file') hasPattern = true
+      if (name === '--regexp') patterns.push(value)
       if (name === '--file') patternFiles.push(value)
+      if (name === '--exclude' && family === 'grep') excludes.push(value)
+      if (name === '--exclude-dir' && family === 'grep') excludeDirs.push(value)
       if (name === '--recursive' || name === '--dereference-recursive' || (name === '--directories' && value === 'recurse')) isRecursive = true
       if (name === '--include' || name === '--glob' || name === '--iglob') globs.push(value)
       if (name === '--hidden') hidden = true
@@ -1095,6 +1496,7 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
         if (valued.includes(c)) {
           const value = j + 1 < a.length ? a.slice(j + 1) : (args[++i] ?? '')
           if (c === 'e' || c === 'f') hasPattern = true
+          if (c === 'e') patterns.push(value)
           if (c === 'f') patternFiles.push(value)
           if (c === 'd' && family === 'grep' && value === 'recurse') isRecursive = true
           if (c === 'g' && family === 'rg') globs.push(value)
@@ -1104,33 +1506,58 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
       }
       continue
     }
-    if (!hasPattern) hasPattern = true
-    else operands.push(a)
+    if (!hasPattern) {
+      hasPattern = true
+      patterns.push(a)
+    } else operands.push(a)
   }
   const positive = globs.filter(g => !g.startsWith('!'))
-  // grep reads every file it walks; rg, ag and git grep skip hidden and ignored files unless told otherwise.
-  const isUnrestricted =
-    family === 'grep' ? true
-    : family === 'git' ? (noIndex && !excludesStandard) || (hidden && noIgnore)
-    : family === 'ag' ? unrestricted >= 1 || (hidden && noIgnore)
-    : unrestricted >= 2 || (hidden && (noIgnore || unrestricted >= 1 || positive.length > 0))
-  return { operands, isRecursive, isUnrestricted, globs: positive, patternFiles }
+  if (family === 'rg' || family === 'ag') excludes.push(...globs.filter(g => g.startsWith('!')).map(g => g.slice(1)))
+  // grep reads every file it walks; rg, ag and git grep skip hidden and ignored files unless told
+  // otherwise. A secret is taken to be git-ignored: a hidden one is reached by reading hidden files,
+  // another by reading ignored ones (an rg glob overrides the ignore rules).
+  const gitAll = (noIndex && !excludesStandard) || (hidden && noIgnore)
+  const readsHidden = family === 'grep' || (family === 'git' ? gitAll : family === 'ag' ? unrestricted >= 1 || hidden : unrestricted >= 2 || hidden)
+  const readsIgnored =
+    family === 'grep' || (family === 'git' ? gitAll : family === 'ag' ? unrestricted >= 1 || noIgnore : unrestricted >= 1 || noIgnore || positive.length > 0)
+  return { operands, isRecursive, readsHidden, readsIgnored, globs: positive, patternFiles, patterns, excludes, excludeDirs }
 }
 
-/** Why a recursive grep-family read reaches a secret file, or undefined. */
+/** Why a recursive grep-family read reaches a secret file, or undefined; the refusal names the safe spelling. */
 function recursiveSecretOf(name: string, args: string[], ctx: Ctx): string | undefined {
-  const family = name === 'git' ? 'git' : name === 'rg' || name === 'ugrep' ? 'rg' : name === 'ag' || name === 'ack' ? 'ag' : 'grep'
+  const family = grepFamilyOf(name)
   const shape = grepShapeOf(family, args)
-  if (!shape.isRecursive || !shape.isUnrestricted) return undefined
-  const isNamed = (file: string) => shape.globs.length === 0 || shape.globs.some(g => globRegexOf(g, true).test(file))
+  if (!shape.isRecursive || (!shape.readsHidden && !shape.readsIgnored)) return undefined
+  const matches = (glob: string, text: string) => globRegexOf(glob, true).test(text)
+  const isNamed = (file: string) => (shape.globs.length === 0 || shape.globs.some(g => matches(g, file))) && !shape.excludes.some(g => matches(g, file))
   const roots = shape.operands.length === 0 ? (ctx.cwd === undefined ? [] : [ctx.cwd]) : shape.operands.map(w => absoluteOf(w, ctx)).filter(p => p !== undefined)
   for (const folder of roots) {
-    const file = exposedUnder(folder, ctx, isNamed)
-    if (file !== undefined) {
-      return `a recursive \`${name}\` under \`${folder}\` reads \`${file}\`, which holds secrets, into the conversation. Search a folder that holds none, narrow it (\`--include='*.php'\`, \`rg -g '*.php'\`), or use \`rg\` without \`-uu\`, which skips ignored files.`
+    const isKept = (path: string) => {
+      const parts = path.slice(folder.length).split('/').filter(part => part !== '')
+      if (parts.slice(0, -1).some(dir => shape.excludeDirs.some(g => matches(g, dir)))) return false
+      return parts.some(part => part.startsWith('.')) ? shape.readsHidden : shape.readsIgnored
     }
+    const files = exposedAllUnder(folder, ctx, isNamed).filter(isKept)
+    const file = files[0]
+    if (file === undefined) continue
+    const pattern = shape.patterns[0] ?? '<pattern>'
+    const where = shape.operands.length === 0 ? '' : ` ${shape.operands.map(quoted).join(' ')}`
+    const excludes = [...new Set(files.filter(f => f !== folder).map(excludeGlobOf))].map(g => `--exclude=${quoted(g)}`).join(' ')
+    const safe = family === 'grep' && excludes !== '' ? ` or keep \`grep\` and add ${excludes}` : ''
+    return `a recursive \`${name}\` under \`${folder}\` reads \`${file}\`, which holds secrets, into the conversation. Run \`rg -n ${quoted(pattern)}${where}\` instead (rg skips hidden and git-ignored files)${safe}, or narrow it (\`--include='*.php'\`, \`rg -g '*.php'\`).`
   }
   return undefined
+}
+
+/** A word quoted for the shell when it needs it. */
+const quoted = (word: string) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
+
+/** The `--exclude` glob that skips a secret file: `.env*` for the `.env` family, `*.<ext>` for a key, its name otherwise. */
+function excludeGlobOf(path: string): string {
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  if (/^\.env/.test(name)) return '.env*'
+  const ext = /\.[A-Za-z0-9]+$/.exec(name)?.[0]
+  return ext === undefined || name.startsWith('.') ? name : `*${ext}`
 }
 
 /** The value of each `-f`/`-F`/`--raw-field`/`--field` of a `gh workflow run`, by key; `@` marks a value read from a file. */
@@ -1226,6 +1653,9 @@ function ghApiOf(args: string[]): { endpoint: string; method: string | undefined
   return { endpoint, method, fields, hasInput }
 }
 
+/** A URL path with each `%XX` escape decoded, as the server reads it. */
+const percentDecoded = (path: string) => path.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+
 /**
  * Why a `gh api` call is refused, or undefined: a release-wave dispatch through the REST endpoint
  * (`…/actions/workflows/<release-wave|id>/dispatches`) under the same rule as `gh workflow run`, and a
@@ -1234,13 +1664,15 @@ function ghApiOf(args: string[]): { endpoint: string; method: string | undefined
  */
 function ghApiVerdictOf(args: string[], releaseTag: string): string | undefined {
   const { endpoint, method, fields, hasInput } = ghApiOf(args)
+  const decoded = percentDecoded(endpoint)
+  if (/(?:^|\/)actions\/(runs\/[^/]+\/(rerun|rerun-failed-jobs)|jobs\/[^/]+\/rerun)\/?(?:[?#]|$)/i.test(decoded)) return RERUN_REFUSAL
   const isWrite = method === undefined ? Object.keys(fields).length > 0 || hasInput : method.toUpperCase() !== 'GET'
   if (!isWrite) return undefined
-  const path = endpoint.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '').replace(/[?#].*$/s, '')
+  const path = decoded.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '').replace(/[?#].*$/s, '')
   const dispatch = /(?:^|\/)actions\/workflows\/([^/]+)\/dispatches\/?$/i.exec(path)
   if (dispatch !== null) {
     const workflow = dispatch[1] ?? ''
-    if (!/^\d+$/.test(workflow) && !/^release-wave(\.ya?ml)?$/i.test(workflow.replace(/%2e/gi, '.'))) return undefined
+    if (!/^\d+$/.test(workflow) && !/^release-wave(\.ya?ml)?$/i.test(workflow)) return undefined
     if (hasInput) return dispatchRefusal('`--input` sends a body the guard cannot read', releaseTag)
     const ref = fields.ref?.at(-1)
     return dispatchVerdictOf(fields['inputs[tag]'] ?? [], fields['inputs[dry_run]'] ?? [], ref ?? 'main', releaseTag)
@@ -1293,6 +1725,9 @@ const FILE_WRITERS = new Set([
  * `timeout`, `nice -n 5`, `xargs`, `env -u`, `find -exec`, an interpreter's options or `uv run`.
  */
 function signsAudit(words: string[]): boolean {
+  const name = basenameOf(commandWordsOf(words)[0] ?? '')
+  // A reader that names the sign-off (`rg -n audit:sign bin/wfl`) runs nothing.
+  if (FILE_READERS.has(name) && !INLINE_CODE.test(name) && name !== 'source' && name !== '.') return false
   const wfl = words.findIndex(w => basenameOf(w) === 'wfl')
   if (wfl !== -1 && words.slice(wfl + 1).includes('audit:sign')) return true
   const script = words.findIndex(w => basenameOf(w) === 'release-audit.py')
@@ -1351,13 +1786,29 @@ function globReachesToken(word: string, ctx: Ctx): boolean {
 const TOKEN_REFUSAL =
   "the /audit pane's one-time sign token, and the folder that holds it, are the pane's alone: Claude never sets, reads or writes them, however the path is spelled."
 
+/** The patterns a grep-family command searches for: words it reads as text, never as a path. */
+function searchPatternsOf(words: string[]): string[] {
+  const cmd = commandWordsOf(words)
+  const name = basenameOf(cmd[0] ?? '')
+  if (name === 'git' && gitSubOf(cmd.slice(1)) === 'grep') {
+    const args = cmd.slice(1)
+    return grepShapeOf('git', args.slice(args.indexOf('grep') + 1)).patterns
+  }
+  return GREPS.has(name) ? grepShapeOf(grepFamilyOf(name), cmd.slice(1)).patterns : []
+}
+
+/** The grep family a command's options follow. */
+const grepFamilyOf = (name: string) => (name === 'git' ? 'git' : name === 'rg' || name === 'ugrep' ? 'rg' : name === 'ag' || name === 'ack' ? 'ag' : 'grep')
+
 /** Why a command that would record, forge or bypass a release audit's sign-off is refused, or undefined. */
 function auditVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (signsAudit(words)) return SIGN_REFUSAL
   if (words.some(w => /^WFL_AUDIT_SIGNER=/.test(w))) {
     return "`WFL_AUDIT_SIGNER` marks the cockpit's own /audit pane, the maintainer's way to record a decision: Claude never sets it."
   }
-  if (words.some(w => /^WFL_AUDIT_SIGN/.test(w) || TOKEN_SPELLING.test(w) || globReachesToken(w, ctx))) return TOKEN_REFUSAL
+  // Setting the pane's variables, or naming its folder, is refused; a search for their names is not.
+  const patterns = new Set(searchPatternsOf(words))
+  if (words.some(w => /^WFL_AUDIT_SIGN\w*=/.test(w) || (!patterns.has(w) && (TOKEN_SPELLING.test(w) || globReachesToken(w, ctx))))) return TOKEN_REFUSAL
   const code = words.findIndex(w => INLINE_CODE.test(basenameOf(w)))
   if (code !== -1) {
     const rest = words.slice(code + 1)
@@ -1442,6 +1893,82 @@ function shellReadsStdin(args: string[]): boolean {
 
 const TOO_DEEP = 'commands nested this deep (a shell in a shell in a shell) are more than the guard reads: run the inner command directly.'
 
+/** `gh release create` options that take a separate value; the prose ones may name any version. */
+const GH_RELEASE_VALUED = new Set(['-t', '--title', '-n', '--notes', '-F', '--notes-file', '--target', '--discussion-category', '--notes-start-tag', '-R', '--repo', '--fail-on-no-commits'])
+const GH_RELEASE_PROSE = new Set(['-t', '--title', '-n', '--notes', '-F', '--notes-file', '--discussion-category'])
+
+/** Why `gh release create <args>` is refused: its tag (the first operand) is not the `releaseTag`, or another option names a version. */
+function releaseCreateVerdictOf(args: string[], releaseTag: string): string | undefined {
+  const operands: string[] = []
+  const versions: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    const name = a.replace(/=.*$/s, '')
+    if (a.startsWith('-')) {
+      const value = a.includes('=') && a.startsWith('--') ? a.slice(a.indexOf('=') + 1) : GH_RELEASE_VALUED.has(a) ? (args[++i] ?? '') : ''
+      if (!GH_RELEASE_PROSE.has(name) && VERSION_TAG.test(value)) versions.push(value)
+    } else operands.push(a)
+  }
+  const tag = operands[0]
+  if (tag === undefined || tag !== releaseTag || versions.some(v => v !== releaseTag)) {
+    return `creating a GitHub release creates its tag on the remote, which fires the LIVE release wave (AGENTS.md §6). ${tagHintOf(releaseTag)}`
+  }
+  return undefined
+}
+
+/** Why a `gh` command (past its global options) is refused, or undefined. */
+function ghVerdictOf(gh: string[], releaseTag: string): string | undefined {
+  const [group, sub] = gh
+  if (group === 'release' && sub === 'create') return releaseCreateVerdictOf(gh.slice(2), releaseTag)
+  if (group === 'workflow' && sub === 'run') return workflowRunVerdictOf(gh.slice(2), releaseTag)
+  if (group === 'api') return ghApiVerdictOf(gh.slice(1), releaseTag)
+  if (group === 'run' && sub === 'rerun') return RERUN_REFUSAL
+  if (group === 'auth' && (sub === 'token' || (sub === 'status' && gh.slice(2).some(a => a === '--show-token' || /^-[A-Za-z]*t[A-Za-z]*$/.test(a))))) {
+    return `\`gh auth ${gh.slice(1).join(' ')}\` prints the GitHub token: Claude never reads it. \`gh auth status\` (without \`-t\`) tells whether the login works.`
+  }
+  return undefined
+}
+
+const RERUN_REFUSAL =
+  'a re-run repeats a past workflow run with its original inputs: a re-run of a LIVE release-wave run fires the wave again (AGENTS.md §6). Ask the person, or dispatch a dry run (`gh workflow run release-wave.yml -f tag=<tag> -f dry_run=true`).'
+
+/** Commands that copy, move or link the files they name: a secret source would land where any reader reaches it. */
+const COPIERS = new Set(['cp', 'gcp', 'mv', 'gmv', 'ln', 'gln', 'install', 'ginstall', 'ditto'])
+
+/** The options of the copiers that take a separate value. */
+const COPIER_VALUED = new Set(['-t', '--target-directory', '-S', '--suffix', '-m', '--mode', '-o', '--owner', '-g', '--group'])
+
+/** The secret a copier copies, moves or links, or undefined: its sources, every operand but the last (all of them with `-t`). */
+function copiedSecretOf(args: string[], ctx: Ctx): string | undefined {
+  const operands: string[] = []
+  let hasTarget = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (a === '--') {
+      operands.push(...args.slice(i + 1))
+      break
+    }
+    if (a === '-t' || a === '--target-directory' || a.startsWith('--target-directory=') || /^-[^-]*t/.test(a)) hasTarget = true
+    if (a.startsWith('-')) i += COPIER_VALUED.has(a) ? 1 : 0
+    else operands.push(a)
+  }
+  const sources = hasTarget ? operands : operands.slice(0, -1)
+  return sources.find(w => isSecretPath(w) || globSecretOf(w, ctx) !== undefined)
+}
+
+/** The secret files inline code names in its string literals or its paths (`open('.env')`, `~/.aws/credentials`), or undefined. */
+function codeSecretOf(code: string): string | undefined {
+  const literals = [...code.matchAll(/(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g)].map(m => m[2] ?? '')
+  const paths = code.split(/[\s'"`(),;+[\]{}<>|&!*=]+/).filter(t => t.includes('/'))
+  return [...literals, ...paths].find(t => isSecretPath(t))
+}
+
+/** Why `git config` (or `git -c`) sets a key that makes a push send tags: `push.followTags`, `remote.<name>.push|mirror`. */
+const TAG_PUSH_KEY = /^(push\.followtags|remote\..+\.(push|mirror))$/i
+
+/** The `git config` words that only read: such a command sets nothing. */
+const GIT_CONFIG_READS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '-l', '--list', 'get', 'list', '--unset', '--unset-all', 'unset', '--show-origin', '--show-scope'])
+
 /** Why one simple command is refused by the rules that read its words, or undefined. */
 function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const audit = auditVerdictOf(words, ctx)
@@ -1450,6 +1977,14 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const redirected = redirectedSecretOf(words, ctx)
   if (redirected !== undefined) return secretRefusal(redirected)
 
+  const environment = environmentDumpOf(words, ctx)
+  if (environment !== undefined) return environment
+
+  const rgConfig = words.find(w => /^RIPGREP_CONFIG_PATH=/.test(w))
+  if (rgConfig !== undefined) {
+    return `\`${shown(rgConfig)}\` makes every \`rg\` read options from a file, \`--pre\` (which runs a program) included, which the allow rules present as a read. Pass the options on the command line.`
+  }
+
   const cmd = commandWordsOf(words)
   const head = cmd[0]
   if (head === undefined) return undefined
@@ -1457,6 +1992,45 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const name = basenameOf(head)
   const args = cmd.slice(1)
   const deeper = { ...ctx, depth: ctx.depth + 1 }
+
+  // `trap` runs its first word as a command line when the signal comes.
+  if (name === 'trap') {
+    const action = args.find(a => a !== '--' && !/^-[lp]$/.test(a))
+    if (action !== undefined) return ctx.depth < 3 ? verdictOfLine(action, { ...deeper, via: 'trap' }) : TOO_DEEP
+  }
+
+  // `wfl run [component] <command…>` runs the command in the dev container: read it there, both ways.
+  if (name === 'wfl' && args[0] === 'run') {
+    if (ctx.depth >= 3) return TOO_DEEP
+    for (const inner of [args.slice(1), args.slice(2)]) {
+      const verdict = inner.length === 0 ? undefined : verdictOfWords(inner, { ...deeper, isInContainer: true, cwd: ctx.guard.root })
+      if (verdict !== undefined) return verdict
+    }
+  }
+
+  if (COPIERS.has(name)) {
+    const copied = copiedSecretOf(args, ctx)
+    if (copied !== undefined) return secretRefusal(copied)
+  }
+
+  if (INLINE_CODE.test(name) && args.some(a => INLINE_FLAGS.has(a) || /^-[A-Za-z]*[ceEpr]$/.test(a))) {
+    const named = args.map(codeSecretOf).find(w => w !== undefined)
+    if (named !== undefined) return secretRefusal(named)
+  }
+
+  if (name === 'security') {
+    const [sub, ...rest] = args
+    const reveals = rest.some(a => /^-[A-Za-z]*[wg][A-Za-z]*$/.test(a))
+    if ((sub === 'find-generic-password' || sub === 'find-internet-password') && reveals) {
+      return `\`security ${sub} … -w|-g\` prints a password from the keychain: Claude never reads one. Ask the person.`
+    }
+    if (sub === 'dump-keychain' || sub === 'export') return `\`security ${sub}\` prints keychain secrets: Claude never reads them. Ask the person.`
+  }
+
+  if (name === 'docker' || name === 'docker-compose') {
+    const docker = dockerSecretOf(name, args, ctx)
+    if (docker !== undefined) return docker
+  }
 
   // `eval` runs its words as a command line of their own.
   if (name === 'eval') return ctx.depth < 3 ? verdictOfLine(args.join(' '), { ...deeper, via: 'eval' }) : TOO_DEEP
@@ -1490,7 +2064,9 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (FILE_READERS.has(name)) {
     const shape = GREPS.has(name) ? grepShapeOf(name === 'rg' || name === 'ugrep' ? 'rg' : name === 'ag' || name === 'ack' ? 'ag' : 'grep', args) : undefined
     // A grep's pattern is no file: only its operands, option values and pattern files are read as paths.
-    const files = shape === undefined ? args : [...args.filter(a => a.startsWith('-') || shape.operands.includes(a)), ...shape.patternFiles]
+    // A file-name filter (`--exclude='*.pem'`, `-g '!.env*'`) names files to skip or keep, never one to read.
+    const isFilter = (a: string) => /^--(exclude|exclude-dir|include|glob|iglob)=/.test(a)
+    const files = shape === undefined ? args : [...args.filter(a => (a.startsWith('-') && !isFilter(a)) || shape.operands.includes(a)), ...shape.patternFiles]
     const sedReads = name === 'sed' || name === 'gsed' ? (sedScriptsOf(args) ?? []).flatMap(script => sedEffectsOf(script).reads) : []
     const secret = [...files, ...sedReads].find(isSecretPath) ?? files.find(w => globSecretOf(w, ctx) !== undefined)
     if (secret !== undefined) return secretRefusal(secret)
@@ -1512,25 +2088,14 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
 
   if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
 
-  if (name === 'gh' && args[0] === 'release' && args[1] === 'create') {
-    const versions = args.slice(2).filter(a => VERSION_TAG.test(a))
-    if (versions.length !== 1 || versions[0] !== ctx.releaseTag) {
-      return `creating a GitHub release creates its tag on the remote, which fires the LIVE release wave (AGENTS.md §6). ${tagHintOf(ctx.releaseTag)}`
-    }
+  const gh = name === 'gh' ? ghArgsOf(args) : []
+  if (name === 'gh') {
+    const verdict = ghVerdictOf(gh, ctx.releaseTag)
+    if (verdict !== undefined) return verdict
   }
 
-  if (name === 'gh' && args[0] === 'workflow' && args[1] === 'run') {
-    const run = workflowRunVerdictOf(args.slice(2), ctx.releaseTag)
-    if (run !== undefined) return run
-  }
-
-  if (name === 'gh' && args[0] === 'api') {
-    const api = ghApiVerdictOf(args.slice(1), ctx.releaseTag)
-    if (api !== undefined) return api
-  }
-
-  if (name === 'gh' && args[0] === 'pr' && args[1] === 'merge') {
-    const way = args.find(a => a === '--squash' || a === '-s' || a === '--rebase' || a === '-r')
+  if (name === 'gh' && gh[0] === 'pr' && gh[1] === 'merge') {
+    const way = gh.find(a => a === '--squash' || a === '-s' || a === '--rebase' || a === '-r')
     if (way !== undefined) {
       return `\`gh pr merge ${way}\`: merges are merge commits (\`--merge\`), never squash or rebase, which orphan the commit the umbrella gitlink pins; the release wave exits 3 (AGENTS.md §6).`
     }
@@ -1552,12 +2117,46 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
 function familyOf(name: string, args: string[]): 'release' | 'reader' | 'docker' | undefined {
   const sub = name === 'git' ? gitSubOf(args) : undefined
   if (sub !== undefined && (isDynamic(sub) || GIT_RELEASE.has(sub))) return 'release'
-  if (name === 'gh' && args[0] !== undefined && (isDynamic(args[0]) || isDynamic(args[1] ?? '') || GH_RELEASE.has(`${args[0]} ${args[1] ?? ''}`) || args[0] === 'api')) return 'release'
-  const runsAudit = (w: string) => basenameOf(w) === 'wfl' || basenameOf(w) === 'release-audit.py'
-  if (runsAudit(name) || ((SHELLS.has(name) || INLINE_CODE.test(name) || name === 'uv') && args.some(runsAudit))) return 'release'
-  if (FILE_READERS.has(name)) return 'reader'
+  if (sub !== undefined && (sub === 'config' || sub.startsWith('credential'))) return 'reader'
+  const gh = name === 'gh' ? ghArgsOf(args) : []
+  if (name === 'gh' && (gh[0] === undefined ? args.some(isDynamic) : isDynamic(gh[0]) || isDynamic(gh[1] ?? '') || GH_RELEASE.has(`${gh[0]} ${gh[1] ?? ''}`) || gh[0] === 'api')) return 'release'
+  if (name === 'gh' && gh[0] === 'auth') return 'reader'
+  if (auditRunOf([name, ...args]) === 'guarded') return 'release'
+  if (FILE_READERS.has(name) || COPIERS.has(name) || name === 'security') return 'reader'
   if (name === 'docker' && dockerExecOf(args) !== undefined) return 'docker'
+  if ((name === 'docker' && dockerSubOf(args) !== undefined) || name === 'docker-compose') return 'reader'
   return undefined
+}
+
+/** The `wfl` subcommands the guard reads closely: the maintainer's sign-off, the repository settings, and the commands `wfl run` hands the container. */
+const WFL_GUARDED = new Set(['audit:sign', 'rulesets:sync', 'run'])
+
+/**
+ * Whether a command runs `wfl` or the release-audit script with a subcommand the guard reads
+ * closely (`guarded`: the sign-off, an expanded subcommand, …), runs them otherwise (`ordinary`:
+ * `wfl dod`, `wfl audit:fixed`, …), or runs neither (undefined). A reader that names them (`rg`,
+ * `cat`) runs neither.
+ */
+function auditRunOf(words: string[]): 'guarded' | 'ordinary' | undefined {
+  const head = basenameOf(words[0] ?? '')
+  const runs = head === 'wfl' || head === 'release-audit.py' || SHELLS.has(head) || INLINE_CODE.test(head) || head === 'uv'
+  if (!runs) return undefined
+  const at = words.findIndex(w => basenameOf(w) === 'wfl' || basenameOf(w) === 'release-audit.py')
+  if (at === -1) return undefined
+  const sub = words[at + 1]
+  if (sub === undefined) return 'ordinary'
+  if (basenameOf(words[at] ?? '') === 'release-audit.py') return isDynamic(sub) || sub === 'sign' || sub.startsWith('-') ? 'guarded' : 'ordinary'
+  return isDynamic(sub) || WFL_GUARDED.has(sub) ? 'guarded' : 'ordinary'
+}
+
+/** `gh` options before the command that take a separate value. */
+const GH_GLOBAL_VALUED = new Set(['-R', '--repo', '--hostname'])
+
+/** A `gh` command's words past the options before its command (`gh -R o/r workflow run …` is `workflow run …`). */
+function ghArgsOf(args: string[]): string[] {
+  let i = 0
+  while (i < args.length && (args[i] ?? '').startsWith('-')) i += GH_GLOBAL_VALUED.has(args[i] ?? '') ? 2 : 1
+  return args.slice(i)
 }
 
 /** The shell builtins that set the variables their words name. */
@@ -1604,10 +2203,10 @@ function failClosedVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const via = wrapper ?? ctx.via
   if (family === 'release' && via !== undefined) return unread(`\`${name}\` through \`${via}\``)
 
-  const redirect = redirectionsOf(words).find(r => (writesTarget(r) || readsTarget(r)) && isDynamic(r.target))
+  const redirect = redirectionsOf(words).find(r => (writesTarget(r) ? isUnknown(r.target) : readsTarget(r) && isDynamic(r.target)))
   if (redirect !== undefined) return unread(`\`${redirect.operator} ${shown(redirect.target)}\` redirects to a file the shell names at run time`)
   if (!ctx.isInContainer && FILE_WRITERS.has(name)) {
-    const dynamic = args.find(isDynamic)
+    const dynamic = args.find(isUnknown)
     if (dynamic !== undefined) return unread(`\`${name} ${shown(dynamic)}\` writes where the shell decides at run time`)
   }
   return undefined
@@ -1627,6 +2226,8 @@ function heredocBodyVerdictOf(line: string): string | undefined {
     const text = body.replaceAll('\\\n', '')
     if (TOKEN_SPELLING.test(text)) return TOKEN_REFUSAL
     const isCode = simpleCommandsOf(row).some(words => CODE_HEADS.test(basenameOf(commandWordsOf(words)[0] ?? '')))
+    const secret = isCode ? codeSecretOf(text) : undefined
+    if (secret !== undefined) return secretRefusal(secret)
     if (isCode && AUDIT_WORDS.test(text)) {
       return "a here-doc of code that names the release audit's sign-off, its script or a ledger: read a ledger with the Read tool, `jq` or `wfl audit:status|check`. A decision is the maintainer's (/audit)."
     }
@@ -1639,7 +2240,7 @@ function verdictOfLine(line: string, ctx: Ctx): string | undefined {
   const heredoc = (ctx.isStrict ? heredocVerdictOf(line) : undefined) ?? heredocBodyVerdictOf(line)
   if (heredoc !== undefined) return heredoc
 
-  for (const words of simpleCommandsOf(withoutHeredocBodies(line))) {
+  for (const words of simpleCommandsOf(unrolledLoops(withoutHeredocBodies(line)))) {
     const verdict = verdictOfWords(words, ctx)
     if (verdict !== undefined) return verdict
   }
@@ -1658,5 +2259,18 @@ function verdictOfLine(line: string, ctx: Ctx): string | undefined {
  * @param guard what the guard knows of the machine: the umbrella, the home folder, the secret files
  */
 export function verdictOf(line: string, depth = 0, isInContainer = false, isStrict = true, releaseTag = '', guard: GuardContext = {}): string | undefined {
-  return verdictOfLine(line, { depth, isInContainer, isStrict, releaseTag, guard, cwd: guard.root, via: undefined })
+  return failSafeVerdictOf(() => verdictOfLine(line, { depth, isInContainer, isStrict, releaseTag, guard, cwd: guard.root, via: undefined }))
+}
+
+/**
+ * The verdict `judge` gives a line, or a refusal when it throws: an internal error never crashes
+ * the hook, and never lets a command through unread (fail closed).
+ */
+export function failSafeVerdictOf(judge: () => string | undefined): string | undefined {
+  try {
+    return judge()
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error)
+    return `guard error: the guard failed while reading this command (${why}), so it refuses it (fail closed). Spell the command more simply, or ask the person to run it.`
+  }
 }

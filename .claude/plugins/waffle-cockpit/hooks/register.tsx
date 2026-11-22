@@ -895,7 +895,7 @@ export const register: Register = (on, options) => {
     } else if (local.options.secretScan) {
       // Outside the umbrella only the secret-file rule applies.
       const verdict = verdictOf(e.command, 0, true, false, '', context)
-      if (verdict !== undefined && /holds secrets/.test(verdict)) return { deny: `${PLUGIN}: ${verdict}` }
+      if (verdict !== undefined && /holds secrets|^guard error/.test(verdict)) return { deny: `${PLUGIN}: ${verdict}` }
     }
 
     // A foreground command is on the work line while it runs; a backgrounded one joins it by its task id.
