@@ -112,8 +112,10 @@ const GREPS = new Set(['grep', 'egrep', 'fgrep', 'ggrep', 'zgrep', 'rg', 'ag', '
 /**
  * A file that holds secrets: `.env` and its variants (but not the committed
  * `.example`, `.dist`, `.sample` or `.template`), private keys and key stores,
- * SSH identities, and the credential stores tools keep in the home folder
- * (gh, Composer, npm, PyPI, AWS, Docker, git, kube, netrc, pgpass, Claude).
+ * every file under `.ssh/` but the public ones (`*.pub`, `known_hosts`, `config`,
+ * `authorized_keys`), and the credential stores tools keep in the home folder
+ * (gh, Composer, npm, PyPI, AWS, Docker, git, kube, netrc, pgpass, Cargo, gem,
+ * Vault, direnv, Claude).
  */
 const SECRET_FILE = new RegExp(
   '(^|/)(' +
@@ -121,7 +123,11 @@ const SECRET_FILE = new RegExp(
       '\\.env(\\.(?!example$|dist$|sample$|template$)[\\w.-]+)?',
       '[^/]+\\.(pem|key|p12|pfx|jks|keystore)',
       'id_(rsa|dsa|ecdsa|ed25519)(?!\\.pub$)[^/]*',
-      '\\.(netrc|npmrc|pypirc|pgpass|my\\.cnf|git-credentials|yarnrc\\.yml)',
+      '\\.ssh/(?!known_hosts(\\.old)?$|config$|authorized_keys$|[^/]+\\.pub$)[^/]+',
+      '\\.(netrc|npmrc|pypirc|pgpass|my\\.cnf|git-credentials|yarnrc\\.yml|envrc|vault-token)',
+      '\\.config/git/credentials',
+      '\\.cargo/credentials(\\.toml)?',
+      '\\.gem/credentials',
       '\\.aws/(credentials|config)',
       '\\.docker/config\\.json',
       '\\.config/gh/hosts\\.ya?ml',
@@ -138,7 +144,8 @@ const SECRET_FILE = new RegExp(
 const HOME_SECRETS = [
   '.netrc', '.npmrc', '.pypirc', '.pgpass', '.git-credentials', '.aws/credentials', '.docker/config.json',
   '.config/gh/hosts.yml', '.composer/auth.json', '.config/composer/auth.json', '.kube/config', '.ssh/id_rsa', '.ssh/id_ed25519',
-  '.claude/.credentials.json',
+  '.claude/.credentials.json', '.config/git/credentials', '.cargo/credentials', '.cargo/credentials.toml', '.gem/credentials', '.vault-token',
+  '.ssh/id_ecdsa', '.ssh/id_dsa',
 ]
 
 /** Secret names a glob is tried against when the guard knows no files: one of each kind. */
@@ -179,6 +186,8 @@ type Ctx = {
   guard: GuardContext
   /** The folder relative paths resolve against; undefined when unknown. */
   cwd: string | undefined
+  /** What hands this line its words when it is not the Bash tool's own: `eval`, `sh -c`, `find -exec`, an alias. */
+  via: string | undefined
 }
 
 /** The containers this repository's compose files define (workspace/, skeleton/, bench/): the only ones `docker exec` reaches. */
@@ -278,7 +287,8 @@ function exposedUnder(folder: string, ctx: Ctx, isNamed: (name: string) => boole
   const name = (path: string) => path.slice(path.lastIndexOf('/') + 1)
   const file = secretFiles?.find(f => holds(folder, f) && isNamed(name(f)))
   if (file !== undefined) return file
-  if (secretFiles === undefined && root !== undefined && holds(folder, root)) return root
+  // Before the first scan the guard knows no files: a read in or around the umbrella is refused.
+  if (secretFiles === undefined && root !== undefined && (holds(folder, root) || holds(root, folder))) return folder
   if (home !== undefined) {
     const stored = HOME_SECRETS.map(s => `${home}/${s}`).find(f => holds(folder, f) && isNamed(name(f)))
     if (stored !== undefined) return stored
@@ -311,6 +321,26 @@ export function withoutHeredocBodies(line: string): string {
   return out.join('\n')
 }
 
+/** Each heredoc of a command line: the row that starts it, and its body. */
+function heredocsOf(line: string): { row: string; body: string }[] {
+  const out: { row: string; body: string; tag: string; isIndented: boolean; lines: string[] }[] = []
+  const pending: typeof out = []
+  for (const row of line.split('\n')) {
+    const open = pending[0]
+    if (open !== undefined) {
+      if ((open.isIndented ? row.replace(/^\t+/, '') : row) === open.tag) pending.shift()
+      else open.lines.push(row)
+      continue
+    }
+    for (const match of row.matchAll(/(?<!<)<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/g)) {
+      const heredoc = { row, body: '', tag: match[3] ?? '', isIndented: match[1] === '-', lines: [] }
+      out.push(heredoc)
+      pending.push(heredoc)
+    }
+  }
+  return out.map(h => ({ row: h.row, body: h.lines.join('\n') }))
+}
+
 /** Why a heredoc start line is refused: it ends in a `\` continuation. */
 export function heredocVerdictOf(line: string): string | undefined {
   const bad = withoutHeredocBodies(line)
@@ -321,12 +351,173 @@ export function heredocVerdictOf(line: string): string | undefined {
 }
 
 /**
- * Splits a command line into simple commands, each a list of words, with
- * quotes and escapes resolved. Operators (`;` `&&` `||` `|` `&`, newlines),
- * subshell parentheses and command substitutions end a simple command.
+ * Stands in a word where the shell expands something at run time that the guard cannot read: a
+ * variable (`$a`, `${a}`, `$1`), a command substitution (`$(…)`, a backtick) or a process
+ * substitution (`<(…)`). `$HOME` and `${HOME}` stay as they are: the guard resolves them.
  */
-export function simpleCommandsOf(line: string): string[][] {
-  const commands: string[][] = []
+export const DYNAMIC = '\u{E000}'
+
+/** Starts a word that is an unquoted redirection operator (`<`, `2>>`, `<<`, `&>`); its target is the next word. */
+export const REDIRECT = '\u{E001}'
+
+/** Whether a word holds an expansion the guard cannot read. */
+const isDynamic = (word: string) => word.includes(DYNAMIC)
+
+/** A word as the person would read it in a refusal. */
+const shown = (word: string) => word.replaceAll(REDIRECT, '').replaceAll(DYNAMIC, '$…')
+
+/** The index of the `)` that closes a `(` opened just before `start`, past quotes and nesting; the line's length when none. */
+function closingParenOf(line: string, start: number): number {
+  let depth = 1
+  for (let i = start; i < line.length; i++) {
+    const c = line[i]
+    if (c === '\\') i++
+    else if (c === "'") {
+      const close = line.indexOf("'", i + 1)
+      i = close === -1 ? line.length : close
+    } else if (c === '"') i = closingQuoteOf(line, i + 1)
+    else if (c === '`') i = closingBacktickOf(line, i + 1)
+    else if (c === '(') depth++
+    else if (c === ')' && --depth === 0) return i
+  }
+  return line.length
+}
+
+/** The index of the `"` that closes a double quote opened just before `start`. */
+function closingQuoteOf(line: string, start: number): number {
+  for (let i = start; i < line.length; i++) {
+    if (line[i] === '\\') i++
+    else if (line[i] === '"') return i
+    else if (line[i] === '$' && line[i + 1] === '(') i = closingParenOf(line, i + 2)
+  }
+  return line.length
+}
+
+/** The index of the backtick that closes one opened just before `start`. */
+function closingBacktickOf(line: string, start: number): number {
+  for (let i = start; i < line.length; i++) {
+    if (line[i] === '\\') i++
+    else if (line[i] === '`') return i
+  }
+  return line.length
+}
+
+const ANSI_C_ESCAPES: Readonly<Record<string, string>> = {
+  n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?',
+}
+
+/** An ANSI-C quoted string (`$'…'`) opened just before `start`, decoded as bash decodes it, and the index of its closing quote. */
+function ansiCOf(line: string, start: number): { text: string; end: number } {
+  let text = ''
+  let i = start
+  while (i < line.length && line[i] !== "'") {
+    if (line[i] !== '\\' || i + 1 >= line.length) {
+      text += line[i] ?? ''
+      i++
+      continue
+    }
+    const n = line[i + 1] ?? ''
+    const digits = (re: RegExp, max: number, from: number) => {
+      let j = from
+      while (j < line.length && j - from < max && re.test(line[j] ?? '')) j++
+      return line.slice(from, j)
+    }
+    if (ANSI_C_ESCAPES[n] !== undefined) {
+      text += ANSI_C_ESCAPES[n]
+      i += 2
+    } else if (n === 'x' || n === 'u' || n === 'U') {
+      const hex = digits(/[0-9A-Fa-f]/, n === 'x' ? 2 : n === 'u' ? 4 : 8, i + 2)
+      text += hex === '' ? `\\${n}` : String.fromCodePoint(Number.parseInt(hex, 16))
+      i += 2 + hex.length
+    } else if (/[0-7]/.test(n)) {
+      const octal = digits(/[0-7]/, 3, i + 1)
+      text += String.fromCodePoint(Number.parseInt(octal, 8))
+      i += 1 + octal.length
+    } else if (n === 'c' && i + 2 < line.length) {
+      text += String.fromCodePoint((line.codePointAt(i + 2) ?? 64) & 31)
+      i += 3
+    } else {
+      text += `\\${n}`
+      i += 2
+    }
+  }
+  return { text, end: i }
+}
+
+/** The command substitutions inside a text the guard does not otherwise split (a `${…}` body), added to `commands`. */
+function substitutionsIn(text: string, commands: string[][]): void {
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '$' && text[i + 1] === '(') {
+      const close = closingParenOf(text, i + 2)
+      tokenize(text.slice(i + 2, close), commands)
+      i = close
+    } else if (text[i] === '`') {
+      const close = closingBacktickOf(text, i + 1)
+      tokenize(text.slice(i + 1, close), commands)
+      i = close
+    }
+  }
+}
+
+/**
+ * The expansion a `$` at `i` starts, as a word holds it, and the index of its last character. The
+ * commands a substitution runs are added to `commands`. A `$` that starts nothing is itself.
+ */
+function expansionAt(line: string, i: number, commands: string[][]): { text: string; end: number } {
+  const n = line[i + 1] ?? ''
+  if (n === '(') {
+    const close = closingParenOf(line, i + 2)
+    tokenize(line.slice(i + 2, close), commands)
+    return { text: DYNAMIC, end: close }
+  }
+  if (n === '{') {
+    const found = line.indexOf('}', i + 2)
+    const close = found === -1 ? line.length : found
+    const body = line.slice(i + 2, close)
+    substitutionsIn(body, commands)
+    return { text: body === 'HOME' ? '$HOME' : DYNAMIC, end: close }
+  }
+  if (/[A-Za-z_]/.test(n)) {
+    let j = i + 1
+    while (j < line.length && /\w/.test(line[j] ?? '')) j++
+    return { text: line.slice(i + 1, j) === 'HOME' ? '$HOME' : DYNAMIC, end: j - 1 }
+  }
+  if (/[0-9@*#?$!-]/.test(n)) return { text: DYNAMIC, end: i + 1 }
+  return { text: '$', end: i }
+}
+
+/** A double-quoted string opened just before `start`, as bash reads it, and the index of its closing quote. */
+function doubleQuotedOf(line: string, start: number, commands: string[][]): { text: string; end: number } {
+  let text = ''
+  let i = start
+  while (i < line.length && line[i] !== '"') {
+    const c = line[i] ?? ''
+    if (c === '\\' && i + 1 < line.length) {
+      const n = line[i + 1] ?? ''
+      if (n !== '\n') text += '$`"\\'.includes(n) ? n : `\\${n}`
+      i += 2
+    } else if (c === '$') {
+      const expansion = expansionAt(line, i, commands)
+      text += expansion.text
+      i = expansion.end + 1
+    } else if (c === '`') {
+      const close = closingBacktickOf(line, i + 1)
+      tokenize(line.slice(i + 1, close), commands)
+      text += DYNAMIC
+      i = close + 1
+    } else {
+      text += c
+      i++
+    }
+  }
+  return { text, end: i }
+}
+
+/** The redirection operators, longest first. */
+const REDIRECT_OPERATOR = /^(<<<|<<-|<<|<>|<&|<|>>|>\||>&|>|&>>|&>)/
+
+/** Splits a command line the way bash does, adding each simple command to `commands`. */
+function tokenize(line: string, commands: string[][]): void {
   let words: string[] = []
   let word = ''
   let hasWord = false
@@ -341,62 +532,122 @@ export function simpleCommandsOf(line: string): string[][] {
     if (words.length > 0) commands.push(words)
     words = []
   }
+  const add = (text: string) => {
+    word += text
+    hasWord = true
+  }
 
   for (let i = 0; i < line.length; i++) {
     const c = line[i] ?? ''
+    const n = line[i + 1] ?? ''
 
     if (c === "'") {
       const close = line.indexOf("'", i + 1)
-      word += close === -1 ? line.slice(i + 1) : line.slice(i + 1, close)
-      hasWord = true
+      add(close === -1 ? line.slice(i + 1) : line.slice(i + 1, close))
       i = close === -1 ? line.length : close
-    } else if (c === '"') {
+    } else if (c === '$' && n === "'") {
+      const quoted = ansiCOf(line, i + 2)
+      add(quoted.text)
+      i = quoted.end
+    } else if (c === '"' || (c === '$' && n === '"')) {
+      const quoted = doubleQuotedOf(line, c === '"' ? i + 1 : i + 2, commands)
+      add(quoted.text)
+      i = quoted.end
+    } else if (c === '\\') {
+      // A backslash-newline is a line continuation: bash deletes both, inside a word too.
+      if (n !== '\n' && i + 1 < line.length) add(n)
       i++
-      while (i < line.length && line[i] !== '"') {
-        if (line[i] === '\\' && i + 1 < line.length) i++
-        word += line[i] ?? ''
-        i++
-      }
-      hasWord = true
-    } else if (c === '\\' && i + 1 < line.length) {
-      word += line[i + 1] ?? ''
-      hasWord = true
-      i++
+    } else if (c === '$') {
+      const expansion = expansionAt(line, i, commands)
+      add(expansion.text)
+      i = expansion.end
+    } else if (c === '`') {
+      const close = closingBacktickOf(line, i + 1)
+      tokenize(line.slice(i + 1, close).replaceAll('\\`', '`'), commands)
+      add(DYNAMIC)
+      i = close
+    } else if ((c === '<' || c === '>') && n === '(') {
+      const close = closingParenOf(line, i + 2)
+      tokenize(line.slice(i + 2, close), commands)
+      add(DYNAMIC)
+      i = close
+    } else if (c === '<' || c === '>' || (c === '&' && n === '>')) {
+      // A redirection splits the word before it (`cat<.env` is `cat <.env`), but for a file descriptor (`2>`).
+      let fd = ''
+      if (hasWord && /^\d+$/.test(word)) {
+        fd = word
+        word = ''
+        hasWord = false
+      } else endWord()
+      const operator = REDIRECT_OPERATOR.exec(line.slice(i))?.[0] ?? c
+      words.push(`${REDIRECT}${fd}${operator}`)
+      i += operator.length - 1
+    } else if (c === '#' && !hasWord) {
+      const newline = line.indexOf('\n', i)
+      i = newline === -1 ? line.length : newline - 1
     } else if (c === ' ' || c === '\t') {
       endWord()
-    } else if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')' || c === '`') {
+    } else if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')') {
       endCommand()
-    } else if (c === '$' && line[i + 1] === '(') {
-      endCommand()
-      i++
     } else {
-      word += c
-      hasWord = true
+      add(c)
     }
   }
   endCommand()
-
-  return commands
 }
 
 /**
- * The words after leading `VAR=value` assignments and wrapper commands, with each wrapper's
- * options and their values skipped; `env -S '<words>'` runs the words it splits.
+ * Splits a command line into simple commands, each a list of words, as bash reads it: quotes
+ * (`'…'`, `"…"`, `$'…'`) and escapes resolved, a backslash-newline deleted, comments dropped.
+ * Operators (`;` `&&` `||` `|` `&`, newlines) and subshell parentheses end a simple command. A
+ * command substitution's commands come as their own, and its place in the word holds `DYNAMIC`,
+ * as does a variable; a redirection is a word of its own that starts with `REDIRECT`.
  */
-function commandWordsOf(words: string[]): string[] {
+export function simpleCommandsOf(line: string): string[][] {
+  const commands: string[][] = []
+  tokenize(line, commands)
+  return commands
+}
+
+/** The words without their redirections (each operator and its target). */
+function withoutRedirections(words: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < words.length; i++) {
+    if ((words[i] ?? '').startsWith(REDIRECT)) i++
+    else out.push(words[i] ?? '')
+  }
+  return out
+}
+
+/** Reserved words that only open or close a compound command: the command is the word after them. */
+const RESERVED = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'esac'])
+
+/**
+ * The words after redirections, reserved words, leading `VAR=value` assignments and wrapper commands,
+ * with each wrapper's options and their values skipped; `env -S '<words>'` runs the words it splits.
+ * `via` names the wrapper that hands the command words the guard cannot see (`xargs`, from its
+ * standard input) or text it splits itself (`env -S`).
+ */
+function unwrap(all: string[]): { cmd: string[]; via: string | undefined } {
+  const words = withoutRedirections(all)
+  let via: string | undefined
   let i = 0
   while (i < words.length) {
     const w = words[i] ?? ''
     const name = w.slice(w.lastIndexOf('/') + 1)
     const valued = WRAPPERS[name]
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || RESERVED.has(w)) {
       i++
     } else if (valued !== undefined) {
+      if (name === 'xargs') via = 'xargs'
       i++
       while (i < words.length && (words[i] ?? '').startsWith('-') && words[i] !== '--') {
         const option = words[i] ?? ''
-        if (name === 'env' && (option === '-S' || option === '--split-string')) {
-          return commandWordsOf([...(simpleCommandsOf(words[i + 1] ?? '')[0] ?? []), ...words.slice(i + 2)])
+        if (name === 'env' && (option === '-S' || option === '--split-string' || option.startsWith('--split-string=') || /^-[^-]*S/.test(option))) {
+          const at = option.indexOf('S')
+          const text = option.startsWith('--split-string=') ? option.slice('--split-string='.length) : option.startsWith('--') || at === option.length - 1 ? (words[++i] ?? '') : option.slice(at + 1)
+          const inner = unwrap([...(simpleCommandsOf(text)[0] ?? []), ...words.slice(i + 1)])
+          return { cmd: inner.cmd, via: inner.via ?? 'env -S' }
         }
         i += valued.has(option) ? 2 : 1
       }
@@ -407,8 +658,11 @@ function commandWordsOf(words: string[]): string[] {
     }
   }
 
-  return words.slice(i)
+  return { cmd: words.slice(i), via }
 }
+
+/** The command a simple command runs, with its arguments: see `unwrap`. */
+const commandWordsOf = (words: string[]) => unwrap(words).cmd
 
 const basenameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
@@ -640,18 +894,114 @@ function sedScriptsOf(args: string[]): string[] | undefined {
   const operands: string[] = []
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? ''
-    if (a === '-f' || spells(a, '--file') || /^-[^-]*f/.test(a)) return undefined
-    if (a === '-e' || a === '--expression') scripts.push(args[++i] ?? '')
-    else if (a.startsWith('--expression=')) scripts.push(a.slice('--expression='.length))
-    else if (/^-[^-]*e./.test(a)) scripts.push(a.slice(a.indexOf('e') + 1))
-    else if (a === '-i' && (args[i + 1] === '' || (args[i + 1] ?? '').startsWith('.'))) i++ // BSD `-i ''`, `-i .bak`
-    else if (!a.startsWith('-')) operands.push(a)
+    if (a === '--') {
+      operands.push(...args.slice(i + 1))
+      break
+    }
+    if (a.startsWith('--')) {
+      if (spells(a, '--file')) return undefined
+      if (a === '--expression') scripts.push(args[++i] ?? '')
+      else if (a.startsWith('--expression=') || (spells(a, '--expression') && a.includes('='))) scripts.push(a.slice(a.indexOf('=') + 1))
+      else if (spells(a, '--line-length') && !a.includes('=')) i++
+      continue
+    }
+    if (/^-[^-]/.test(a)) {
+      // A cluster: `e` and `l` take the rest of the word or the next one, `f` a script file, `i` an optional suffix.
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j] ?? ''
+        if (c === 'f') return undefined
+        if (c === 'e' || c === 'l') {
+          const value = j + 1 < a.length ? a.slice(j + 1) : (args[++i] ?? '')
+          if (c === 'e') scripts.push(value)
+          break
+        }
+        if (c === 'i') {
+          if (j + 1 === a.length && a === '-i' && (args[i + 1] === '' || (args[i + 1] ?? '').startsWith('.'))) i++ // BSD `-i ''`, `-i .bak`
+          break
+        }
+      }
+      continue
+    }
+    operands.push(a)
   }
   return scripts.length > 0 ? scripts : operands.slice(0, 1)
 }
 
-/** Whether a sed script writes a file (`w`, `W`, `s///w`) or runs a command (`e`, `s///e`). */
-const sedWrites = (script: string) => /(^|[\s;{}!,$\d/])[wWe](\s|$)/.test(script)
+/** The index just past a delimited part (`/re/`, `s/a/b/`'s parts) that starts at `i`, the delimiter `d`. */
+function pastDelimited(script: string, i: number, d: string): number {
+  let j = i
+  while (j < script.length && script[j] !== d) j += script[j] === '\\' ? 2 : 1
+  return j + 1
+}
+
+/** The sed commands that take no argument. */
+const SED_PLAIN = new Set(['=', 'd', 'D', 'g', 'G', 'h', 'H', 'n', 'N', 'p', 'P', 'x', 'z', 'F', 'l', 'L', 'q', 'Q', '{', '}'])
+
+/**
+ * What a sed script does beyond reading: whether it writes a file or runs a command (`w`, `W`,
+ * `s///w`, `e`, `s///e`, with the file name attached or not, as BSD and GNU sed read it), and the
+ * files it reads in (`r`, `R`). A command the parser does not know counts as a write: fail closed.
+ */
+function sedEffectsOf(script: string): { writes: boolean; reads: string[] } {
+  const reads: string[] = []
+  const restOfLine = (from: number) => {
+    const end = script.indexOf('\n', from)
+    return { text: script.slice(from, end === -1 ? script.length : end).trim(), end: end === -1 ? script.length : end }
+  }
+  let i = 0
+  while (i < script.length) {
+    const c = script[i] ?? ''
+    if (/[\s;]/.test(c)) {
+      i++
+      continue
+    }
+    // Addresses: a line number, `$`, `/re/` or `\cREc`, with a range, step and `I`/`M` flags; then any `!`.
+    for (let k = 0; k < 2; k++) {
+      if (/[\d~+]/.test(script[i] ?? '')) while (/[\d~+]/.test(script[i] ?? '')) i++
+      else if (script[i] === '$') i++
+      else if (script[i] === '/') i = pastDelimited(script, i + 1, '/')
+      else if (script[i] === '\\' && i + 1 < script.length) i = pastDelimited(script, i + 2, script[i + 1] ?? '')
+      while (/[IM]/.test(script[i] ?? '') && k === 0 && /[/\\]/.test(script[i - 1] ?? '')) i++
+      if (script[i] === ',' && k === 0) i++
+      else break
+    }
+    while (/[\s!]/.test(script[i] ?? '')) i++
+    const command = script[i] ?? ''
+    if (command === '') break
+    if (SED_PLAIN.has(command)) {
+      i++
+      while (/\d/.test(script[i] ?? '')) i++ // `q5`, `l 70`
+    } else if (command === '#' || command === ':' || command === 'b' || command === 't' || command === 'T' || command === 'v') {
+      const label = command === '#' ? restOfLine(i) : { end: i + 1 + (/^[^;\n]*/.exec(script.slice(i + 1))?.[0].length ?? 0) }
+      i = label.end
+    } else if (command === 'a' || command === 'i' || command === 'c') {
+      let end = i
+      do end = restOfLine(end + 1).end
+      while (script[end - 1] === '\\' && end < script.length)
+      i = end
+    } else if (command === 'r' || command === 'R') {
+      const file = restOfLine(i + 1)
+      reads.push(file.text)
+      i = file.end
+    } else if (command === 'w' || command === 'W' || command === 'e') {
+      return { writes: true, reads }
+    } else if (command === 's' || command === 'y') {
+      const d = script[i + 1] ?? ''
+      if (d === '' || d === '\\' || d === '\n') return { writes: true, reads }
+      i = pastDelimited(script, pastDelimited(script, i + 2, d), d)
+      if (command === 's') {
+        while (/[gpiImM\d]/.test(script[i] ?? '')) i++
+        if (script[i] === 'w' || script[i] === 'e') return { writes: true, reads }
+      }
+    } else {
+      return { writes: true, reads }
+    }
+  }
+  return { writes: false, reads }
+}
+
+/** Whether a sed script writes a file or runs a command: see `sedEffectsOf`. */
+const sedWrites = (script: string) => sedEffectsOf(script).writes
 
 /** Whether `sed` edits in place (`-i`, `-ni`, `--in-place`). */
 const sedInPlace = (args: string[]) => args.some(a => /^-[^-]*i/.test(a) || a.startsWith('--in-place'))
@@ -686,7 +1036,7 @@ function readerExecVerdictOf(name: string, args: string[]): string | undefined {
 }
 
 /** The shape of a grep-family command: the files it reads, and whether it walks folders and which. */
-type GrepShape = { operands: string[]; isRecursive: boolean; isUnrestricted: boolean; globs: string[] }
+type GrepShape = { operands: string[]; isRecursive: boolean; isUnrestricted: boolean; globs: string[]; patternFiles: string[] }
 
 /** Short options that take a value, by command: the rest of a cluster after one is its value. */
 const GREP_VALUED: Readonly<Record<string, string>> = { grep: 'efmABCdD', rg: 'efgtTABCmMjErd', ag: 'ABCGgm', git: 'efABCmO' }
@@ -704,6 +1054,7 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
   const valued = GREP_VALUED[family] ?? GREP_VALUED.grep ?? ''
   const operands: string[] = []
   const globs: string[] = []
+  const patternFiles: string[] = []
   let hasPattern = false
   let isRecursive = family !== 'grep'
   let unrestricted = 0
@@ -721,6 +1072,7 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
       const name = a.replace(/=.*$/s, '')
       const value = a.includes('=') ? a.slice(a.indexOf('=') + 1) : GREP_LONG_VALUED.has(name) ? (args[++i] ?? '') : ''
       if (name === '--regexp' || name === '--file') hasPattern = true
+      if (name === '--file') patternFiles.push(value)
       if (name === '--recursive' || name === '--dereference-recursive' || (name === '--directories' && value === 'recurse')) isRecursive = true
       if (name === '--include' || name === '--glob' || name === '--iglob') globs.push(value)
       if (name === '--hidden') hidden = true
@@ -743,6 +1095,7 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
         if (valued.includes(c)) {
           const value = j + 1 < a.length ? a.slice(j + 1) : (args[++i] ?? '')
           if (c === 'e' || c === 'f') hasPattern = true
+          if (c === 'f') patternFiles.push(value)
           if (c === 'd' && family === 'grep' && value === 'recurse') isRecursive = true
           if (c === 'g' && family === 'rg') globs.push(value)
           if (c === 'G' && family === 'ag') globs.push(value)
@@ -761,7 +1114,7 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
     : family === 'git' ? (noIndex && !excludesStandard) || (hidden && noIgnore)
     : family === 'ag' ? unrestricted >= 1 || (hidden && noIgnore)
     : unrestricted >= 2 || (hidden && (noIgnore || unrestricted >= 1 || positive.length > 0))
-  return { operands, isRecursive, isUnrestricted, globs: positive }
+  return { operands, isRecursive, isUnrestricted, globs: positive, patternFiles }
 }
 
 /** Why a recursive grep-family read reaches a secret file, or undefined. */
@@ -812,12 +1165,17 @@ function workflowRunVerdictOf(args: string[], releaseTag: string): string | unde
   if (selector === undefined) return undefined
   // A numeric id may be any workflow: read it as the release wave.
   if (!/^\d+$/.test(selector) && !/^release-wave(\.ya?ml)?$/i.test(basenameOf(selector))) return undefined
-  const refuse = (why: string) =>
-    `${why}: the release wave LIVE re-creates component tags, GitHub Releases and Packagist versions (AGENTS.md §6). Claude dispatches it with \`-f tag=<tag> -f dry_run=true\`, or LIVE only for the cockpit's \`releaseTag\`. ${tagHintOf(releaseTag)}`
-  if (hasJson) return refuse('`--json` reads the inputs from stdin, which the guard cannot check')
-  const tags = fields.tag ?? []
-  const dryRuns = fields.dry_run ?? []
-  if ([...tags, ...dryRuns].some(v => v.startsWith('@'))) return refuse('a field read from a file (`-F key=@file`)')
+  if (hasJson) return dispatchRefusal('`--json` reads the inputs from stdin, which the guard cannot check', releaseTag)
+  return dispatchVerdictOf(fields.tag ?? [], fields.dry_run ?? [], ref, releaseTag)
+}
+
+const dispatchRefusal = (why: string, releaseTag: string) =>
+  `${why}: the release wave LIVE re-creates component tags, GitHub Releases and Packagist versions (AGENTS.md §6). Claude dispatches it with \`-f tag=<tag> -f dry_run=true\`, or LIVE only for the cockpit's \`releaseTag\`. ${tagHintOf(releaseTag)}`
+
+/** Why a release-wave dispatch with these inputs is refused, or undefined: a dry run, or LIVE for the `releaseTag`. */
+function dispatchVerdictOf(tags: string[], dryRuns: string[], ref: string | undefined, releaseTag: string): string | undefined {
+  const refuse = (why: string) => dispatchRefusal(why, releaseTag)
+  if ([...tags, ...dryRuns, ref ?? ''].some(v => v.startsWith('@'))) return refuse('a field read from a file (`-F key=@file`)')
   if (ref !== undefined && ref !== 'main' && !(tags.length > 0 && tags.every(t => t === ref))) {
     return refuse(`\`--ref ${ref}\` runs that ref's copy of the workflow, with the release token`)
   }
@@ -828,15 +1186,94 @@ function workflowRunVerdictOf(args: string[], releaseTag: string): string | unde
   return refuse(dryRuns.length === 0 ? 'a dispatch with no explicit `dry_run=true`' : `\`dry_run=${dryRuns.find(v => v !== 'true') ?? ''}\` for \`${tags.join(' ') || 'no tag'}\``)
 }
 
+/** `gh api` short options that take a value: the rest of a cluster after one is its value. */
+const GH_API_VALUED = 'XfFHqtp'
+
+/** `gh api` long options that take a separate value. */
+const GH_API_LONG_VALUED = new Set(['--method', '--raw-field', '--field', '--header', '--input', '--jq', '--template', '--hostname', '--cache', '--preview'])
+
+/** What a `gh api` call sends: its endpoint, method, fields by key, and whether a body comes from a file (`--input`). */
+function ghApiOf(args: string[]): { endpoint: string; method: string | undefined; fields: Record<string, string[]>; hasInput: boolean } {
+  const fields: Record<string, string[]> = {}
+  let endpoint = ''
+  let method: string | undefined
+  let hasInput = false
+  const add = (pair: string) => {
+    const at = pair.indexOf('=')
+    ;(fields[at === -1 ? pair : pair.slice(0, at)] ??= []).push(at === -1 ? '' : pair.slice(at + 1))
+  }
+  const apply = (option: string, value: string) => {
+    if (option === 'X' || option === '--method') method = value
+    else if (option === 'f' || option === 'F' || option === '--raw-field' || option === '--field') add(value)
+    else if (option === '--input') hasInput = true
+  }
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (a.startsWith('--')) {
+      const name = a.replace(/=.*$/s, '')
+      if (a.includes('=')) apply(name, a.slice(a.indexOf('=') + 1))
+      else if (GH_API_LONG_VALUED.has(name)) apply(name, args[++i] ?? '')
+    } else if (/^-[^-]/.test(a)) {
+      for (let j = 1; j < a.length; j++) {
+        const c = a[j] ?? ''
+        if (GH_API_VALUED.includes(c)) {
+          apply(c, j + 1 < a.length ? a.slice(j + 1).replace(/^=/, '') : (args[++i] ?? ''))
+          break
+        }
+      }
+    } else if (endpoint === '') endpoint = a
+  }
+  return { endpoint, method, fields, hasInput }
+}
+
+/**
+ * Why a `gh api` call is refused, or undefined: a release-wave dispatch through the REST endpoint
+ * (`…/actions/workflows/<release-wave|id>/dispatches`) under the same rule as `gh workflow run`, and a
+ * write that creates or moves a tag or a release (`git/refs`, `git/tags`, `releases`, a GraphQL
+ * mutation of a ref, tag or release), which fires the LIVE wave.
+ */
+function ghApiVerdictOf(args: string[], releaseTag: string): string | undefined {
+  const { endpoint, method, fields, hasInput } = ghApiOf(args)
+  const isWrite = method === undefined ? Object.keys(fields).length > 0 || hasInput : method.toUpperCase() !== 'GET'
+  if (!isWrite) return undefined
+  const path = endpoint.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '').replace(/[?#].*$/s, '')
+  const dispatch = /(?:^|\/)actions\/workflows\/([^/]+)\/dispatches\/?$/i.exec(path)
+  if (dispatch !== null) {
+    const workflow = dispatch[1] ?? ''
+    if (!/^\d+$/.test(workflow) && !/^release-wave(\.ya?ml)?$/i.test(workflow.replace(/%2e/gi, '.'))) return undefined
+    if (hasInput) return dispatchRefusal('`--input` sends a body the guard cannot read', releaseTag)
+    const ref = fields.ref?.at(-1)
+    return dispatchVerdictOf(fields['inputs[tag]'] ?? [], fields['inputs[dry_run]'] ?? [], ref ?? 'main', releaseTag)
+  }
+  const values = Object.values(fields).flat()
+  const isTagWrite =
+    /(?:^|\/)(git\/(refs|tags)|releases)(\/|$)/i.test(path) ||
+    (/^graphql$/i.test(path) && (hasInput || values.some(v => /mutation/i.test(v) && /(create|update|delete)(Ref|Release|Tag)|updateRefs/i.test(v))))
+  if (isTagWrite) {
+    return `\`gh api ${endpoint}\` writes a tag, a ref or a release through the REST or GraphQL API: a release tag fires the LIVE release wave (AGENTS.md §6). Ask the person. ${tagHintOf(releaseTag)}`
+  }
+  return undefined
+}
+
 const SIGN_REFUSAL =
   "`wfl audit:sign` records the maintainer's decision on a release-audit finding, so Claude never runs it (the release-audit skill). Ask the person to decide in /audit, or to type it in their own terminal."
 
-/** Interpreters whose `-c` / `-e` argument is code, and the flags that carry it. */
-const INLINE_CODE = /^(python[\d.]*|node|deno|bun|perl|ruby|osascript)$/
-const INLINE_FLAGS = new Set(['-c', '-e', '-E', '--eval', '-p', '--print'])
+/** Interpreters whose `-c` / `-e` / `-r` argument is code, and the flags that carry it. */
+const INLINE_CODE = /^(python[\d.]*|node|deno|bun|perl|ruby|osascript|php[\d.]*)$/
+const INLINE_FLAGS = new Set(['-c', '-e', '-E', '-r', '--eval', '-p', '--print', '--run'])
 
-/** What inline code may not name: the sign-off, its script, a ledger, the pane's marker and token. */
-const AUDIT_WORDS = /audit:sign|release-audit|ledger\.json|WFL_AUDIT_SIGN(ER|_TOKEN)|sign-tokens/i
+/**
+ * The /audit pane's token folder, however a word spells it: `sign-tokens`, `sign-token{s,}`, the
+ * `.local/state/waffle-cockpit` above it. Matched on a word with its quotes resolved, so a quote or a
+ * backslash-newline in the middle does not hide it.
+ */
+const TOKEN_SPELLING = /(^|[^a-z])sign-?tok|cockpit\/+sign|\.local\/+sta|state\/+waffle/i
+
+/** Whether a path names the /audit pane's token folder or a file in it, however it is spelled. */
+export const isSignTokenPath = (path: string) => TOKEN_SPELLING.test(normalized(path.replace(/\/+/g, '/')))
+
+/** What inline code may not name: the sign-off, its script, a ledger, the pane's marker, token and folder. */
+const AUDIT_WORDS = new RegExp(`audit:sign|release-audit|ledger\\.json|WFL_AUDIT_SIGN|${TOKEN_SPELLING.source}`, 'i')
 
 /** A release audit's ledger, however it is spelled: only `wfl audit:*` and the checked Write/Edit tools change one. */
 const LEDGER_FILE = /(^|[/=@])ledger\.json$/i
@@ -844,6 +1281,12 @@ const LEDGER_FILE = /(^|[/=@])ledger\.json$/i
 /** Commands that write, move or delete every file they name; and those that write only their last one. */
 const LEDGER_CLOBBERS = new Set(['tee', 'mv', 'rm', 'truncate', 'touch', 'patch', 'shred', 'unlink'])
 const LEDGER_TARGETS = new Set(['cp', 'ln', 'install', 'rsync', 'ditto', 'scp'])
+
+/** Commands that create, change or delete the files they name. */
+const FILE_WRITERS = new Set([
+  'mkdir', 'chmod', 'chown', 'chgrp', 'chflags', 'xattr', 'cp', 'mv', 'ln', 'install', 'rsync', 'ditto', 'tee', 'touch', 'truncate', 'rm',
+  'rmdir', 'unlink', 'shred', 'dd', 'patch', 'mktemp', 'mkfifo', 'tar', 'unzip', 'cpio',
+])
 
 /**
  * `wfl audit:sign`, or the script behind it (`release-audit.py … sign`), wherever its words sit: behind
@@ -856,14 +1299,26 @@ function signsAudit(words: string[]): boolean {
   return script !== -1 && words.slice(script + 1).includes('sign')
 }
 
-/** The ledger a simple command writes, moves or deletes, as it read it, or undefined. */
-function ledgerWriteOf(words: string[]): string | undefined {
+/** Each redirection of a simple command: its operator (with any file descriptor) and its target word. */
+function redirectionsOf(words: string[]): { operator: string; target: string }[] {
+  const out: { operator: string; target: string }[] = []
   for (let i = 0; i < words.length; i++) {
     const w = words[i] ?? ''
-    if (!w.includes('>')) continue
-    const target = w.slice(w.lastIndexOf('>') + 1) || (words[i + 1] ?? '')
-    if (LEDGER_FILE.test(target)) return w.endsWith('>') ? `${w} ${target}` : w
+    if (w.startsWith(REDIRECT)) out.push({ operator: w.slice(REDIRECT.length), target: words[i + 1] ?? '' })
   }
+  return out
+}
+
+/** Whether a redirection writes its target: `>`, `>>`, `>|`, `&>`, `<>`, and `>&` to a file rather than a descriptor. */
+const writesTarget = (r: { operator: string; target: string }) => /[>]|<>/.test(r.operator) && !(/>&$/.test(r.operator) && /^(\d+|-)$/.test(r.target))
+
+/** Whether a redirection reads its target as a file: `<`, `<>`, never a heredoc, a here-string or `<&`. */
+const readsTarget = (r: { operator: string; target: string }) => /^\d*(<|<>)$/.test(r.operator)
+
+/** The ledger a simple command writes, moves or deletes, as it read it, or undefined. */
+function ledgerWriteOf(words: string[]): string | undefined {
+  const redirected = redirectionsOf(words).find(r => writesTarget(r) && LEDGER_FILE.test(r.target))
+  if (redirected !== undefined) return `${redirected.operator} ${redirected.target}`
   const cmd = commandWordsOf(words)
   const name = basenameOf(cmd[0] ?? '')
   const args = cmd.slice(1)
@@ -882,59 +1337,114 @@ function ledgerWriteOf(words: string[]): string | undefined {
   return undefined
 }
 
+/** Whether a glob word can expand to the pane's token folder, or a file or folder on its way, in the home folder. */
+function globReachesToken(word: string, ctx: Ctx): boolean {
+  const home = ctx.guard.home
+  if (home === undefined || !isGlob(word)) return false
+  const path = absoluteOf(word, ctx)
+  if (path === undefined) return false
+  const re = globRegexOf(path.toLowerCase())
+  const folder = `${home}/${SIGN_TOKEN_DIR}`.toLowerCase()
+  return [dirnameOf(folder), folder, `${folder}/0000`].some(p => re.test(p))
+}
+
+const TOKEN_REFUSAL =
+  "the /audit pane's one-time sign token, and the folder that holds it, are the pane's alone: Claude never sets, reads or writes them, however the path is spelled."
+
 /** Why a command that would record, forge or bypass a release audit's sign-off is refused, or undefined. */
-function auditVerdictOf(words: string[]): string | undefined {
+function auditVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (signsAudit(words)) return SIGN_REFUSAL
   if (words.some(w => /^WFL_AUDIT_SIGNER=/.test(w))) {
     return "`WFL_AUDIT_SIGNER` marks the cockpit's own /audit pane, the maintainer's way to record a decision: Claude never sets it."
   }
-  if (words.some(w => /^WFL_AUDIT_SIGN_TOKEN=/.test(w) || w.includes('waffle-cockpit/sign-tokens'))) {
-    return "the /audit pane's one-time sign token, and the folder that holds it, are the pane's alone: Claude never sets, reads or writes them."
-  }
-  for (let i = 0; i + 2 < words.length; i++) {
-    if (INLINE_CODE.test(basenameOf(words[i] ?? '')) && INLINE_FLAGS.has(words[i + 1] ?? '') && AUDIT_WORDS.test(words[i + 2] ?? '')) {
-      return "inline code that names the release audit's sign-off, its script or a ledger: read a ledger with the Read tool, `jq` or `wfl audit:status|check`. A decision is the maintainer's (/audit)."
+  if (words.some(w => /^WFL_AUDIT_SIGN/.test(w) || TOKEN_SPELLING.test(w) || globReachesToken(w, ctx))) return TOKEN_REFUSAL
+  const code = words.findIndex(w => INLINE_CODE.test(basenameOf(w)))
+  if (code !== -1) {
+    const rest = words.slice(code + 1)
+    if (rest.some(w => INLINE_FLAGS.has(w) || /^-[A-Za-z]*[ce]$/.test(w)) && rest.some(w => AUDIT_WORDS.test(w))) {
+      return "inline code that names the release audit's sign-off, its script, a ledger or the pane's token folder: read a ledger with the Read tool, `jq` or `wfl audit:status|check`. A decision is the maintainer's (/audit)."
     }
   }
   const write = ledgerWriteOf(words)
   if (write !== undefined) {
-    return `\`${write}\`: a release audit's ledger changes only through \`wfl audit:*\` and the Write and Edit tools, which check its decisions; the shell would go around that check (the release-audit skill).`
+    return `\`${shown(write)}\`: a release audit's ledger changes only through \`wfl audit:*\` and the Write and Edit tools, which check its decisions; the shell would go around that check (the release-audit skill).`
   }
   return undefined
 }
 
-/** The secret file a redirection feeds a command from (`<.env`, `0< .env`), whatever the command. */
+/** The secret file a redirection feeds a command from (`<.env`, `0< .env`, `cat<.env`), whatever the command. */
 function redirectedSecretOf(words: string[], ctx: Ctx): string | undefined {
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i] ?? ''
-    if (!/^\d*<(?!<)/.test(w)) continue
-    const target = w.replace(/^\d*<>?/, '') || (words[i + 1] ?? '')
-    if (target !== '' && (isSecretPath(target) || globSecretOf(target, ctx) !== undefined)) return target
-  }
-  return undefined
+  return redirectionsOf(words).find(r => readsTarget(r) && r.target !== '' && (isSecretPath(r.target) || globSecretOf(r.target, ctx) !== undefined))?.target
 }
 
 const secretRefusal = (word: string) =>
-  `\`${word}\` holds secrets and is never read through the shell. Ask the person for the one value needed, or read the committed \`.env.example\`.`
+  `\`${shown(word)}\` holds secrets and is never read through the shell. Ask the person for the one value needed, or read the committed \`.env.example\`.`
 
 /** Git subcommands that print a file named among their arguments. */
 const GIT_READERS = new Set(['show', 'diff', 'cat-file', 'blame', 'grep', 'archive'])
 
-/** Why `git <args>` reads a secret, or undefined. */
-function gitSecretOf(args: string[], ctx: Ctx): string | undefined {
+/** Git subcommands whose words the release rules read: a word the guard cannot read there fails closed. */
+const GIT_RELEASE = new Set(['push', 'tag', 'merge', 'rebase', 'reset'])
+
+/** `gh` commands whose words the release rules read (with `gh api`). */
+const GH_RELEASE = new Set(['workflow run', 'release create', 'release upload', 'release edit', 'pr merge'])
+
+/** Options whose value is prose (a message, notes, a title): a value the shell expands there runs nothing. */
+const TEXT_OPTIONS = new Set(['-m', '--message', '--notes', '--body', '--title', '--subject'])
+
+/** Whether a word is the value of a prose option (`--notes "$(cat …)"`, `--body=…`). */
+const isTextValue = (args: string[], i: number) => TEXT_OPTIONS.has(args[i - 1] ?? '') || /^--(message|notes|body|title|subject)=/.test(args[i] ?? '')
+
+/** A git command's subcommand, past its global options; undefined when it has none. */
+function gitSubOf(args: string[]): string | undefined {
   let i = 0
   while (i < args.length && (args[i] ?? '').startsWith('-')) i += GIT_OPTION_WITH_VALUE.has(args[i] ?? '') ? 2 : 1
-  const sub = args[i] ?? ''
+  return args[i]
+}
+
+/** Why `git <args>` reads a secret, or undefined. */
+function gitSecretOf(args: string[], ctx: Ctx): string | undefined {
+  const sub = gitSubOf(args) ?? ''
   if (!GIT_READERS.has(sub)) return undefined
-  const rest = args.slice(i + 1)
+  const rest = args.slice(args.indexOf(sub) + 1)
   const secret = rest.find(isSecretPath)
   if (secret !== undefined) return secretRefusal(secret)
   return sub === 'grep' ? recursiveSecretOf('git', rest, ctx) : undefined
 }
 
-/** Why one simple command is refused, or undefined. */
-function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
-  const audit = auditVerdictOf(words)
+/** The commands `find -exec`, `-execdir`, `-ok` and `-okdir` run, with `{}` as a word the guard cannot read. */
+function findExecsOf(args: string[]): string[][] {
+  const out: string[][] = []
+  for (let i = 0; i < args.length; i++) {
+    if (!['-exec', '-execdir', '-ok', '-okdir'].includes(args[i] ?? '')) continue
+    const end = args.findIndex((a, j) => j > i && (a === ';' || a === '+'))
+    const stop = end === -1 ? args.length : end
+    out.push(args.slice(i + 1, stop).map(a => a.replaceAll('{}', DYNAMIC)))
+    i = stop
+  }
+  return out
+}
+
+/** Whether a shell runs no script of its own (no `-c`, no file operand): it reads its commands from standard input. */
+function shellReadsStdin(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (a === '--') return i + 1 >= args.length
+    if (SHELL_OPTION_WITH_VALUE.has(a)) i++
+    else if (/^[-+][A-Za-z]+$/.test(a)) {
+      if (a.startsWith('-') && a.includes('s')) return true
+      if (/[oO]$/.test(a)) i++
+    } else if (a === '--version' || a === '--help') return false
+    else if (!a.startsWith('--')) return false
+  }
+  return true
+}
+
+const TOO_DEEP = 'commands nested this deep (a shell in a shell in a shell) are more than the guard reads: run the inner command directly.'
+
+/** Why one simple command is refused by the rules that read its words, or undefined. */
+function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
+  const audit = auditVerdictOf(words, ctx)
   if (audit !== undefined) return audit
 
   const redirected = redirectedSecretOf(words, ctx)
@@ -949,7 +1459,25 @@ function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
   const deeper = { ...ctx, depth: ctx.depth + 1 }
 
   // `eval` runs its words as a command line of their own.
-  if (name === 'eval' && ctx.depth < 3) return verdictOfLine(args.join(' '), deeper)
+  if (name === 'eval') return ctx.depth < 3 ? verdictOfLine(args.join(' '), { ...deeper, via: 'eval' }) : TOO_DEEP
+
+  if (name === 'source' || name === '.') {
+    return `\`${name}\` runs the commands of a file the guard cannot read: run the commands themselves, or the script as its own command.`
+  }
+
+  if (name === 'alias') {
+    for (const a of args) {
+      const verdict = a.includes('=') && ctx.depth < 3 ? verdictOfLine(a.slice(a.indexOf('=') + 1), { ...deeper, via: 'alias' }) : undefined
+      if (verdict !== undefined) return verdict
+    }
+  }
+
+  if (name === 'find') {
+    for (const inner of findExecsOf(args)) {
+      const verdict = ctx.depth < 3 ? verdictOfWords(inner, { ...deeper, via: 'find -exec' }) : TOO_DEEP
+      if (verdict !== undefined) return verdict
+    }
+  }
 
   if (!ctx.isInContainer && (HOST_PHP.has(name) || /(^|\/)vendor\/bin\//.test(head))) {
     return `\`${name}\` would run on the host, and PHP never runs on the host here: ${DOCKER_HINT}.`
@@ -961,9 +1489,10 @@ function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
 
   if (FILE_READERS.has(name)) {
     const shape = GREPS.has(name) ? grepShapeOf(name === 'rg' || name === 'ugrep' ? 'rg' : name === 'ag' || name === 'ack' ? 'ag' : 'grep', args) : undefined
-    // A grep's pattern is no file: only its operands and option values are read as paths.
-    const files = shape === undefined ? args : args.filter(a => a.startsWith('-') || shape.operands.includes(a))
-    const secret = files.find(isSecretPath) ?? files.find(w => globSecretOf(w, ctx) !== undefined)
+    // A grep's pattern is no file: only its operands, option values and pattern files are read as paths.
+    const files = shape === undefined ? args : [...args.filter(a => a.startsWith('-') || shape.operands.includes(a)), ...shape.patternFiles]
+    const sedReads = name === 'sed' || name === 'gsed' ? (sedScriptsOf(args) ?? []).flatMap(script => sedEffectsOf(script).reads) : []
+    const secret = [...files, ...sedReads].find(isSecretPath) ?? files.find(w => globSecretOf(w, ctx) !== undefined)
     if (secret !== undefined) return secretRefusal(secret)
     const recursive = shape === undefined ? undefined : recursiveSecretOf(name, args, ctx)
     if (recursive !== undefined) return recursive
@@ -976,10 +1505,9 @@ function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
   if (exec !== undefined) {
     const refused = dockerVerdictOf(exec)
     if (refused !== undefined) return refused
-    if (ctx.depth < 3) {
-      const workdir = exec.workdir ?? '/waffle-commons'
-      return verdictOfWords(exec.command, { ...deeper, isInContainer: true, cwd: ctx.guard.root === undefined ? undefined : absoluteOf(workdir, { ...ctx, isInContainer: true }) })
-    }
+    if (ctx.depth >= 3) return TOO_DEEP
+    const workdir = exec.workdir ?? '/waffle-commons'
+    return verdictOfWords(exec.command, { ...deeper, isInContainer: true, cwd: ctx.guard.root === undefined ? undefined : absoluteOf(workdir, { ...ctx, isInContainer: true }) })
   }
 
   if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
@@ -996,6 +1524,11 @@ function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
     if (run !== undefined) return run
   }
 
+  if (name === 'gh' && args[0] === 'api') {
+    const api = ghApiVerdictOf(args.slice(1), ctx.releaseTag)
+    if (api !== undefined) return api
+  }
+
   if (name === 'gh' && args[0] === 'pr' && args[1] === 'merge') {
     const way = args.find(a => a === '--squash' || a === '-s' || a === '--rebase' || a === '-r')
     if (way !== undefined) {
@@ -1004,17 +1537,106 @@ function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
   }
 
   // A `sh -c` script runs where its shell runs: inside the container when a `docker exec` started it.
-  if (SHELLS.has(name) && ctx.depth < 3) {
+  if (SHELLS.has(name)) {
     const script = shellScriptOf(args)
-    if (script !== undefined) return verdictOfLine(script, deeper)
+    if (script !== undefined) return ctx.depth < 3 ? verdictOfLine(script, { ...deeper, via: `${name} -c` }) : TOO_DEEP
+    if (shellReadsStdin(args)) {
+      return `\`${name}\` with no script reads its commands from standard input (a here-doc, a pipe, a redirection), which the guard cannot read: pass them with \`${name} -c '…'\`, or run them directly.`
+    }
   }
 
   return undefined
 }
 
+/** The guarded family a command belongs to: the release rules, the secret readers, or `docker exec`; undefined for the rest. */
+function familyOf(name: string, args: string[]): 'release' | 'reader' | 'docker' | undefined {
+  const sub = name === 'git' ? gitSubOf(args) : undefined
+  if (sub !== undefined && (isDynamic(sub) || GIT_RELEASE.has(sub))) return 'release'
+  if (name === 'gh' && args[0] !== undefined && (isDynamic(args[0]) || isDynamic(args[1] ?? '') || GH_RELEASE.has(`${args[0]} ${args[1] ?? ''}`) || args[0] === 'api')) return 'release'
+  const runsAudit = (w: string) => basenameOf(w) === 'wfl' || basenameOf(w) === 'release-audit.py'
+  if (runsAudit(name) || ((SHELLS.has(name) || INLINE_CODE.test(name) || name === 'uv') && args.some(runsAudit))) return 'release'
+  if (FILE_READERS.has(name)) return 'reader'
+  if (name === 'docker' && dockerExecOf(args) !== undefined) return 'docker'
+  return undefined
+}
+
+/** The shell builtins that set the variables their words name. */
+const SETTERS = new Set(['export', 'declare', 'typeset', 'local', 'readonly', 'read', 'printf', 'getopts', 'mapfile', 'readarray'])
+
+/**
+ * Why a command fails closed where the guard cannot read it, or undefined: a command name the shell
+ * expands, a guarded command with a word it expands at run time or reached through `xargs`, a
+ * release command reached through `eval`, `sh -c`, `env -S`, `find -exec` or an alias, a variable
+ * whose name is expanded (`export $V=x`), and a write whose target is expanded.
+ */
+function failClosedVerdictOf(words: string[], ctx: Ctx): string | undefined {
+  const { cmd, via: wrapper } = unwrap(words)
+  const head = cmd[0]
+  const unread = (what: string) =>
+    `${what}: the guard cannot read what it would run, so it refuses (fail closed). Spell the words out, without \`$var\`, \`$(…)\`, backticks or \`<(…)\`, and run the command directly.`
+  if (head === undefined) return undefined
+  if (isDynamic(head)) return unread(`\`${shown(head)}\` is a command name the shell expands at run time`)
+  const name = basenameOf(head)
+  const args = cmd.slice(1)
+
+  if (SETTERS.has(name)) {
+    const at = args.findIndex(a => a.startsWith('-v'))
+    const names = name === 'printf' ? (at === -1 ? [] : [args[at] === '-v' ? (args[at + 1] ?? '') : (args[at] ?? '').slice(2)]) : args.filter(a => !a.startsWith('-'))
+    const named = names.find(a => isDynamic(a.split('=')[0] ?? '') || /^WFL_AUDIT_SIGN/.test(a))
+    if (named !== undefined) return unread(`\`${name} ${shown(named)}\` sets a variable whose name the guard cannot read, or the /audit pane's own`)
+  }
+
+  const family = familyOf(name, args)
+  const releaseWord = args.find((a, i) => isDynamic(a) && !isTextValue(args, i))
+  if (family === 'release' && releaseWord !== undefined) return unread(`\`${name}\` with a word the shell expands (\`${shown(releaseWord)}\`)`)
+  if (family === 'reader') {
+    // Any word but a pattern given with `-e`: an expanded word may be a file, or an option (`--pre`).
+    const dynamic = args.find((a, i) => isDynamic(a) && !['-e', '--regexp'].includes(args[i - 1] ?? ''))
+    if (dynamic !== undefined) return unread(`\`${name} ${shown(dynamic)}\` reads a file, or takes an option, the shell names at run time`)
+  }
+  if (family === 'docker') {
+    const exec = dockerExecOf(args)
+    const outer = args.slice(0, args.length - (exec?.command.length ?? 0))
+    const dynamic = [...outer, exec?.command[0] ?? ''].find(isDynamic)
+    if (dynamic !== undefined) return unread(`\`docker exec\` with a word the shell expands (\`${shown(dynamic)}\`)`)
+  }
+  if (family !== undefined && wrapper === 'xargs') return unread(`\`${name}\` behind \`xargs\` takes words from standard input`)
+  const via = wrapper ?? ctx.via
+  if (family === 'release' && via !== undefined) return unread(`\`${name}\` through \`${via}\``)
+
+  const redirect = redirectionsOf(words).find(r => (writesTarget(r) || readsTarget(r)) && isDynamic(r.target))
+  if (redirect !== undefined) return unread(`\`${redirect.operator} ${shown(redirect.target)}\` redirects to a file the shell names at run time`)
+  if (!ctx.isInContainer && FILE_WRITERS.has(name)) {
+    const dynamic = args.find(isDynamic)
+    if (dynamic !== undefined) return unread(`\`${name} ${shown(dynamic)}\` writes where the shell decides at run time`)
+  }
+  return undefined
+}
+
+/** Why one simple command is refused, or undefined: the rules that read its words, then the fail-closed rules. */
+function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
+  return wordVerdictOf(words, ctx) ?? failClosedVerdictOf(words, ctx)
+}
+
+/** The interpreters and shells whose here-doc body is code. */
+const CODE_HEADS = new RegExp(`^(${INLINE_CODE.source.slice(2, -2)}|sh|bash|zsh|dash|ksh|fish|osascript)$`)
+
+/** Why a here-doc body is refused: it names the pane's token folder, or it is code that names the sign-off or a ledger. */
+function heredocBodyVerdictOf(line: string): string | undefined {
+  for (const { row, body } of heredocsOf(line)) {
+    const text = body.replaceAll('\\\n', '')
+    if (TOKEN_SPELLING.test(text)) return TOKEN_REFUSAL
+    const isCode = simpleCommandsOf(row).some(words => CODE_HEADS.test(basenameOf(commandWordsOf(words)[0] ?? '')))
+    if (isCode && AUDIT_WORDS.test(text)) {
+      return "a here-doc of code that names the release audit's sign-off, its script or a ledger: read a ledger with the Read tool, `jq` or `wfl audit:status|check`. A decision is the maintainer's (/audit)."
+    }
+  }
+  return undefined
+}
+
 /** Why the guard refuses a command line at a depth, or undefined. */
 function verdictOfLine(line: string, ctx: Ctx): string | undefined {
-  const heredoc = ctx.isStrict ? heredocVerdictOf(line) : undefined
+  const heredoc = (ctx.isStrict ? heredocVerdictOf(line) : undefined) ?? heredocBodyVerdictOf(line)
   if (heredoc !== undefined) return heredoc
 
   for (const words of simpleCommandsOf(withoutHeredocBodies(line))) {
@@ -1036,5 +1658,5 @@ function verdictOfLine(line: string, ctx: Ctx): string | undefined {
  * @param guard what the guard knows of the machine: the umbrella, the home folder, the secret files
  */
 export function verdictOf(line: string, depth = 0, isInContainer = false, isStrict = true, releaseTag = '', guard: GuardContext = {}): string | undefined {
-  return verdictOfLine(line, { depth, isInContainer, isStrict, releaseTag, guard, cwd: guard.root })
+  return verdictOfLine(line, { depth, isInContainer, isStrict, releaseTag, guard, cwd: guard.root, via: undefined })
 }

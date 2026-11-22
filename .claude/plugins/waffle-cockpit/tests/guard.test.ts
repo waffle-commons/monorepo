@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { isSecretPath, simpleCommandsOf, verdictOf, withoutHeredocBodies } from '../hooks/guard'
+import { DYNAMIC, isSecretPath, REDIRECT, simpleCommandsOf, verdictOf, withoutHeredocBodies } from '../hooks/guard'
 
 const DENIED = [
   'composer install',
@@ -208,9 +208,9 @@ describe('simpleCommandsOf', () => {
       ['a', 'b c', 'd "e"'],
       ['f'],
       ['g'],
-      ['h'],
       ['i', 'j'],
       ['k'],
+      ['h', DYNAMIC, DYNAMIC],
     ])
   })
 })
