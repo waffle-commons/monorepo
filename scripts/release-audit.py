@@ -1577,6 +1577,48 @@ def cmd_assemble(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_link(a: argparse.Namespace) -> int:
+    """Integration (skill §6): set each decided fix's `roadmap` and `ticket` from the ticket files' `Roadmap:` and
+    `Finding: <ID> … run <run>` lines. Only those two fields, only on a finding decided "fix" that has none yet:
+    a decision is never touched, and an id with two tickets in the run is refused."""
+    rd = resolve_run(a)
+    m = load_manifest(rd)
+    tickets = Path(a.tickets)
+    if not tickets.is_dir():
+        raise Problem(f'no tickets folder {a.tickets}')
+    line = re.compile(r'^Finding: (\S+) .*\brun ' + re.escape(m['run']) + r'\b', re.M)
+    roadmap_line = re.compile(r'^Roadmap: (\S+)', re.M)
+    found: dict[str, tuple[str, str]] = {}
+    for path in sorted(tickets.glob('*.md')):
+        text = path.read_text(encoding='utf-8')
+        hit = line.search(text)
+        if hit is None:
+            continue
+        if hit.group(1) in found:
+            raise Problem(f'{hit.group(1)} has two tickets: {found[hit.group(1)][1]} and {rel(path)}')
+        rm = roadmap_line.search(text)
+        found[hit.group(1)] = (rm.group(1) if rm else '', rel(path))
+    target = rd / 'ledger.json'
+    ledger = load_ledger(rd)
+    linked = 0
+    for f in findings_of(ledger):
+        decision = f.get('decision')
+        if not (isinstance(decision, dict) and decision.get('choice') == 'fix') or f.get('id') not in found:
+            continue
+        roadmap, ticket = found[f['id']]
+        if f.get('roadmap') == roadmap and f.get('ticket') == ticket:
+            continue
+        # The same file, however it was spelled (a bare name, a repository-relative path), is the same link.
+        if f.get('ticket') not in (None, '') and Path(str(f['ticket'])).name != Path(ticket).name:
+            raise Problem(f"{f['id']} is already linked to {f['ticket']}, not {ticket}")
+        f['roadmap'], f['ticket'] = roadmap or f.get('roadmap'), ticket
+        linked += 1
+    if linked:
+        write_json(target, ledger)
+    say(f'✓ {linked} finding(s) linked to their roadmap item and ticket; next: wfl audit:check {a.version} --render')
+    return 0
+
+
 def cmd_sign(a: argparse.Namespace) -> int:
     # The cockpit's /audit pane, or the maintainer's own terminal, typing the ID back. Claude's shell has no
     # terminal, and the cockpit guard refuses the command to Claude: guard rails, not a sandbox (the skill).
@@ -1714,6 +1756,10 @@ def parser() -> argparse.ArgumentParser:
     sp = add('status', 'progress and the next step', version_optional=True)
     sp.add_argument('--json', action='store_true')
     sp.set_defaults(fn=cmd_status)
+
+    sp = add('link', "set each decided fix's roadmap and ticket from the ticket files (never a decision)")
+    sp.add_argument('--tickets', required=True, help='the folder of ticket files (.scratch/<feature>/issues)')
+    sp.set_defaults(fn=cmd_link)
 
     sp = add('assemble', 'ledger.json from the triager\'s ledger.parts/*.json (never over a decided ledger)')
     sp.set_defaults(fn=cmd_assemble)

@@ -200,7 +200,8 @@ Once the decisions are in:
 2. **Tickets:** one `.scratch/release-audit-<version>/issues/NN-<slug>.md` per fix, in the format of
    `docs/agents/issue-tracker.md`, with `Roadmap: [AUD-01]` and `Finding: <ID>` lines. Never GitHub
    issues unless the maintainer asks for them.
-3. **Ledger:** set each fix's `roadmap` and `ticket` fields in `ledger.json` (never its `decision`),
+3. **Ledger:** set each fix's `roadmap` and `ticket` fields with `wfl audit:link <version> --tickets <dir>`,
+   which reads them from the tickets' `Roadmap:` and `Finding:` lines and never touches a `decision`,
    then `wfl audit:check <version> --render`.
 4. **Report page:** ask the maintainer, then publish `consolidated.md` as a private Artifact page, as
    beta6 did, and give them the link.

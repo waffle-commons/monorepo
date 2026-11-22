@@ -362,6 +362,33 @@ class AuditTest(unittest.TestCase):
         self.assertIn('S-A05-01 appears twice', err)
         self.assertFalse((self.rd() / 'ledger.json').exists(), 'A refused merge writes nothing.')
 
+    def test_link_sets_roadmap_and_ticket_from_the_tickets_and_nothing_else(self) -> None:
+        # Integration (skill §6): every decided fix gets its roadmap item and its ticket from the ticket files'
+        # Finding lines, matched on the id AND the run; a decision is never touched, nor a finding not decided fix.
+        self.init()
+        fix = {'choice': 'fix', 'reason': '', 'by': 'm', 'at': 't'}
+        self.write_ledger(self.finding(id='S-A05-01', decision=fix), self.finding(id='S-A05-02'))
+        tickets = Path(self.tmp.name) / 'issues'
+        tickets.mkdir()
+        (tickets / '032-a.md').write_text('# a\nRoadmap: [AUD-01]\nFinding: S-A05-01 (MEDIUM) · release audit 0.1.0-beta8, run release-audit\n')
+        (tickets / '033-b.md').write_text('# b\nRoadmap: [AUD-01]\nFinding: S-A05-02 (MEDIUM) · release audit 0.1.0-beta8, run release-audit\n')
+        (tickets / '001-pilot.md').write_text('# p\nRoadmap: [AUD-01]\nFinding: S-A05-01 (LOW) · release audit 0.1.0-beta8, run pilot\n')
+        code, out, err = self.run_cli('link', '0.1.0-beta8', '--tickets', str(tickets))
+        self.assertEqual(code, 0, err)
+        self.assertIn('1 finding(s) linked', out)
+        linked, undecided = self.ledger()['findings']
+        self.assertEqual(linked['roadmap'], '[AUD-01]')
+        self.assertTrue(linked['ticket'].endswith('issues/032-a.md'))
+        self.assertEqual(linked['decision'], fix)
+        self.assertNotIn('ticket', {k for k, v in undecided.items() if v})  # not decided fix: left alone
+        code, out, _ = self.run_cli('link', '0.1.0-beta8', '--tickets', str(tickets))
+        self.assertEqual(code, 0)
+        self.assertIn('0 finding(s) linked', out)  # idempotent
+        (tickets / '034-c.md').write_text('# c\nRoadmap: [AUD-02]\nFinding: S-A05-01 (MEDIUM) · release audit 0.1.0-beta8, run release-audit\n')
+        code, _, err = self.run_cli('link', '0.1.0-beta8', '--tickets', str(tickets))
+        self.assertEqual(code, 1)
+        self.assertIn('S-A05-01 has two tickets', err)
+
     # --- the ledger and the gate -------------------------------------------------------
     def test_validate_rules(self) -> None:
         m = self.init()
