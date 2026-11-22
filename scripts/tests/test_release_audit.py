@@ -308,6 +308,24 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('not a candidate of S-B1: S-B1-1', err)
 
+    def test_claims_keep_a_claim_that_continues_on_indented_lines(self) -> None:
+        # A finder may write its claim as a list under the field (the beta8 run's M-http-10): the verifier must get
+        # all of it, and the evidence that follows, indented or not, must still stay withheld.
+        self.init()
+        (self.rd() / 'candidates' / 'S-B1.md').write_text(
+            'Status: complete\n\n## Candidates\n\n'
+            '### S-B1-01 · HIGH · Two paths disagree\n- lens: A05\n- component: alpha\n- where: alpha/src/Foo.php:3\n'
+            '- claim: they are not equivalent for the same path:\n'
+            '  1. trailing slashes differ\n  2. empty segments differ\n'
+            '- evidence: SECRET-EVIDENCE\n  SECRET-EVIDENCE-CONTINUED\n- fix: SECRET-FIX\n\n'
+            '```php\n$x = 1;\n```\n')
+        code, out, _ = self.run_cli('claims', '0.1.0-beta8', 'S-B1')
+        self.assertEqual(code, 0)
+        self.assertIn('- claim: they are not equivalent for the same path:\n  1. trailing slashes differ\n'
+                      '  2. empty segments differ', out)
+        for hidden in ('SECRET-EVIDENCE', 'SECRET-EVIDENCE-CONTINUED', 'SECRET-FIX', '$x = 1'):
+            self.assertNotIn(hidden, out)
+
     # --- the ledger and the gate -------------------------------------------------------
     def test_validate_rules(self) -> None:
         m = self.init()

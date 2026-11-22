@@ -819,8 +819,18 @@ def blocks(text: str, head: re.Pattern) -> list[dict]:
         if nxt:
             body = body[:nxt.start()]
         fields: dict[str, str] = {}
-        for key, value in FIELD.findall(body):
-            fields.setdefault(key, value.strip())  # the first occurrence wins: a snippet cannot override a field
+        current = None  # the field an indented line continues (a claim written as a list under its field)
+        for line in body.splitlines():
+            field = FIELD.match(line)
+            if field:
+                key, value = field.groups()
+                # The first occurrence wins: a snippet cannot override a field, nor continue it.
+                current = key if key not in fields else None
+                fields.setdefault(key, value.strip())
+            elif current is not None and line.startswith('  ') and line.strip():
+                fields[current] += '\n' + line.rstrip()
+            else:
+                current = None
         out.append({'groups': mt.groups(), 'fields': fields})
     return out
 
