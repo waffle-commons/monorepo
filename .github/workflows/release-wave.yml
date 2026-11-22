@@ -90,7 +90,7 @@ jobs:
       # Verify the set with a DRY_RUN before a live wave; add/remove entries as the org evolves.
       RELEASE_INCLUDE: 'async,auth,cache,config,console,container,contracts,data,documentation,error-handler,event-dispatcher,http,http-client,log,openapi,pipeline,queue,routing,runtime,security,serializer,skeleton,telemetry,telemetry-otel,testing,utils,waffle'
       # POSIX ERE (grep -E): umbrella-style pre-release tags like '0.1.0-beta1.0' or '1.2.3-rc.4'.
-      PRERELEASE_REGEX: '^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc|dev|pre)([0-9.]*)?$'
+      PRERELEASE_REGEX: '^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc|RC|dev|pre)([0-9.]*)?$'
       # Seconds to wait between LIVE components (abuse/secondary-rate-limit guard). 0 to disable.
       BACKOFF_SECONDS: '2'
 
@@ -113,11 +113,11 @@ jobs:
           set -euo pipefail
 
           # ---- canonical tag-format gate (R4) --------------------------------
-          # No 'v' prefix; SemVer with an optional -alpha/-beta/-rc/-dev/-pre suffix.
+          # No 'v' prefix; SemVer with an optional -alpha/-beta/-rc/-RC/-dev/-pre suffix (1.0.0-RC1).
           # Runs for BOTH push and workflow_dispatch (the on.push glob does not apply
           # to a dispatch-supplied tag), so a 'v'-prefixed or junk tag aborts here —
           # before any network call — instead of being pushed or mis-marked stable.
-          TAG_FORMAT_REGEX='^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|dev|pre)[0-9.]*)?$'
+          TAG_FORMAT_REGEX='^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|RC|dev|pre)[0-9.]*)?$'
           if ! printf '%s' "$UMBRELLA_TAG" | grep -qE "$TAG_FORMAT_REGEX"; then
             echo "::error::Umbrella tag '$UMBRELLA_TAG' is not a canonical release tag."
             echo "::error::Expected SemVer without a 'v' prefix — e.g. 0.1.0, 0.1.0-beta2, 1.2.3-rc.4. Refusing to fan out."
