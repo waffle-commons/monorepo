@@ -33,6 +33,7 @@ import {
   withGreen,
   withRecords,
 } from './evidence'
+import { auditWriteVerdictOf } from './agents'
 import { isSecretPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
 import type { GuardContext } from './guard'
 import {
@@ -153,6 +154,8 @@ const local: {
   secretFiles: readonly string[] | undefined
   /** When the secret files were last scanned (clock ms). */
   secretsScannedAt: number
+  /** The type of each agent this session spawned, by its id, for the audit agents' Write check. */
+  agentTypes: Record<string, string>
 } = {
   rootPromise: undefined,
   refreshing: undefined,
@@ -175,6 +178,7 @@ const local: {
   home: undefined,
   secretFiles: undefined,
   secretsScannedAt: -SECRET_SCAN_GAP_MS,
+  agentTypes: {},
 }
 
 /** The person's home folder, asked once; undefined when unset. */
@@ -211,6 +215,16 @@ async function guardContextOf($: EngineInterface, root: string | undefined): Pro
 const isSignTokenPath = (path: string) => path.includes(`/${SIGN_TOKEN_DIR}`) || path.includes('waffle-cockpit/sign-tokens')
 
 const SIGN_TOKEN_REFUSAL = "the /audit pane's one-time sign token folder belongs to the pane: Claude never reads or writes it."
+
+/** The type of the agent whose loop makes a call: from its spawn, else the session's agent list; undefined on the main loop. */
+async function agentTypeOfLoop($: EngineInterface, agentId: string | undefined): Promise<string | undefined> {
+  if (agentId === undefined) return undefined
+  const known = local.agentTypes[agentId]
+  if (known !== undefined) return known
+  const listed = (await $.agent.list().catch(() => [])).find(agent => agent.id === agentId)?.type
+  if (listed !== undefined) local.agentTypes[agentId] = listed
+  return listed
+}
 
 /** Work started without awaiting (a refresh, a /dod run) reports nothing when it fails. */
 const ignoreFailure = (): undefined => undefined
@@ -855,6 +869,13 @@ export const register: Register = (on, options) => {
     return done
   })
 
+  // Each spawned agent's type, by its id: the Write check reads it (a workflow's agents included).
+  on('agent.spawn', async ($, e, next) => {
+    const started = await next(e)
+    if (started.deny === undefined && started.agentId !== undefined) local.agentTypes[started.agentId] = e.subagentType
+    return started
+  })
+
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const root = await rootOf($)
     const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
@@ -906,6 +927,11 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'Write' }, async ($, e, next) => {
+    // A release audit's report-only agents write their run's files and nothing else.
+    const root = await rootOf($)
+    const type = root === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+    const confined = root === undefined || type === undefined ? undefined : auditWriteVerdictOf(type, e.file_path, root)
+    if (confined !== undefined) return { deny: `${PLUGIN}: ${confined}` }
     const verdict = await editVerdictOf($, e).catch(ignoreFailure)
     if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
     const ran = await next(e)
