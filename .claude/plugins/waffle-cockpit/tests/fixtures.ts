@@ -96,6 +96,9 @@ const SYNCED_SIZE = '6\n'
 function stdoutOf(argv: readonly string[], answers: Answers): string {
   const line = argv.join(' ')
   if (line.includes('list-components.sh')) return 'contracts\nsecurity\nhttp\n'
+  // The tracked composer.json is the working one; a git -C folder is where it says.
+  if (argv[0] === 'git' && argv[3] === 'show' && argv[4] === 'HEAD:./composer.json') return answers.files?.[`${argv[2] ?? ''}/composer.json`] ?? ''
+  if (argv[0] === '/bin/sh' && line.includes('pwd -P')) return `${argv[4] ?? ''}\n`
   if (line.includes('local-only.sh')) return 'local-only 91\nbackup-age-s 7200\n'
   if (argv.includes('vendor/bin/mago')) return answers.mago ?? ' INFO No issues found.\n'
   if (argv[0]?.endsWith('/bin/wfl') && argv[1] === 'dod') return answers.dod ?? ''

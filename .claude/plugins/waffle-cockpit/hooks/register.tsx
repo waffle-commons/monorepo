@@ -34,7 +34,7 @@ import {
   withRecords,
 } from './evidence'
 import { AUDIT_AGENTS, agentTypeOf, auditWriteVerdictOf, UNKNOWN_AGENT_REFUSAL } from './agents'
-import { composerFoldersOf, composerScriptsOf, isGhConfigPath, isGitConfigPath, isGitHookPath, isGitRefPath, isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
+import { composerFoldersOf, composerScriptTableOf, gitFoldersOf, isGhConfigPath, isGitConfigPath, isGitHookPath, isGitRefPath, isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
 import type { GuardContext } from './guard'
 import {
   backgrounded,
@@ -220,19 +220,41 @@ async function guardContextOf($: EngineInterface, root: string | undefined): Pro
 
 /**
  * The scripts each folder's `composer.json` declares, for the folders a command may reach (read
- * fresh for each command): a folder whose file cannot be read declares none, so the guard runs
- * only the documented scripts there (fail closed).
+ * fresh for each command), each with its body when it is the one git tracks at `HEAD`: a folder whose
+ * file cannot be read declares none, and without the tracked file only the documented scripts run
+ * there (fail closed).
  */
-async function composerScriptsFor($: EngineInterface, command: string, root: string): Promise<(folder: string) => readonly string[] | undefined> {
-  const table = new Map<string, readonly string[]>()
+async function composerScriptsFor($: EngineInterface, command: string, root: string): Promise<(folder: string) => Readonly<Record<string, readonly string[] | null>> | undefined> {
+  const table = new Map<string, Readonly<Record<string, readonly string[] | null>>>()
   await Promise.all(
     composerFoldersOf(command, root).map(async folder => {
       const text = await $.fs.read(`${folder}/composer.json`).catch(() => undefined)
-      const scripts = text === undefined ? undefined : composerScriptsOf(text)
+      if (text === undefined) return
+      const tracked = await textOf($, ['git', '-C', folder, 'show', 'HEAD:./composer.json'], folder, 10_000)
+      const scripts = composerScriptTableOf(text, tracked)
       if (scripts !== undefined) table.set(folder, scripts)
     }),
   )
   return folder => table.get(folder)
+}
+
+/** The umbrella's current branch, from `.git/HEAD`; undefined when detached or unreadable. */
+async function umbrellaBranchOf($: EngineInterface, command: string, root: string): Promise<string | undefined> {
+  if (!/\b(merge|pull)\b/.test(command)) return undefined
+  const head = await $.fs.read(`${root}/.git/HEAD`).catch(() => undefined)
+  return /^ref: refs\/heads\/(\S+)\s*$/.exec(head ?? '')?.[1]
+}
+
+/** Where each folder a command's `git -C` names really is (`pwd -P`), by the path as written, made absolute. */
+async function realPathsFor($: EngineInterface, command: string, root: string): Promise<(path: string) => string | undefined> {
+  const table = new Map<string, string>()
+  await Promise.all(
+    gitFoldersOf(command, root).map(async folder => {
+      const real = await textOf($, ['/bin/sh', '-c', 'cd -- "$1" && pwd -P', 'sh', folder], root, 5_000)
+      if (real !== undefined && real.trim().startsWith('/')) table.set(folder, real.trim())
+    }),
+  )
+  return path => table.get(path)
 }
 
 const GIT_CONFIG_REFUSAL =
@@ -918,7 +940,9 @@ export const register: Register = (on, options) => {
       const writeScope =
         e.agentId === undefined ? undefined : type === undefined ? () => UNKNOWN_AGENT_REFUSAL : AUDIT_AGENTS.has(agentTypeOf(type)) ? (path: string) => auditWriteVerdictOf(type, path, root) : undefined
       const composerScripts = await composerScriptsFor($, e.command, root).catch(() => () => undefined)
-      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag, { ...context, writeScope, composerScripts })
+      const umbrellaBranch = await umbrellaBranchOf($, e.command, root).catch(ignoreFailure)
+      const realPathOf = await realPathsFor($, e.command, root).catch(() => () => undefined)
+      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag, { ...context, writeScope, composerScripts, umbrellaBranch, realPathOf })
       if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
     } else if (local.options.secretScan) {
       // Outside the umbrella only the secret-file rule applies.

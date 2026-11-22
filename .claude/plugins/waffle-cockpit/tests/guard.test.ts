@@ -342,7 +342,7 @@ describe('docker exec reaches only the containers this repository defines (S-AG-
     for (const line of [
       'docker exec waffle-redis redis-cli ping',
       "docker exec waffle-postgres psql -U waffle -c 'select 1'",
-      'docker exec -e FOO=1 --workdir=/waffle-commons/http waffle-dev composer tests',
+      'docker exec -e XDEBUG_MODE=off --workdir=/waffle-commons/http waffle-dev composer tests',
       'docker exec engine-a ls',
       'docker exec bench-postgres pg_isready',
       'docker ps',

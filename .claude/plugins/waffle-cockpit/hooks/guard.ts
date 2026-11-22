@@ -196,10 +196,16 @@ export type GuardContext = {
    */
   writeScope?: (path: string) => string | undefined
   /**
-   * The scripts a folder's `composer.json` declares, by the folder on the host (absolute), or
-   * undefined when it cannot be read: `composer <script>` runs only the documented scripts and these.
+   * The scripts a folder's `composer.json` declares, by the folder on the host (absolute), each with
+   * its body entries when the working body is the git-tracked one (null when it differs, or is not
+   * tracked), or undefined when the file cannot be read: an undocumented script runs only when its
+   * tracked body is itself allowed (`composerScriptTableOf`).
    */
-  composerScripts?: (folder: string) => readonly string[] | undefined
+  composerScripts?: (folder: string) => Readonly<Record<string, readonly string[] | null>> | undefined
+  /** The umbrella's current branch (`.git/HEAD`), or undefined: `git merge --no-ff origin/<it>` is allowed there. */
+  umbrellaBranch?: string
+  /** Where a folder a command names (`git -C <path>`, as written, made absolute) really is, through symlinks and `..`; undefined when unknown. */
+  realPathOf?: (path: string) => string | undefined
 }
 
 /** How deep the guard is in a command line, where it runs, and what it knows. */
@@ -745,6 +751,11 @@ function tokenize(line: string, commands: string[][]): void {
       i = newline === -1 ? line.length : newline - 1
     } else if (c === ' ' || c === '\t') {
       endWord()
+    } else if (c === '(' && zshGroupAt(line, i, word, hasWord, words) !== undefined) {
+      // zsh reads an unquoted `(a|b)` inside a word, or as an argument, as a glob group: the words it may stand for.
+      const close = closingParenOf(line, i + 1)
+      add(zshGroupAt(line, i, word, hasWord, words) ?? '')
+      i = close
     } else if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')') {
       endCommand()
     } else {
@@ -753,6 +764,40 @@ function tokenize(line: string, commands: string[][]): void {
     }
   }
   endCommand()
+}
+
+/** The words before which a `(` opens a subshell or a condition, never a glob group. */
+const GROUP_KEYWORDS = /^(if|then|else|elif|while|until|do|!|time|\{|in|case|coproc|function)$/
+
+/**
+ * The brace form (`{a,b}`, each alternative at least twice) of the zsh glob group `(a|b)` that opens at
+ * `line[i]` inside a word or as an argument (zsh matches it as `a` or `b`), or undefined when the `(`
+ * opens a subshell, a function, an array or a group the guard does not read as one: empty, or holding
+ * a space, a quote, an expansion or an operator.
+ */
+function zshGroupAt(line: string, i: number, word: string, hasWord: boolean, words: string[]): string | undefined {
+  if (hasWord ? word.endsWith('=') : words.length === 0 || GROUP_KEYWORDS.test(words[words.length - 1] ?? '')) return undefined
+  const close = closingParenOf(line, i + 1)
+  const content = line.slice(i + 1, close)
+  if (close >= line.length || content === '' || !/^[^\s;&<>'"`$\\]*$/.test(content)) return undefined
+  const groupOf = (text: string): string => {
+    const alternatives: string[] = []
+    let current = ''
+    for (let k = 0; k < text.length; k++) {
+      const ch = text[k] ?? ''
+      if (ch === '(') {
+        const end = closingParenOf(text, k + 1)
+        current += groupOf(text.slice(k + 1, end))
+        k = end
+      } else if (ch === '|') {
+        alternatives.push(current)
+        current = ''
+      } else current += ch === '{' ? BRACE_OPEN : ch === ',' ? BRACE_COMMA : ch === '}' ? BRACE_CLOSE : ch
+    }
+    alternatives.push(current)
+    return `${BRACE_OPEN}${[...alternatives, ...(alternatives.length === 1 ? alternatives : [])].join(BRACE_COMMA)}${BRACE_CLOSE}`
+  }
+  return groupOf(content)
 }
 
 /** An unquoted `{`, `,` and `}` while a word is read: quoted ones are themselves. */
@@ -1402,7 +1447,7 @@ function shellScriptOf(args: string[]): string | undefined {
 }
 
 /** What a `docker [options] [container] exec [options] <container> <command…>` runs, or undefined. */
-function dockerExecOf(args: string[]): { container: string; command: string[]; workdir: string | undefined; isPrivileged: boolean } | undefined {
+function dockerExecOf(args: string[]): { container: string; command: string[]; workdir: string | undefined; isPrivileged: boolean; env: string[] } | undefined {
   let i = 0
   while (i < args.length && (args[i] ?? '').startsWith('-')) i += DOCKER_OPTION_WITH_VALUE.has(args[i] ?? '') ? 2 : 1
   if (args[i] === 'container') i++
@@ -1410,14 +1455,19 @@ function dockerExecOf(args: string[]): { container: string; command: string[]; w
   i++
   let workdir: string | undefined
   let isPrivileged = false
+  const env: string[] = []
   while (i < args.length && (args[i] ?? '').startsWith('-')) {
     const a = args[i] ?? ''
+    if (a === '-e' || a === '--env') env.push(args[i + 1] ?? '')
+    else if (a.startsWith('--env=')) env.push(a.slice('--env='.length))
+    else if (a === '--env-file' || a.startsWith('--env-file=')) env.push(a)
+    else if (/^-[A-Za-z]*e/.test(a) && !a.startsWith('--')) env.push(a)
     if (a === '--privileged' || (a.startsWith('--privileged=') && a !== '--privileged=false')) isPrivileged = true
     if (a === '-w' || a === '--workdir') workdir = args[i + 1]
     else if (a.startsWith('--workdir=')) workdir = a.slice('--workdir='.length)
     i += DOCKER_EXEC_OPTION_WITH_VALUE.has(a) ? 2 : 1
   }
-  return { container: args[i] ?? '', command: args.slice(i + 1), workdir, isPrivileged }
+  return { container: args[i] ?? '', command: args.slice(i + 1), workdir, isPrivileged, env }
 }
 
 /** A `docker` command's subcommand past its options (`container cp` is `cp`, `compose …` is `compose`), or undefined for `exec`. */
@@ -1549,8 +1599,35 @@ const ENV_READS = /\bgetenv\b|\$_ENV\b|\$_SERVER\b|\bphpinfo\b|\benviron\b|proce
 /** A variable whose name says it holds a secret: `GH_TOKEN`, `APP_SECRET`, `DB_PASSWORD`, `API_KEY`, `*_AUTH`. */
 const SECRET_VARIABLE = /TOKEN|SECRET|PASSW(OR)?D|PASSPHRASE|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIAL|(^|_)AUTH(_|$)/i
 
+/**
+ * The variables a `docker exec -e NAME=value` may set (the ones the docs and scripts name), each with
+ * the values it takes: the rest (`PHPRC`, `PHP_INI_SCAN_DIR`, `LD_PRELOAD`, `COMPOSER*`, `GIT_*`, `HOME`,
+ * `XDG_*`, …) change what the command in the container loads or reads.
+ */
+const DOCKER_EXEC_ENV: Readonly<Record<string, RegExp>> = {
+  XDEBUG_MODE: /^(off|coverage|debug|develop|profile|trace|gcstats)(,(off|coverage|debug|develop|profile|trace|gcstats))*$/,
+  IGOR_VERSION: /^v?\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/,
+  WFL_CHECK_JOBS: /^\d{1,3}$/,
+  REDIS_DSN: /^rediss?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(\/\d{1,2})?$/,
+  DB_NAME: /^[A-Za-z_][A-Za-z0-9_]{0,62}$/,
+}
+
+/** Why a `docker exec` sets a variable it may not (any but `DOCKER_EXEC_ENV`, an `--env-file`, a name with no value), or undefined. */
+function dockerEnvVerdictOf(env: string[]): string | undefined {
+  const bad = env.find(e => {
+    const eq = e.indexOf('=')
+    if (eq <= 0 || e.startsWith('-')) return true
+    const shape = DOCKER_EXEC_ENV[e.slice(0, eq)]
+    return shape === undefined || isDynamic(e) || !shape.test(e.slice(eq + 1))
+  })
+  if (bad === undefined) return undefined
+  return `\`docker exec -e ${shown(bad)}\` sets a variable that changes what the command in the container loads or reads (php.ini, a library, Composer's or git's configuration, the home folder): Claude sets only ${Object.keys(DOCKER_EXEC_ENV).join(', ')}, each with a literal value (\`-e XDEBUG_MODE=off\`). Ask the person for anything else.`
+}
+
 /** Why a `docker exec` is refused for its container or its privileges, or undefined. */
-function dockerVerdictOf(exec: { container: string; isPrivileged: boolean }): string | undefined {
+function dockerVerdictOf(exec: { container: string; isPrivileged: boolean; env: string[] }): string | undefined {
+  const env = dockerEnvVerdictOf(exec.env)
+  if (env !== undefined) return env
   if (!DEV_CONTAINERS.has(exec.container) && !GATEWAY_CONTAINER.test(exec.container)) {
     return `\`docker exec ${exec.container}\`: Claude runs commands only in the containers this repository's compose files define (waffle-dev, waffle-redis, waffle-postgres, … in workspace/, skeleton/, bench/ and contributions/ecoshield-gateway/): the allow rules cannot pin the container name. Ask the person.`
   }
@@ -2121,6 +2198,9 @@ const CODE_WRITES = new RegExp(
     String.raw`\bunlink\s*\(|\brename\s*\(|\btruncate\b|\bcopy(?:file)?\s*\(|\bmove\s*\(`,
   ].join('|'),
 )
+
+/** Inline code with each run of string literals joined (`'.cla' . 'ude'`, `"a" + "b"`, `'a' 'b'`): the path a write builds from pieces. */
+const literalsJoined = (code: string) => code.replace(/['"`]\s*[.+]?\s*['"`]/g, '')
 
 /** Whether inline code (in a language `interpreter` runs) does more than read: see `CODE_WRITES`; a backtick runs a command in Perl, Ruby and PHP. */
 const codeWrites = (code: string, interpreter: string) => CODE_WRITES.test(code) || (/^(perl|ruby|php)/.test(interpreter) && code.includes('`'))
@@ -2786,13 +2866,114 @@ function composerVerdictOf(words: string[], args: string[], ctx: Ctx): string | 
     if (inner.length === 0) return undefined
     return verdictOfWords(inner, { ...deeper, via: 'composer exec' })
   }
+  if (sub === 'config') return composerConfigVerdictOf(rest)
+  if (ctx.guard.writeScope !== undefined && COMPOSER_WRITES.has(sub)) {
+    return `this agent writes only where its Write may, and \`composer ${sub}\` rewrites \`composer.json\`, the lock file or \`vendor/\`: it runs the checks that only read.`
+  }
   const script = sub === 'run-script' || sub === 'run' ? rest.find(a => !a.startsWith('-')) : COMPOSER_COMMANDS.has(sub) ? undefined : sub
   if (script === undefined) return undefined
   if (isDynamic(script)) return unknown(script)
   if (ctx.guard.writeScope !== undefined && FORMATTING_SCRIPTS.has(script)) return CONFINED_FORMAT
-  if (DOCUMENTED_SCRIPTS.has(script)) return undefined
-  const declared = folder === undefined ? undefined : ctx.guard.composerScripts?.(folder)
-  return declared?.includes(script) === true ? undefined : unknown(script)
+  const table = folder === undefined ? undefined : ctx.guard.composerScripts?.(folder)
+  if (table === undefined || !Object.hasOwn(table, script)) return DOCUMENTED_SCRIPTS.has(script) ? undefined : unknown(script)
+  return composerScriptVerdictOf(script, table, { ...ctx, cwd: folder }, new Set())
+}
+
+/** The `composer` commands that rewrite `composer.json`, the lock file or `vendor/`: a confined agent runs none. */
+const COMPOSER_WRITES = new Set(['require', 'r', 'update', 'u', 'upgrade', 'remove', 'rm', 'uninstall', 'bump', 'init', 'create-project', 'reinstall'])
+
+/** The `composer config` options that only shape a read. */
+const COMPOSER_CONFIG_READ_OPTIONS = new Set(['--absolute', '--source', '-q', '--quiet', '-n', '--no-interaction', '--ansi', '--no-ansi', '-v', '-vv', '-vvv', '--verbose', '--no-plugins', '--no-scripts', '--no-cache'])
+
+/**
+ * Why a `composer config` is refused, or undefined: it only reads (`--list`, or one key with no
+ * value). Any write (a value, `--unset`, `--global`, `--file`, `--editor`, `--json`, `--merge`,
+ * `--append`, `--auth`) is refused: a script written there runs on the next `composer <name>`.
+ */
+function composerConfigVerdictOf(rest: string[]): string | undefined {
+  const options = rest.filter(a => a.startsWith('-'))
+  const operands = rest.filter(a => !a.startsWith('-'))
+  const lists = options.some(o => o === '-l' || o === '--list')
+  const readOnly = options.every(o => o === '-l' || o === '--list' || COMPOSER_CONFIG_READ_OPTIONS.has(o))
+  if (readOnly && ((lists && operands.length === 0) || (!lists && operands.length === 1 && !isDynamic(operands[0] ?? '')))) return undefined
+  return `\`composer config ${shown(rest.join(' '))}\` writes Composer's configuration (a script, a repository, a plugin, a folder): a script written there runs behind the next \`composer <name>\`. It reads only (\`composer config --list\`, \`composer config <key>\`); change \`composer.json\` with the Edit tool, or ask the person.`
+}
+
+/** The PHP callables a composer script may name: Composer's own, which run no command. */
+const COMPOSER_CALLABLES = new Set(['Composer\\Config::disableProcessTimeout'])
+
+/**
+ * Why a declared composer script is refused, or undefined: its working body must be the git-tracked
+ * one (a null entry fails closed), and each entry is read as what it runs — `@<script>` the script
+ * (a cycle fails closed), `@php …` and `@composer …` the command, a line a command in the container;
+ * `@putenv` and a PHP callable other than Composer's own fail closed.
+ */
+function composerScriptVerdictOf(script: string, table: Readonly<Record<string, readonly string[] | null>>, ctx: Ctx, seen: Set<string>): string | undefined {
+  const refuse = (why: string) => `\`composer ${shown(script)}\` ${why}: the guard runs a script only when it reads what it runs (fail closed). Run the commands directly.`
+  if (seen.has(script)) return refuse('names itself through another script')
+  if (seen.size > 32) return TOO_DEEP
+  const body = Object.hasOwn(table, script) ? table[script] : undefined
+  if (body === undefined) return refuse('names a script `composer.json` does not declare')
+  if (body === null) return refuse("has a body that is not the git-tracked one (changed, untracked, or not a list of command lines)")
+  const next = new Set([...seen, script])
+  for (const entry of body) {
+    const line = entry.trim()
+    let verdict: string | undefined
+    if (/^@php(\s|$)/.test(line)) verdict = verdictOfLine(`php${line.slice(4)}`, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
+    else if (/^@composer(\s|$)/.test(line)) verdict = verdictOfLine(`composer${line.slice(9)}`, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
+    else if (/^@putenv(\s|$)/.test(line)) verdict = refuse(`sets a variable (\`${shown(line)}\`) for the commands after it`)
+    else if (line.startsWith('@')) verdict = composerScriptVerdictOf(line.slice(1).split(/\s/)[0] ?? '', table, ctx, next)
+    else if (/^\\?[A-Za-z_][\w\\]*::\w+$/.test(line)) verdict = COMPOSER_CALLABLES.has(line.replace(/^\\/, '')) ? undefined : refuse(`calls PHP code (\`${shown(line)}\`)`)
+    else verdict = ctx.depth > 3 ? TOO_DEEP : verdictOfLine(line, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
+    if (verdict !== undefined) return verdict
+  }
+  return undefined
+}
+
+/**
+ * The scripts a working `composer.json` declares, each with its body entries when it is the one the
+ * `tracked` text (the file at `HEAD`) declares, else null; undefined when the working text is no JSON
+ * object. A body that is neither a string nor a list of strings is null (fail closed). Without a
+ * tracked text the documented scripts are left out (they run as the docs say).
+ */
+export function composerScriptTableOf(working: string, tracked: string | undefined): Record<string, readonly string[] | null> | undefined {
+  const scriptsOf = (text: string): Record<string, unknown> | undefined => {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      return undefined
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const scripts = 'scripts' in parsed ? parsed.scripts : {}
+    return typeof scripts === 'object' && scripts !== null && !Array.isArray(scripts) ? (scripts as Record<string, unknown>) : {}
+  }
+  const entriesOf = (body: unknown): string[] | undefined =>
+    typeof body === 'string' ? [body] : Array.isArray(body) && body.every(e => typeof e === 'string') ? (body as string[]) : undefined
+  const mine = scriptsOf(working)
+  if (mine === undefined) return undefined
+  const theirs = tracked === undefined ? undefined : scriptsOf(tracked)
+  const table: Record<string, readonly string[] | null> = {}
+  for (const [name, body] of Object.entries(mine)) {
+    // Without the tracked file, the documented scripts run as the docs say; every other one fails closed.
+    if (theirs === undefined && DOCUMENTED_SCRIPTS.has(name)) continue
+    const entries = entriesOf(body)
+    const committed = theirs === undefined || !Object.hasOwn(theirs, name) ? undefined : entriesOf(theirs[name])
+    table[name] = entries !== undefined && committed !== undefined && JSON.stringify(entries) === JSON.stringify(committed) ? entries : null
+  }
+  return table
+}
+
+/** The `php` options that take a separate value. */
+const PHP_VALUED = new Set(['-d', '-c', '-z'])
+
+/** The words a `php [options] <…/composer|composer.phar> <words…>` hands composer, or undefined when php runs something else. */
+function phpComposerArgsOf(args: string[]): string[] | undefined {
+  let k = 0
+  while (k < args.length && (args[k] ?? '').startsWith('-') && args[k] !== '--') k += PHP_VALUED.has(args[k] ?? '') ? 2 : 1
+  if (args[k] === '--') k++
+  const target = args[k]
+  return target !== undefined && /^composer(\.phar)?$/.test(basenameOf(target)) ? args.slice(k + 1) : undefined
 }
 
 /** The script names a `composer.json` text declares, or undefined when it is no JSON object. */
@@ -2814,6 +2995,17 @@ export function composerFoldersOf(command: string, root: string): string[] {
   const folders = new Set([root])
   for (const m of command.matchAll(/\/waffle-commons((?:\/[A-Za-z0-9._-]+)*)/g)) folders.add(`${root}${m[1] ?? ''}`.replace(/\/+$/, ''))
   return [...folders].filter(f => !f.split('/').includes('..'))
+}
+
+/** The folders a command's `git -C <path>` words name, absolute (against the umbrella) but not normalized: the hook resolves each through symlinks. */
+export function gitFoldersOf(command: string, root: string): string[] {
+  if (!/\bgit\b/.test(command)) return []
+  const folders = new Set<string>()
+  for (const m of command.matchAll(/(?:^|\s)-C\s+(?:"([^"$`]*)"|'([^']*)'|([^\s;&|()<>"'$`]+))/g)) {
+    const word = m[1] ?? m[2] ?? m[3] ?? ''
+    if (word !== '' && !word.startsWith('~')) folders.add(word.startsWith('/') ? word : `${root}/${word}`)
+  }
+  return [...folders]
 }
 
 /** Why a confined agent's formatter is refused. */
@@ -2925,7 +3117,9 @@ function gitFolderOf(globals: string[], ctx: Ctx): string | undefined {
   for (let k = 0; k < globals.length; k++) {
     if (globals[k] !== '-C') continue
     const value = globals[k + 1] ?? ''
-    dir = dir === undefined && !value.startsWith('/') ? undefined : absoluteOf(value, { ...ctx, cwd: dir })
+    const raw = value.startsWith('/') ? value : dir === undefined ? undefined : `${dir}/${value}`
+    const real = raw === undefined || ctx.isInContainer || isDynamic(raw) ? undefined : ctx.guard.realPathOf?.(raw)
+    dir = real !== undefined ? normalized(real) : dir === undefined && !value.startsWith('/') ? undefined : absoluteOf(value, { ...ctx, cwd: dir })
     k++
   }
   return dir
@@ -2945,8 +3139,110 @@ const CONFINED_GIT = new Set([
   ...TREE_WRITERS, 'add', 'stage', 'commit', 'rm', 'mv', 'clean', 'merge', 'rebase', 'cherry-pick', 'revert', 'pull', 'worktree', 'update-index', 'notes',
 ])
 
+/** Why a confined agent's `gh pr merge` is refused. */
+const CONFINED_MERGE = 'this agent writes only where its Write may, and `gh pr merge` writes a repository: it reads (`gh pr view`, `gh pr diff`), never merges.'
+
+/** The `git branch` and `git tag` options that make, move or delete a ref. */
+const BRANCH_WRITES = /^(-[dDmMcCfu]|--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|track|no-track|create-reflog))(=|$)/
+const TAG_WRITES = /^(-[dfasmFu]|--(delete|force|annotate|sign|local-user|message|file|edit|trailer))(=|$)/
+
+/** The `git branch` options that list, with the ones that take a pattern or a commit. */
+const BRANCH_LISTS = /^(-l|--list|-a|--all|-r|--remotes|-v+|--verbose|--show-current|--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--color|--no-color|--column|--no-column|-q|--quiet|-i|--ignore-case)(=|$)/
+
+/** Whether a git command writes a ref or a remote, for a confined agent: a push, a tag made or moved, a branch made, moved or deleted. */
+function confinedRefWriteOf(sub: string, rest: string[]): boolean {
+  if (sub === 'push' || sub === 'send-pack' || sub === 'update-ref' || sub === 'symbolic-ref') return true
+  const options = rest.filter(a => a.startsWith('-'))
+  const operands = rest.filter(a => !a.startsWith('-'))
+  if (sub === 'tag') {
+    const lists = options.some(o => GIT_TAG_LISTS.test(o) && !/^(-d|--delete)$/.test(o))
+    return options.some(o => TAG_WRITES.test(o)) || (operands.length > 0 && !lists)
+  }
+  if (sub === 'branch') {
+    const lists = options.some(o => /^(-l|--list|--contains|--no-contains|--merged|--no-merged|--points-at)(=|$)/.test(o))
+    return options.some(o => BRANCH_WRITES.test(o) || !BRANCH_LISTS.test(o)) || (operands.length > 0 && !lists)
+  }
+  return false
+}
+
 /** The `git checkout|switch|restore|reset` options that take a separate value. */
 const TREE_VALUED = new Set(['-b', '-B', '-c', '-C', '--orphan', '--create', '--force-create', '-s', '--source', '--conflict', '--pathspec-from-file'])
+
+/** Whether a git command run in `dir` works on the umbrella's own tree: the root, one of its own folders, or a folder the guard cannot resolve (fail closed). */
+function isUmbrellaFolder(dir: string | undefined, root: string | undefined): boolean {
+  return root !== undefined && (dir === undefined || /[\u{E000}\u{E002}\u{E006}\u{E007}]/u.test(dir) || dir === root || UMBRELLA_FOLDERS.some(f => holds(`${root}/${f}`, dir)))
+}
+
+/** The `git merge|pull` options that take a separate value. */
+const HISTORY_VALUED = new Set(['-m', '--message', '-F', '--file', '--into-name', '--cleanup', '-s', '--strategy', '-X', '--strategy-option', '--depth', '--upload-pack', '-j', '--jobs'])
+
+/** The words that steer an operation already under way, and name no revision. */
+const HISTORY_STEERS = new Set(['--abort', '--continue', '--quit', '--skip'])
+
+/**
+ * Why a merge, a pull, a cherry-pick, a revert or a rebase is refused in the umbrella, or undefined:
+ * each may bring back an older guard or older settings. A pull runs with no ref (`git pull`,
+ * `git pull --rebase`, `git pull origin`), a merge names `main`, a `pre-release/*` branch, the current
+ * branch, or their `origin/` copies, with no strategy; a cherry-pick, a revert and a rebase only steer
+ * one under way (`--continue`, `--abort`). A component's history work is unchanged.
+ */
+function gitHistoryVerdictOf(args: string[], ctx: Ctx): string | undefined {
+  const sub = gitSubOf(args)
+  if (sub !== 'merge' && sub !== 'pull' && sub !== 'cherry-pick' && sub !== 'revert' && sub !== 'rebase') return undefined
+  const at = args.indexOf(sub)
+  if (!isUmbrellaFolder(gitFolderOf(args.slice(0, at), ctx), ctx.guard.root)) return undefined
+  const rest = args.slice(at + 1)
+  const refuse = (what: string) =>
+    `\`git ${shown(what)}\` in the umbrella may bring back an older guard, older settings or older hooks: an older guard would let through what this one refuses. The umbrella pulls with no ref (\`git pull --rebase\`) and merges only \`main\`, a \`pre-release/*\` branch or the current branch (\`git merge --no-ff <branch>\`); ask the person for anything else.`
+  if (rest.length > 0 && rest.every(a => HISTORY_STEERS.has(a))) return undefined
+  if (sub !== 'merge' && sub !== 'pull') return refuse(`${sub} ${rest.join(' ')}`.trim())
+  const options: string[] = []
+  const operands: string[] = []
+  for (let k = 0; k < rest.length; k++) {
+    const a = rest[k] ?? ''
+    if (a.startsWith('-') && a !== '-') {
+      options.push(a)
+      if (HISTORY_VALUED.has(a)) k++
+    } else operands.push(a)
+  }
+  const strategy = options.find(o => /^(-[sX]|--strategy(-option)?)(=|$)/.test(o) || /^-[sX]./.test(o))
+  if (strategy !== undefined) return refuse(`${sub} ${strategy}`)
+  const branch = ctx.guard.umbrellaBranch
+  const isNamed = (ref: string) =>
+    !isDynamic(ref) &&
+    /^(origin\/)?(main|pre-release\/[A-Za-z0-9._-]+)$/.test(ref) ||
+    (branch !== undefined && !isDynamic(ref) && (ref === branch || ref === `origin/${branch}`))
+  if (sub === 'pull') {
+    const [remote, ...refs] = operands
+    if (refs.length > 0 || (remote !== undefined && remote !== 'origin')) return refuse(`pull ${operands.join(' ')}`)
+    return undefined
+  }
+  const unnamed = operands.find(ref => !isNamed(ref))
+  if (unnamed !== undefined || operands.length === 0) return refuse(`merge ${unnamed ?? ''}`.trim())
+  return undefined
+}
+
+/**
+ * Why a `git submodule foreach <command>` is refused, or undefined: the command is read as a command
+ * line run in each submodule (a component, never the umbrella; `$toplevel` and the other variables git
+ * sets are words the shell expands, so they fail closed where it matters).
+ */
+function gitSubmoduleVerdictOf(args: string[], ctx: Ctx): string | undefined {
+  if (gitSubOf(args) !== 'submodule') return undefined
+  const at = args.indexOf('submodule')
+  const rest = args.slice(at + 1)
+  let k = 0
+  while (k < rest.length && (rest[k] ?? '').startsWith('-')) k++
+  if (rest[k] !== 'foreach') return undefined
+  let i = k + 1
+  while (i < rest.length && (rest[i] ?? '').startsWith('-')) i++
+  const command = rest.slice(i)
+  if (command.length === 0) return undefined
+  if (ctx.depth >= 3) return TOO_DEEP
+  const root = ctx.guard.root
+  const cwd = root === undefined ? undefined : `${root}/${COMPONENT_VALUE}`
+  return verdictOfLine(command.join(' '), { ...ctx, depth: ctx.depth + 1, cwd, via: 'git submodule foreach' })
+}
 
 /**
  * Why a git command that writes the working tree is refused, or undefined: a confined agent runs
@@ -2958,7 +3254,7 @@ const TREE_VALUED = new Set(['-b', '-B', '-c', '-C', '--orphan', '--create', '--
 function gitTreeVerdictOf(args: string[], ctx: Ctx): string | undefined {
   const sub = gitSubOf(args)
   if (sub === undefined) return undefined
-  if (ctx.guard.writeScope !== undefined && CONFINED_GIT.has(sub)) {
+  if (ctx.guard.writeScope !== undefined && (CONFINED_GIT.has(sub) || confinedRefWriteOf(sub, args.slice(args.indexOf(sub) + 1)))) {
     return `this agent writes only where its Write may, and \`git ${sub}\` writes the working tree, the index or the history: it reads the repository (\`git log\`, \`git diff\`, \`git show\`, \`git status\`), never changes it.`
   }
   if (!TREE_WRITERS.has(sub)) return undefined
@@ -2970,9 +3266,7 @@ function gitTreeVerdictOf(args: string[], ctx: Ctx): string | undefined {
   if (globals.some(a => /^--(work-tree|git-dir)(=|$)/.test(a))) return refuse(`${globals.join(' ')} ${sub}`)
   const root = ctx.guard.root
   const dir = gitFolderOf(globals, ctx)
-  const isUmbrella =
-    root !== undefined &&
-    (dir === undefined || /[\u{E000}\u{E002}\u{E006}\u{E007}]/u.test(dir) || dir === root || UMBRELLA_FOLDERS.some(f => holds(`${root}/${f}`, dir)))
+  const isUmbrella = isUmbrellaFolder(dir, root)
   const protectedPaths = root === undefined ? [] : ROLLBACK_PROTECTED.map(p => `${root}/${p}`)
   const reaches = (word: string): boolean => {
     if (word.startsWith(':')) return isUmbrella // pathspec magic (`:/`, `:(top)`) names paths from the repository's top
@@ -3242,6 +3536,7 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const args = cmd.slice(1)
   const deeper = { ...ctx, depth: ctx.depth + 1 }
 
+
   // `trap` runs its first word as a command line when the signal comes.
   if (name === 'trap') {
     const action = args.find(a => a !== '--' && !/^-[lp]$/.test(a))
@@ -3266,8 +3561,9 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     const named = args.map(codeSecretOf).find(w => w !== undefined)
     if (named !== undefined) return secretRefusal(named)
     const code = args.join('\n')
-    if (GIT_CONFIG_TEXT.test(code) && codeWrites(code, name)) return gitConfigRefusal(`${name} …`, ctx.releaseTag)
-    if (PROTECTED_TEXT.test(code) && codeWrites(code, name)) return protectedRefusal(`${name} …`)
+    const joined = literalsJoined(code)
+    if ((GIT_CONFIG_TEXT.test(code) || GIT_CONFIG_TEXT.test(joined)) && codeWrites(code, name)) return gitConfigRefusal(`${name} …`, ctx.releaseTag)
+    if ((PROTECTED_TEXT.test(code) || PROTECTED_TEXT.test(joined)) && codeWrites(code, name)) return protectedRefusal(`${name} …`)
     const runs = codeRunVerdictOf(code, name, deeper)
     if (runs !== undefined) return runs
   }
@@ -3281,14 +3577,22 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     return `\`launchctl ${args[0]}\` prints the login session's environment, which holds secrets: Claude never reads it. Ask the person for the one value needed.`
   }
 
-  if (name === 'composer') {
-    const auth = composerAuthOf(args)
+  // `php /usr/bin/composer …`, `php composer.phar …`: composer all the same.
+  const phpComposer = /^php[\d.]*$/.test(name) ? phpComposerArgsOf(args) : undefined
+  if (name === 'composer' || phpComposer !== undefined) {
+    const auth = composerAuthOf(phpComposer ?? args)
     if (auth !== undefined) return `\`composer config … ${auth}\` reads or writes a registry credential (a GitHub or GitLab token, a password): Claude never handles one. Ask the person.`
-    const composer = ctx.isInContainer ? composerVerdictOf(words, args, ctx) : undefined
+    const composer = ctx.isInContainer ? composerVerdictOf(words, phpComposer ?? args, ctx) : undefined
     if (composer !== undefined) return composer
   }
 
   // A confined agent runs no formatter: `mago fmt` rewrites source files (`--check` and `--dry-run` only read).
+  if (ctx.guard.writeScope !== undefined) {
+    if (name === 'wfl' && ['mago', 'dod', 'fmt', 'pre-release'].includes(args[0] ?? '')) return CONFINED_FORMAT
+    if (name === 'mago' && args.some(a => a === '--fix' || a.startsWith('--fix=') || a === '--format-after-fix' || a === '--unsafe' || a === '--potentially-unsafe')) return CONFINED_FORMAT
+    const ghWords = name === 'gh' ? ghArgsOf(args) : []
+    if (ghWords[0] === 'pr' && ghWords[1] === 'merge') return CONFINED_MERGE
+  }
   if (ctx.guard.writeScope !== undefined && name === 'mago' && (args[0] === 'fmt' || args[0] === 'format') && !args.some(a => a === '--check' || a === '--dry-run')) {
     return CONFINED_FORMAT
   }
@@ -3379,7 +3683,7 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     return verdictOfWords(exec.command, { ...deeper, isInContainer: true, cwd })
   }
 
-  if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitRepoVerdictOf(args, ctx) ?? gitTreeVerdictOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
+  if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitRepoVerdictOf(args, ctx) ?? gitTreeVerdictOf(args, ctx) ?? gitHistoryVerdictOf(args, ctx) ?? gitSubmoduleVerdictOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
 
   const gh = name === 'gh' ? ghArgsOf(args) : []
   if (name === 'gh') {
@@ -3484,6 +3788,11 @@ function failClosedVerdictOf(words: string[], ctx: Ctx): string | undefined {
     if (named !== undefined) return unread(`\`${name} ${shown(named)}\` sets a variable whose name the guard cannot read, or the /audit pane's own`)
   }
 
+  // An option whose name is a glob (`--pr?`, `--pr[e]`) is whatever file name the shell finds: fail closed.
+  const dash = args.indexOf('--')
+  const globbed = GLOB_OPTION_FREE.has(name) ? undefined : args.slice(0, dash === -1 ? args.length : dash).find((a, k) => /^-[^=]*[*?[]/.test(a) && !PATTERN_OPTIONS.has(args[k - 1] ?? ''))
+  if (globbed !== undefined) return `\`${name} ${shown(globbed)}\`: an option whose name is a glob is whatever file name the shell finds there (\`--pre\`, which runs a program, included): the guard cannot read it (fail closed). Spell the option out.`
+
   const family = familyOf(name, args)
   // A loop's folder after a literal path (`git -C /r/$c`) names where git runs, never what it pushes.
   const isFolder = (i: number) => name === 'git' && args[i - 1] === '-C' && isLoopFolder(args[i] ?? '')
@@ -3516,6 +3825,12 @@ function failClosedVerdictOf(words: string[], ctx: Ctx): string | undefined {
   return undefined
 }
 
+/** The commands whose arguments are text, never options a glob may spell. */
+const GLOB_OPTION_FREE = new Set(['echo', 'printf', 'test', '[', '[[', 'expr'])
+
+/** The options whose value is a pattern, which may start with a dash. */
+const PATTERN_OPTIONS = new Set(['-e', '--regexp', '-g', '--glob', '--iglob', '--include', '--exclude', '-name', '-iname', '-path', '--grep', '-m', '--message'])
+
 /** Why one simple command is refused, or undefined: the rules that read its words, then the fail-closed rules. */
 function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
   return wordVerdictOf(words, ctx) ?? failClosedVerdictOf(words, ctx)
@@ -3538,7 +3853,7 @@ function heredocBodyVerdictOf(line: string, ctx: Ctx): string | undefined {
     if (isCode && namesAuditInCode(text, head)) {
       return "a here-doc of code that names the release audit's sign-off, its script or a ledger: read a ledger with the Read tool, `jq` or `wfl audit:status|check`. A decision is the maintainer's (/audit)."
     }
-    if (isCode && !SHELLS.has(head) && PROTECTED_TEXT.test(text) && codeWrites(text, head)) return protectedRefusal(`${head} <<…`)
+    if (isCode && !SHELLS.has(head) && (PROTECTED_TEXT.test(text) || PROTECTED_TEXT.test(literalsJoined(text))) && codeWrites(text, head)) return protectedRefusal(`${head} <<…`)
     const runs = isCode && !SHELLS.has(head) ? codeRunVerdictOf(text, head, { ...ctx, depth: ctx.depth + 1 }) : undefined
     if (runs !== undefined) return runs
   }

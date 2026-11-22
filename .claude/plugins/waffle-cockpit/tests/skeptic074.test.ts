@@ -2,8 +2,20 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { composerFoldersOf, composerScriptsOf, verdictOf } from '../hooks/guard'
 
-const scripts: Record<string, readonly string[]> = {
-  '/r/http': ['formatter', 'linter', 'analyzer', 'guard', 'igor', 'phpunit', 'benchmark', 'mago', 'tests', 'scan', 'ci'],
+const scripts: Record<string, Readonly<Record<string, readonly string[] | null>>> = {
+  '/r/http': {
+    formatter: ['vendor/bin/mago fmt'],
+    linter: ['vendor/bin/mago lint'],
+    analyzer: ['vendor/bin/mago analyze'],
+    guard: ['vendor/bin/mago guard'],
+    igor: ['vendor/bin/igor-php .'],
+    phpunit: ['vendor/bin/phpunit'],
+    benchmark: ['Composer\\Config::disableProcessTimeout', 'vendor/bin/phpbench run'],
+    mago: ['@formatter', '@linter', '@analyzer', '@guard'],
+    tests: ['@phpunit'],
+    scan: ['@mago', '@tests'],
+    ci: ['@mago', '@tests', 'composer audit'],
+  },
 }
 const ctx = {
   root: '/r',
