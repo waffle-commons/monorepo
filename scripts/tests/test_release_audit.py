@@ -48,6 +48,11 @@ def candidate(cid: str, severity: str = 'MEDIUM', where: str = 'alpha/src/Foo.ph
 class AuditTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        # The pane's folder is under the account's home (the password database); the tests lay it under $HOME.
+        self.real_sign_token_home = ra.sign_token_home
+        patcher = mock.patch.object(ra, 'sign_token_home', lambda: Path(os.environ['HOME']))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         root = Path(self.tmp.name)
         self.alpha_sha = repo(root / 'alpha', {'composer.json': '{}', 'src/Foo.php': '<?php\n// one\n// two\n// three\n'})
         repo(root / 'beta', {'composer.json': '{}', 'src/Bar.php': '<?php\n'})
@@ -121,7 +126,8 @@ class AuditTest(unittest.TestCase):
     def ledger(self, rd: Path | None = None) -> dict:
         return json.loads(((rd or self.rd()) / 'ledger.json').read_text())
 
-    def pane_token(self, mode: int = 0o600, folder_mode: int = 0o700, content: str | None = None) -> dict[str, str]:
+    def pane_token(self, mode: int = 0o600, folder_mode: int = 0o700, content: str | None = None,
+                   session: str = 'session-1', engine: int | None = None) -> dict[str, str]:
         """What the /audit pane hands its child: a one-time token file, mode 0600, in a mode-0700 folder of HOME."""
         if not hasattr(self, 'home'):
             self.home = tempfile.TemporaryDirectory()  # outside the repository, as the pane's folder is
@@ -132,9 +138,9 @@ class AuditTest(unittest.TestCase):
         folder.chmod(folder_mode)
         token = os.urandom(32).hex()
         path = folder / token
-        path.write_text(token if content is None else content)
+        path.write_text(f'{token}\n{session}\n{os.getppid() if engine is None else engine}\n' if content is None else content)
         path.chmod(mode)
-        return {'HOME': str(home), 'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': token}
+        return {'HOME': str(home), 'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': token, 'WFL_AUDIT_SIGN_SESSION': 'session-1'}
 
     def sign(self, *args: str, typed: str | None = None, via: str = 'terminal') -> tuple[int, str, str]:
         if via == 'cockpit':
@@ -510,14 +516,19 @@ class AuditTest(unittest.TestCase):
             (lambda: self.pane_token(mode=0o644), 'mode 0600'),
             (lambda: self.pane_token(folder_mode=0o755), 'mode 0700'),
             (lambda: self.pane_token(content='forged'), 'does not match'),
+            (lambda: self.pane_token(session='session-2'), 'another Claude Code session'),
+            (lambda: {**self.pane_token(), 'WFL_AUDIT_SIGN_SESSION': ''}, 'another Claude Code session'),
+            (lambda: self.pane_token(engine=os.getpid()), 'live ancestor'),
+            (lambda: self.pane_token(engine=999999), 'live ancestor'),
         ]
         inside = Path(self.tmp.name) / 'inside'
         (inside / '.local/state/waffle-cockpit/sign-tokens').mkdir(parents=True)
         (inside / '.local/state/waffle-cockpit/sign-tokens').chmod(0o700)
         planted = os.urandom(32).hex()
-        (inside / '.local/state/waffle-cockpit/sign-tokens' / planted).write_text(planted)
+        (inside / '.local/state/waffle-cockpit/sign-tokens' / planted).write_text(f'{planted}\nsession-1\n{os.getppid()}\n')
         (inside / '.local/state/waffle-cockpit/sign-tokens' / planted).chmod(0o600)
-        cases.append((lambda: {'HOME': str(inside), 'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': planted}, 'inside the repository'))
+        cases.append((lambda: {'HOME': str(inside), 'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': planted,
+                               'WFL_AUDIT_SIGN_SESSION': 'session-1'}, 'inside the repository'))
         for env_of, expected in cases:
             with mock.patch.dict(os.environ, {**env_of(), **agent}):
                 code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'fix')
@@ -542,6 +553,13 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('no one-time token', err)
         self.assertEqual(self.ledger()['findings'][0]['decision']['choice'], 'fix')
+
+    def test_the_token_folder_is_under_the_account_home_whatever_home_says(self) -> None:
+        # S-AG-01: a caller that picks $HOME does not pick the folder the script reads.
+        with mock.patch.dict(os.environ, {'HOME': '/tmp/fake'}):
+            self.assertEqual(self.real_sign_token_home(), Path(ra.pwd.getpwuid(os.getuid()).pw_dir))
+        self.assertIn(os.getppid(), ra.ancestors_of(os.getpid()))
+        self.assertNotIn(os.getpid(), ra.ancestors_of(os.getpid()))
 
     def test_fixed_needs_a_later_released_commit_and_a_fix_check(self) -> None:
         self.init()

@@ -6,21 +6,33 @@ import { inUmbrella, ROOT, SESSION } from './fixtures'
 const RUN = `${ROOT}/project_system/Audits/Beta8/release-audit`
 
 describe('the audit agents write only their run files (S-AG-09)', () => {
-  test('candidates, verdicts, ledger parts, claims and the run reports pass', () => {
-    for (const type of ['owasp-finder', 'finding-verifier', 'modernization-finder', 'audit-triager', 'waffle:owasp-finder']) {
-      for (const path of [
-        `${RUN}/candidates/S-A01.md`,
-        `${RUN}/verdicts/S-A01.md`,
-        `${RUN}/verdicts/fix-S-A01-01.md`,
-        `${RUN}/ledger.parts/01.json`,
-        `${RUN}/claims/S-A01.md`,
-        `${RUN}/ledger.json`,
-        `${RUN}/consolidated.md`,
-        `${RUN}/roadmap-proposal.md`,
-        'project_system/Audits/Beta8/pilot/candidates/S-B1.md',
-      ]) {
-        expect(auditWriteVerdictOf(type, path, ROOT)).toBeUndefined()
-      }
+  test('each agent writes its own files: finders candidates, verifiers verdicts, the triager the ledger and reports', () => {
+    const own: Record<string, string[]> = {
+      'owasp-finder': [`${RUN}/candidates/S-A01.md`, 'project_system/Audits/Beta8/pilot/candidates/S-B1.md'],
+      'waffle:owasp-finder': [`${RUN}/candidates/S-A01.md`],
+      'modernization-finder': [`${RUN}/candidates/M-data.md`],
+      'finding-verifier': [`${RUN}/verdicts/S-A01.md`, `${RUN}/verdicts/fix-S-A01-01.md`],
+      'audit-triager': [`${RUN}/ledger.parts/01.json`, `${RUN}/ledger.json`, `${RUN}/consolidated.md`, `${RUN}/roadmap-proposal.md`],
+      'soak-analyst': [`${ROOT}/bench/results/soak-1/analysis.md`, `${ROOT}/bench/SOAK-RESULT.md`, `${ROOT}/contributions/ecoshield-gateway/bench/SOAK.md`],
+      'chaos-runner': [`${ROOT}/bench/results/chaos-1.md`],
+      'benchmark-runner': [`${ROOT}/bench/BENCH-GATE-RESULT.md`, `${ROOT}/security/benchmarks/AOT-01-GATE-RESULT.md`, `${ROOT}/bench/results/x.json`],
+    }
+    for (const [type, paths] of Object.entries(own)) {
+      for (const path of paths) expect(auditWriteVerdictOf(type, path, ROOT)).toBeUndefined()
+    }
+  })
+
+  test('a verifier never writes candidates or a ledger; a finder never writes verdicts (S-AG-09)', () => {
+    for (const path of [`${RUN}/candidates/S-A01.md`, `${RUN}/ledger.json`, `${RUN}/ledger.parts/01.json`, `${RUN}/claims/S-A01.md`, `${RUN}/consolidated.md`]) {
+      expect(auditWriteVerdictOf('finding-verifier', path, ROOT)).toContain('finding-verifier writes only')
+    }
+    for (const path of [`${RUN}/verdicts/S-A01.md`, `${RUN}/ledger.json`]) {
+      expect(auditWriteVerdictOf('owasp-finder', path, ROOT)).toContain('owasp-finder writes only')
+    }
+    expect(auditWriteVerdictOf('audit-triager', `${RUN}/verdicts/S-A01.md`, ROOT)).toContain('audit-triager writes only')
+    for (const path of [`${ROOT}/bench/scripts/run-bench.sh`, `${ROOT}/security/src/A.php`, `${ROOT}/.claude/settings.json`]) {
+      expect(auditWriteVerdictOf('soak-analyst', path, ROOT)).toContain('soak-analyst writes only')
+      expect(auditWriteVerdictOf('benchmark-runner', path, ROOT)).toContain('benchmark-runner writes only')
     }
   })
 
@@ -35,7 +47,7 @@ describe('the audit agents write only their run files (S-AG-09)', () => {
       '/tmp/x.md',
       `${ROOT}/scripts/release-audit.py`,
     ]) {
-      expect(auditWriteVerdictOf('owasp-finder', path, ROOT)).toContain("writes only its run's files")
+      expect(auditWriteVerdictOf('owasp-finder', path, ROOT)).toContain('owasp-finder writes only')
     }
     expect(auditWriteVerdictOf('general-purpose', `${ROOT}/.claude/settings.json`, ROOT)).toBeUndefined()
     expect(auditWriteVerdictOf('coding-worker', `${ROOT}/security/src/Voter.php`, ROOT)).toBeUndefined()
@@ -55,7 +67,7 @@ describe('the audit agents write only their run files (S-AG-09)', () => {
     await $.agent.spawn(spawn('coding-worker'))
 
     const outside = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/.claude/settings.json`, content: '{}', agentId: 'a-finder' })
-    expect(outside.deny).toContain("owasp-finder writes only its run's files")
+    expect(outside.deny).toContain('owasp-finder writes only')
 
     const inside = await $.tool.call({ tool: 'Write', file_path: `${RUN}/candidates/S-AG.md`, content: 'Status: complete\n', agentId: 'a-finder' })
     expect(inside.deny).toBe('beneath')
@@ -63,6 +75,18 @@ describe('the audit agents write only their run files (S-AG-09)', () => {
     const coder = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/security/src/A.php`, content: '<?php\n', agentId: 'a-coder' })
     expect(coder.deny).toBe('beneath')
 
+    const main = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/notes.md`, content: 'x\n' })
+    expect(main.deny).toBe('beneath')
+  })
+
+  test('a subagent whose type the cockpit cannot tell is refused every Write (fail closed)', async ($, on) => {
+    inUmbrella(on)
+    on('agent.list', () => ({ value: [] }))
+    on('tool.call', () => ({ deny: 'beneath' }))
+    await $.session.start(SESSION)
+
+    const unknown = await $.tool.call({ tool: 'Write', file_path: `${RUN}/candidates/S-AG.md`, content: 'x\n', agentId: 'a-ghost' })
+    expect(unknown.deny).toContain('fail closed')
     const main = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/notes.md`, content: 'x\n' })
     expect(main.deny).toBe('beneath')
   })

@@ -5,6 +5,10 @@ import type { MockClock } from 'claude-code/testing'
 /** The umbrella checkout the tests pretend to run in. */
 export const ROOT = '/work'
 
+/** The session's id and the engine's process, as `$.session.id()` and `$.process.hookEnv()` answer. */
+export const SESSION_ID = '0b5e7c1a-2f4d-4e8a-9c3b-6d1f0a2e4b7c'
+export const ENGINE_PID = '4242'
+
 export const SESSION: SessionStartInput = { surface: 'terminal', isInteractive: true, cwd: ROOT }
 
 /** A slash command as the person types it, in the fullscreen layout. */
@@ -119,6 +123,8 @@ export function inUmbrella(on: On, answers: Answers = {}): World {
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('session.cwd', () => ({ value: ROOT }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.id', () => ({ value: SESSION_ID }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: ENGINE_PID, CLAUDE_CODE_SESSION_ID: SESSION_ID } }))
   on('session.usage', () => ({ value: USAGE }))
   on('fs.exists', ($, e) => ({ value: e.path === `${ROOT}/bin/wfl` || e.path === `${ROOT}/.gitmodules` }))
   on('fs.read', ($, e) => ({ value: answers.files?.[e.path] ?? '0.9.7\n' }))

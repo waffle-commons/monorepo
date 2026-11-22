@@ -6,7 +6,7 @@ import { verdictOf } from '../hooks/guard'
 import { isLedgerPath, ledgerVerdictOf } from '../hooks/strict'
 import { auditGroup } from '../hooks/view'
 import type { AuditView } from '../types'
-import { commandOf, HINT, inUmbrella, PANE, ROOT, SESSION, textOf, until } from './fixtures'
+import { commandOf, ENGINE_PID, HINT, inUmbrella, PANE, ROOT, SESSION, SESSION_ID, textOf, until } from './fixtures'
 import type { World } from './fixtures'
 
 const DIR = 'project_system/Audits/Beta8/release-audit'
@@ -263,7 +263,9 @@ describe('the /audit pane', () => {
     const folder = '/Users/me/.local/state/waffle-cockpit/sign-tokens'
     expect(tokens[0]?.argv.slice(3)).toEqual(['sh', folder, token])
     expect(tokens[0]?.argv[2]).toContain('umask 077')
-    expect(tokens[0]?.stdin).toBe(token)
+    // The file binds the token to this session and the engine's process; the child is told the session.
+    expect(tokens[0]?.stdin).toBe(`${token}\n${SESSION_ID}\n${ENGINE_PID}\n`)
+    expect(seen[0]?.env?.WFL_AUDIT_SIGN_SESSION).toBe(SESSION_ID)
     expect(tokens[1]?.argv).toEqual(['rm', '-f', `${folder}/${token}`])
     expect(world.toasts).toContain('Recorded S-A05-01 accept')
     // The pane moves on to the next undecided finding.

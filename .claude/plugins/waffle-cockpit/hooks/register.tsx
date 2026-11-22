@@ -33,8 +33,8 @@ import {
   withGreen,
   withRecords,
 } from './evidence'
-import { auditWriteVerdictOf } from './agents'
-import { isSecretPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
+import { auditWriteVerdictOf, UNKNOWN_AGENT_REFUSAL } from './agents'
+import { isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
 import type { GuardContext } from './guard'
 import {
   backgrounded,
@@ -192,27 +192,31 @@ async function scanSecrets($: EngineInterface, root: string): Promise<void> {
   const argv = [
     'find', root, '-maxdepth', '6', '(', '-name', 'vendor', '-o', '-name', 'node_modules', '-o', '-name', '.git', ')', '-prune', '-o', '-type', 'f',
     '(', '-name', '.env*', '-o', '-name', '*.pem', '-o', '-name', '*.key', '-o', '-name', '*.p12', '-o', '-name', '*.pfx', '-o', '-name', '*.jks',
-    '-o', '-name', '*.keystore', '-o', '-name', 'id_*', '-o', '-name', 'auth.json', '-o', '-name', '.npmrc', ')', '-print',
+    '-o', '-name', '*.keystore', '-o', '-name', 'id_*', '-o', '-name', 'auth.json', '-o', '-name', '.npmrc', '-o', '-name', '.netrc',
+    '-o', '-name', '.pgpass', '-o', '-name', '.my.cnf', '-o', '-name', '.pypirc', '-o', '-name', '.git-credentials', '-o', '-name', '.vault-token',
+    '-o', '-name', 'credentials*', ')', '-print',
   ]
   const { stdout } = await $.process.run(argv, { cwd: root, timeoutMs: 20_000 })
   local.secretFiles = stdout.split('\n').filter(line => line.startsWith(`${root}/`) && isSecretPath(line))
 }
 
-/** What the Bash guard knows of the machine; a stale scan is renewed in the background. */
+/**
+ * What the Bash guard knows of the machine. The first scan is awaited, so no command runs before the
+ * guard knows the secret files (it refuses a recursive read under the umbrella while it does not); a
+ * stale scan is renewed in the background.
+ */
 async function guardContextOf($: EngineInterface, root: string | undefined): Promise<GuardContext> {
   const home = await homeOf($)
   if (root !== undefined) {
     const now = await $.clock.now()
     if (now - local.secretsScannedAt >= SECRET_SCAN_GAP_MS) {
       local.secretsScannedAt = now
-      void scanSecrets($, root).catch(ignoreFailure)
+      const scan = scanSecrets($, root).catch(ignoreFailure)
+      if (local.secretFiles === undefined) await scan
     }
   }
   return { root, home, secretFiles: root === undefined ? [] : local.secretFiles }
 }
-
-/** Whether a path is in the /audit pane's token folder, which only the pane touches. */
-const isSignTokenPath = (path: string) => path.includes(`/${SIGN_TOKEN_DIR}`) || path.includes('waffle-cockpit/sign-tokens')
 
 const SIGN_TOKEN_REFUSAL = "the /audit pane's one-time sign token folder belongs to the pane: Claude never reads or writes it."
 
@@ -702,18 +706,24 @@ async function reloadAudit($: EngineInterface, message: string, toNext = false):
  * named by its value in a mode-0700 folder of the home folder (outside the repository), and handed to
  * the one child it starts. The script finds, matches and deletes it before it accepts the pane's
  * `WFL_AUDIT_SIGNER`, so the variable alone records nothing; the guard keeps Claude away from the
- * token, its variable and its folder.
+ * token, its variables and its folder. The file also names this session and the engine's process:
+ * the script refuses a token for another session (`WFL_AUDIT_SIGN_SESSION`), or one whose engine
+ * process is not its own live ancestor.
  */
-async function signTokenOf($: EngineInterface): Promise<{ value: string; path: string }> {
+async function signTokenOf($: EngineInterface): Promise<{ value: string; path: string; session: string }> {
   const home = await homeOf($)
   if (home === undefined) throw new Error('HOME is unset, so the one-time sign token has no folder')
+  const session = await $.session.id()
+  const engine = (await $.process.hookEnv()).CLAUDE_PID ?? ''
+  if (!/^[\w-]+$/.test(session) || !/^\d+$/.test(engine)) throw new Error('the session has no id or process to bind the one-time sign token to')
   const bytes = crypto.getRandomValues(new Uint8Array(32))
   const value = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
   const folder = `${home}/${SIGN_TOKEN_DIR}`
   const script = 'umask 077 && mkdir -p "$1" && chmod 700 "$1" && set -C && cat > "$1/$2"'
-  const wrote = await $.process.run(['/bin/sh', '-c', script, 'sh', folder, value], { stdin: value, timeoutMs: 5_000 })
+  const content = `${value}\n${session}\n${engine}\n`
+  const wrote = await $.process.run(['/bin/sh', '-c', script, 'sh', folder, value], { stdin: content, timeoutMs: 5_000 })
   if (wrote.exitCode !== 0) throw new Error(`the one-time sign token could not be written (${wrote.stderr.trim() || `exit ${wrote.exitCode}`})`)
-  return { value, path: `${folder}/${value}` }
+  return { value, path: `${folder}/${value}`, session }
 }
 
 /**
@@ -750,7 +760,7 @@ async function recordDecision($: EngineInterface, typed: { reason?: string; resi
     ...(view.choice === 'fix' ? [] : ['--residual', risk]),
     ...(view.run === 'release-audit' ? [] : ['--run', view.run]),
   ]
-  const done = await collect($, argv, root, { WFL_AUDIT_SIGNER: 'cockpit', WFL_AUDIT_SIGN_TOKEN: token.value })
+  const done = await collect($, argv, root, { WFL_AUDIT_SIGNER: 'cockpit', WFL_AUDIT_SIGN_TOKEN: token.value, WFL_AUDIT_SIGN_SESSION: token.session })
     .catch((error: unknown) => ({ code: null, output: error instanceof Error ? error.message : String(error) }))
     .finally(() => $.process.run(['rm', '-f', token.path], { timeoutMs: 5_000 }).catch(ignoreFailure))
   const last = done.output.trim().split('\n').filter(line => line.trim() !== '').pop() ?? ''
@@ -930,6 +940,8 @@ export const register: Register = (on, options) => {
     // A release audit's report-only agents write their run's files and nothing else.
     const root = await rootOf($)
     const type = root === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+    // A subagent whose type cannot be told is held to nothing: fail closed.
+    if (root !== undefined && e.agentId !== undefined && type === undefined) return { deny: `${PLUGIN}: ${UNKNOWN_AGENT_REFUSAL}` }
     const confined = root === undefined || type === undefined ? undefined : auditWriteVerdictOf(type, e.file_path, root)
     if (confined !== undefined) return { deny: `${PLUGIN}: ${confined}` }
     const verdict = await editVerdictOf($, e).catch(ignoreFailure)

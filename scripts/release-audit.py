@@ -30,6 +30,7 @@ import hmac
 import io
 import json
 import os
+import pwd
 import re
 import shutil
 import stat
@@ -1625,18 +1626,39 @@ SIGN_TOKEN_DIR = Path('.local') / 'state' / 'waffle-cockpit' / 'sign-tokens'
 SIGN_TOKEN_TTL_S = 120
 
 
+def sign_token_home() -> Path:
+    """The account's home folder, from the password database: never $HOME, which the caller chooses."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def ancestors_of(pid: int) -> list[int]:
+    """The live ancestors of a process, nearest first, as `ps` reports them."""
+    found: list[int] = []
+    while pid > 1 and len(found) < 64:
+        done = subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True, check=False)
+        parent = done.stdout.strip()
+        if done.returncode != 0 or not parent.isdigit():
+            break
+        pid = int(parent)
+        found.append(pid)
+    return found
+
+
 def consume_sign_token() -> None:
     """The /audit pane's one-time token: found, checked, matched and deleted, or the pane path is refused.
 
     The pane writes 32 random bytes as a file named by their hex, mode 0600, in a mode-0700 folder of the home
     folder (outside the repository), and hands the hex to the one child it starts as WFL_AUDIT_SIGN_TOKEN. The
-    variable WFL_AUDIT_SIGNER alone, which any child of Claude's shell could set, records nothing.
+    variable WFL_AUDIT_SIGNER alone, which any child of Claude's shell could set, records nothing. The file also
+    names the Claude Code session and its engine's process: the token holds only for that session
+    (WFL_AUDIT_SIGN_SESSION) and while that engine is a live ancestor of this process. A guard rail against a
+    same-account forger, not a proof: only the permission rules keep Claude's shell out of the token folder.
     """
     token = os.environ.get('WFL_AUDIT_SIGN_TOKEN', '')
     if not re.fullmatch(r'[0-9a-f]{64}', token):
         raise Problem("the cockpit path needs the /audit pane's one-time token: decide in /audit, or run audit:sign "
                       'yourself in a terminal, where it asks you to type the finding ID')
-    folder = Path(os.environ.get('HOME') or Path.home()) / SIGN_TOKEN_DIR
+    folder = sign_token_home() / SIGN_TOKEN_DIR
     path = folder / token
     try:
         folder_stat = os.lstat(folder)
@@ -1644,7 +1666,7 @@ def consume_sign_token() -> None:
     except FileNotFoundError:
         raise Problem("no one-time token from the /audit pane matches: decide in /audit, or in your own terminal") from None
     try:
-        content = path.read_text(encoding='utf-8').strip()
+        content = path.read_text(encoding='utf-8').strip().split('\n')
     finally:
         path.unlink(missing_ok=True)  # one time: consumed whatever follows
     if folder.resolve().is_relative_to(ROOT.resolve()):
@@ -1656,8 +1678,13 @@ def consume_sign_token() -> None:
         raise Problem('the one-time token must be a plain file of yours, mode 0600: nothing recorded')
     if dt.datetime.now().timestamp() - token_stat.st_mtime > SIGN_TOKEN_TTL_S:
         raise Problem(f'the one-time token is older than {SIGN_TOKEN_TTL_S} s: decide again in /audit')
-    if not hmac.compare_digest(content, token):
+    if len(content) != 3 or not hmac.compare_digest(content[0], token):
         raise Problem('the one-time token does not match its file: nothing recorded')
+    session, engine = content[1], content[2]
+    if not session or not hmac.compare_digest(session, os.environ.get('WFL_AUDIT_SIGN_SESSION', '')):
+        raise Problem('the one-time token belongs to another Claude Code session: nothing recorded')
+    if not engine.isdigit() or int(engine) not in ancestors_of(os.getpid()):
+        raise Problem("the one-time token's engine process is not this process's live ancestor: nothing recorded")
 
 
 def cmd_sign(a: argparse.Namespace) -> int:
