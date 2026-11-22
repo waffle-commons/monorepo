@@ -326,6 +326,42 @@ class AuditTest(unittest.TestCase):
         for hidden in ('SECRET-EVIDENCE', 'SECRET-EVIDENCE-CONTINUED', 'SECRET-FIX', '$x = 1'):
             self.assertNotIn(hidden, out)
 
+    def test_assemble_merges_the_ledger_parts_and_never_overwrites_a_decision(self) -> None:
+        # A ledger too large for one Write (beta8: 177 findings, 224 KB) is written in parts the tool merges; the
+        # merge never replaces a ledger that already holds a decision, nor carries one in.
+        self.init()
+        parts = self.rd() / 'ledger.parts'
+        parts.mkdir()
+        (parts / '01.json').write_text(json.dumps({'schema': 1, 'version': '0.1.0-beta8', 'run': 'release-audit',
+                                                   'findings': [self.finding(id='S-A05-01')], 'refuted': ['S-A05-09']}))
+        (parts / '02.json').write_text(json.dumps({'findings': [self.finding(id='S-A05-02')], 'refuted': []}))
+        code, out, err = self.run_cli('assemble', '0.1.0-beta8')
+        self.assertEqual(code, 0, err)
+        self.assertIn('2 findings from 2 parts', out)
+        merged = self.ledger()
+        self.assertEqual([f['id'] for f in merged['findings']], ['S-A05-01', 'S-A05-02'])
+        self.assertEqual((merged['schema'], merged['run'], merged['refuted']), (1, 'release-audit', ['S-A05-09']))
+
+        signed = self.finding(id='S-A05-01', status='fixing',
+                              decision={'choice': 'fix', 'reason': '', 'by': 'm', 'at': 't'})
+        self.write_ledger(signed)
+        code, _, err = self.run_cli('assemble', '0.1.0-beta8')
+        self.assertEqual(code, 1)
+        self.assertIn('already holds a decision', err)
+        self.assertEqual(self.ledger()['findings'][0]['decision']['choice'], 'fix', 'The signed ledger is untouched.')
+
+        (self.rd() / 'ledger.json').unlink()
+        (parts / '02.json').write_text(json.dumps({'findings': [signed]}))
+        code, _, err = self.run_cli('assemble', '0.1.0-beta8')
+        self.assertEqual(code, 1)
+        self.assertIn('carries a decision', err)
+
+        (parts / '02.json').write_text(json.dumps({'findings': [self.finding(id='S-A05-01')]}))
+        code, _, err = self.run_cli('assemble', '0.1.0-beta8')
+        self.assertEqual(code, 1)
+        self.assertIn('S-A05-01 appears twice', err)
+        self.assertFalse((self.rd() / 'ledger.json').exists(), 'A refused merge writes nothing.')
+
     # --- the ledger and the gate -------------------------------------------------------
     def test_validate_rules(self) -> None:
         m = self.init()

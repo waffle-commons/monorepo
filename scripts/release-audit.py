@@ -1531,6 +1531,52 @@ def git_user() -> str:
     return name or os.environ.get('USER', 'unknown')
 
 
+def cmd_assemble(a: argparse.Namespace) -> int:
+    """ledger.json from ledger.parts/*.json, in file-name order: the triager's way to write a ledger too large for one
+    Write. The first part gives the top-level fields; `findings` and `refuted` are concatenated. It never replaces a
+    ledger that holds a decision, and refuses a part that carries one: decisions are signed, never assembled."""
+    rd = resolve_run(a)
+    load_manifest(rd)
+    parts = sorted((rd / 'ledger.parts').glob('*.json'))
+    if not parts:
+        raise Problem(f"no ledger parts in {rel(rd / 'ledger.parts')}: the triager writes them (NN.json)")
+    target = rd / 'ledger.json'
+    if target.is_file():
+        try:
+            old = json.loads(target.read_text(encoding='utf-8'))
+        except json.JSONDecodeError:
+            old = None
+        olds = old.get('findings') if isinstance(old, dict) else None
+        if isinstance(olds, list) and any(isinstance(f, dict) and f.get('decision') is not None for f in olds):
+            raise Problem(f'{rel(target)} already holds a decision: assembling would overwrite a signed finding')
+    head: dict | None = None
+    findings: list = []
+    refuted: list = []
+    seen: set[str] = set()
+    for part in parts:
+        try:
+            data = json.loads(part.read_text(encoding='utf-8'))
+        except json.JSONDecodeError as exc:
+            raise Problem(f'{rel(part)} is not JSON: {exc}') from exc
+        if not isinstance(data, dict) or not isinstance(data.get('findings', []), list):
+            raise Problem(f'{rel(part)} is not a ledger part (an object with a "findings" list)')
+        if head is None:
+            head = {k: v for k, v in data.items() if k not in ('findings', 'refuted')}
+        for f in data.get('findings', []):
+            fid = f.get('id') if isinstance(f, dict) else None
+            if isinstance(f, dict) and f.get('decision') is not None:
+                raise Problem(f'{rel(part)}: {fid} carries a decision; decisions are signed (wfl audit:sign), never assembled')
+            if fid in seen:
+                raise Problem(f'{rel(part)}: {fid} appears twice across the parts')
+            seen.add(fid)
+            findings.append(f)
+        extra = data.get('refuted', [])
+        refuted.extend(extra if isinstance(extra, list) else [])
+    write_json(target, {**(head or {}), 'findings': findings, 'refuted': refuted})
+    say(f'✓ {rel(target)}: {len(findings)} findings from {len(parts)} parts; next: wfl audit:check {a.version} --render')
+    return 0
+
+
 def cmd_sign(a: argparse.Namespace) -> int:
     # The cockpit's /audit pane, or the maintainer's own terminal, typing the ID back. Claude's shell has no
     # terminal, and the cockpit guard refuses the command to Claude: guard rails, not a sandbox (the skill).
@@ -1668,6 +1714,9 @@ def parser() -> argparse.ArgumentParser:
     sp = add('status', 'progress and the next step', version_optional=True)
     sp.add_argument('--json', action='store_true')
     sp.set_defaults(fn=cmd_status)
+
+    sp = add('assemble', 'ledger.json from the triager\'s ledger.parts/*.json (never over a decided ledger)')
+    sp.set_defaults(fn=cmd_assemble)
 
     sp = add('claims', "a candidates file's claims, without the finder's reasoning", version_optional=True)
     sp.add_argument('file', help='the candidates file, e.g. S-A05 or candidates/S-A05.md')

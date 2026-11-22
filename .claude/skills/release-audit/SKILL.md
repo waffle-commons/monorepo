@@ -161,7 +161,8 @@ Do not open candidates/ or another verifier's file.
 ### 4. Triage and the roadmap proposal (Phase 3)
 One `audit-triager`, with the `triager` model and effort. It reads the candidates, the verdicts and the evidence, merges duplicates, settles
 severities, and writes:
-- `ledger.json` (one entry per confirmed or plausible finding, `decision: null`);
+- `ledger.json` (one entry per confirmed or plausible finding, `decision: null`); a large one is written as
+  `ledger.parts/NN.json` and merged by `wfl audit:assemble`, which never runs over a decided ledger;
 - `consolidated.md` (the beta6 report layout);
 - `roadmap-proposal.md`: MUST / SHOULD / COULD under the rules of the current release phase
   (`lenses/roadmap.md`).

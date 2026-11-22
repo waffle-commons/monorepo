@@ -186,6 +186,7 @@ ${C_DIM}RELEASE AUDIT${C_RST}  (the release-audit skill drives the agents; files
   audit:calibrate <ver>   the calibration snapshots: known beta6 defects on their pre-fix trees
   audit:status <ver>|--latest [--json]   what is done and the next step
   audit:claims <ver> <S-A05> [--ids a,b]   a candidates file's claims without the finder's reasoning (blind verification)
+  audit:assemble <ver>   ledger.json from the triager's ledger.parts/*.json (a ledger too large for one Write; never over a decided one)
   audit:check <ver>|--latest [--gate [--for <release>]] [--render]   the ledger against the run; --gate: complete, decided, fixed, released, covered
   audit:sign <ver> <ID> fix|accept|post-v1 ["reason"] [--residual "risk"]   the maintainer's decision, typed in their own terminal (or /audit)
   audit:fixed <ver> <ID> <repo>@<sha>   record the commit that fixed a finding, once its fix-check HOLDS
@@ -1183,6 +1184,7 @@ main() {
     audit:calibrate) cmd_script release-audit.py calibrate "$@" ;;
     audit:status)    cmd_script release-audit.py status "$@" ;;
     audit:claims)    cmd_script release-audit.py claims "$@" ;;
+    audit:assemble)  cmd_script release-audit.py assemble "$@" ;;
     audit:check)     cmd_script release-audit.py check "$@" ;;
     audit:sign)      cmd_script release-audit.py sign "$@" ;;
     audit:fixed)     cmd_script release-audit.py fixed "$@" ;;
