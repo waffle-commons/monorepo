@@ -230,6 +230,7 @@ describe('the /audit pane', () => {
     const world = inUmbrella(on, { auditStatus: statusJson('decisions'), files })
     const seen: { argv: string[]; env: Record<string, string> | undefined }[] = []
     signs(on, world, files, seen)
+    on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/Users/me' : undefined }))
     await $.session.start(SESSION)
 
     const { text } = await $.command.run(commandOf('audit', '0.1.0-beta8'))
@@ -255,6 +256,15 @@ describe('the /audit pane', () => {
 
     expect(seen[0]?.argv).toEqual([`${ROOT}/bin/wfl`, 'audit:sign', '0.1.0-beta8', 'S-A05-01', 'accept', 'demo code path only', '--residual', 'the demo route stays exposed in dev'])
     expect(seen[0]?.env?.WFL_AUDIT_SIGNER).toBe('cockpit')
+    // The pane hands its child a one-time token it wrote, mode 0600, outside the repository, and removes it after.
+    const token = seen[0]?.env?.WFL_AUDIT_SIGN_TOKEN ?? ''
+    expect(token).toMatch(/^[0-9a-f]{64}$/)
+    const tokens = world.runs.map((argv, i) => ({ argv, stdin: world.stdins[i] })).filter(run => run.argv[0] === '/bin/sh' || run.argv[0] === 'rm')
+    const folder = '/Users/me/.local/state/waffle-cockpit/sign-tokens'
+    expect(tokens[0]?.argv.slice(3)).toEqual(['sh', folder, token])
+    expect(tokens[0]?.argv[2]).toContain('umask 077')
+    expect(tokens[0]?.stdin).toBe(token)
+    expect(tokens[1]?.argv).toEqual(['rm', '-f', `${folder}/${token}`])
     expect(world.toasts).toContain('Recorded S-A05-01 accept')
     // The pane moves on to the next undecided finding.
     expect((await ui.find({ type: 'Text', text: /^S-A07-01 · MEDIUM/ }))?.text).toContain('title of S-A07-01')
@@ -264,6 +274,25 @@ describe('the /audit pane', () => {
     await $.ui.press({ plugin: 'waffle-cockpit', key: 'audit-record' })
     await until(world, () => world.toasts.includes('Recorded S-A07-01 fix'))
     expect(seen[1]?.argv).toEqual([`${ROOT}/bin/wfl`, 'audit:sign', '0.1.0-beta8', 'S-A07-01', 'fix'])
+    expect(seen[1]?.env?.WFL_AUDIT_SIGN_TOKEN).not.toBe(token) // one token per decision
+    await ui.unmount()
+  })
+
+  test('with no home folder for the token it records nothing', async ($, on) => {
+    const files: Record<string, string> = { [LEDGER_PATH]: ledgerText(finding('S-A05-01', 'HIGH')) }
+    const world = inUmbrella(on, { auditStatus: statusJson('decisions'), files })
+    const seen: { argv: string[]; env: Record<string, string> | undefined }[] = []
+    signs(on, world, files, seen)
+    on('env.get', () => ({ value: undefined }))
+    await $.session.start(SESSION)
+    await $.command.run(commandOf('audit', '0.1.0-beta8'))
+    const ui = await $.ui.mount(AUDIT_PANE)
+
+    await $.ui.press({ plugin: 'waffle-cockpit', key: 'audit-record' })
+    await until(world, () => false, 30)
+
+    expect(seen).toHaveLength(0)
+    expect((await ui.find({ type: 'Text', text: /one-time sign token/ }))?.text).toContain('nothing recorded')
     await ui.unmount()
   })
 

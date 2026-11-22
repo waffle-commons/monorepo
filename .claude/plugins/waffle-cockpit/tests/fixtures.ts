@@ -65,7 +65,8 @@ export const CHANGED = [
   '',
 ].join('\n')
 
-export type World = { runs: string[][]; toasts: string[]; opened: string[]; clock: MockClock }
+/** `stdins` holds what each run was given on standard input, in the order of `runs`. */
+export type World = { runs: string[][]; stdins: (string | undefined)[]; toasts: string[]; opened: string[]; clock: MockClock }
 
 /**
  * What the machine answers, where a test needs something else than the defaults. `sizes` are the
@@ -111,7 +112,7 @@ function stdoutOf(argv: readonly string[], answers: Answers): string {
  * changed-components report. Toasts and opened panes are recorded.
  */
 export function inUmbrella(on: On, answers: Answers = {}): World {
-  const world: World = { runs: [], toasts: [], opened: [], clock: mock.clock(on, { now: 0 }) }
+  const world: World = { runs: [], stdins: [], toasts: [], opened: [], clock: mock.clock(on, { now: 0 }) }
   mock.store(on)
 
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -123,6 +124,7 @@ export function inUmbrella(on: On, answers: Answers = {}): World {
   on('fs.read', ($, e) => ({ value: answers.files?.[e.path] ?? '0.9.7\n' }))
   on('process.run', ($, e) => {
     world.runs.push([...e.argv])
+    world.stdins.push(e.init?.stdin)
     return { value: ok(stdoutOf(e.argv, answers)) }
   })
   on('ui.toast', ($, e) => {

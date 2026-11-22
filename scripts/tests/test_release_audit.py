@@ -121,9 +121,24 @@ class AuditTest(unittest.TestCase):
     def ledger(self, rd: Path | None = None) -> dict:
         return json.loads(((rd or self.rd()) / 'ledger.json').read_text())
 
+    def pane_token(self, mode: int = 0o600, folder_mode: int = 0o700, content: str | None = None) -> dict[str, str]:
+        """What the /audit pane hands its child: a one-time token file, mode 0600, in a mode-0700 folder of HOME."""
+        if not hasattr(self, 'home'):
+            self.home = tempfile.TemporaryDirectory()  # outside the repository, as the pane's folder is
+            self.addCleanup(self.home.cleanup)
+        home = Path(self.home.name)
+        folder = home / '.local' / 'state' / 'waffle-cockpit' / 'sign-tokens'
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(folder_mode)
+        token = os.urandom(32).hex()
+        path = folder / token
+        path.write_text(token if content is None else content)
+        path.chmod(mode)
+        return {'HOME': str(home), 'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': token}
+
     def sign(self, *args: str, typed: str | None = None, via: str = 'terminal') -> tuple[int, str, str]:
         if via == 'cockpit':
-            with mock.patch.dict(os.environ, {'WFL_AUDIT_SIGNER': 'cockpit', 'AI_AGENT': 'claude-code_2-1-318_agent'}):
+            with mock.patch.dict(os.environ, {**self.pane_token(), 'AI_AGENT': 'claude-code_2-1-318_agent'}):
                 return self.run_cli('sign', '0.1.0-beta8', *args)
         stdin = mock.MagicMock()
         stdin.isatty.return_value = True
@@ -482,6 +497,52 @@ class AuditTest(unittest.TestCase):
         m = json.loads((self.rd() / 'manifest.json').read_text())
         self.assertIn('changed after its decision', ' '.join(ra.validate(changed, m, gate=False)[0]))
 
+    def test_the_pane_path_needs_its_one_time_token(self) -> None:
+        # S-AG-01: WFL_AUDIT_SIGNER=cockpit alone, as a child of Claude's shell could set it, records nothing.
+        self.init()
+        self.write_ledger(self.finding())
+        agent = {'AI_AGENT': 'claude-code_2-1-318_agent'}
+        # Each case lays its token when it runs: they share one folder, whose mode the last one set.
+        cases = [
+            (lambda: {'WFL_AUDIT_SIGNER': 'cockpit'}, 'one-time token'),
+            (lambda: {'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': 'not-hex'}, 'one-time token'),
+            (lambda: {**self.pane_token(), 'WFL_AUDIT_SIGN_TOKEN': os.urandom(32).hex()}, 'no one-time token'),
+            (lambda: self.pane_token(mode=0o644), 'mode 0600'),
+            (lambda: self.pane_token(folder_mode=0o755), 'mode 0700'),
+            (lambda: self.pane_token(content='forged'), 'does not match'),
+        ]
+        inside = Path(self.tmp.name) / 'inside'
+        (inside / '.local/state/waffle-cockpit/sign-tokens').mkdir(parents=True)
+        (inside / '.local/state/waffle-cockpit/sign-tokens').chmod(0o700)
+        planted = os.urandom(32).hex()
+        (inside / '.local/state/waffle-cockpit/sign-tokens' / planted).write_text(planted)
+        (inside / '.local/state/waffle-cockpit/sign-tokens' / planted).chmod(0o600)
+        cases.append((lambda: {'HOME': str(inside), 'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': planted}, 'inside the repository'))
+        for env_of, expected in cases:
+            with mock.patch.dict(os.environ, {**env_of(), **agent}):
+                code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'fix')
+            self.assertEqual(code, 1, expected)
+            self.assertIn(expected, err)
+            self.assertIsNone(self.ledger()['findings'][0]['decision'])
+        env = self.pane_token()
+        stale = Path(env['HOME']) / '.local/state/waffle-cockpit/sign-tokens' / env['WFL_AUDIT_SIGN_TOKEN']
+        os.utime(stale, (0, 0))
+        with mock.patch.dict(os.environ, {**env, **agent}):
+            code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'fix')
+        self.assertEqual(code, 1)
+        self.assertIn('older than', err)
+        self.assertFalse(stale.exists())  # consumed even when refused
+        env = self.pane_token()
+        token = Path(env['HOME']) / '.local/state/waffle-cockpit/sign-tokens' / env['WFL_AUDIT_SIGN_TOKEN']
+        with mock.patch.dict(os.environ, {**env, **agent}):
+            code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'fix')
+            self.assertEqual(code, 0, err)
+            self.assertFalse(token.exists())  # one time: deleted before the decision is written
+            code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'accept', 'r', '--residual', 'x')
+        self.assertEqual(code, 1)
+        self.assertIn('no one-time token', err)
+        self.assertEqual(self.ledger()['findings'][0]['decision']['choice'], 'fix')
+
     def test_fixed_needs_a_later_released_commit_and_a_fix_check(self) -> None:
         self.init()
         self.write_ledger(self.finding())
@@ -524,7 +585,7 @@ class AuditTest(unittest.TestCase):
         (pilot / 'verdicts' / 'S-B1.md').write_text('Status: complete\n\n### S-B1-01 · CONFIRMED · MEDIUM\n')
         self.write_ledger(self.finding(id='S-B1-01'), rd=pilot, run='pilot')
         (pilot / 'consolidated.md').write_text('report')
-        with mock.patch.dict(os.environ, {'WFL_AUDIT_SIGNER': 'cockpit'}):
+        with mock.patch.dict(os.environ, self.pane_token()):
             self.assertEqual(self.run_cli('sign', '0.1.0-beta8', 'S-B1-01', 'fix', '--run', 'pilot')[0], 0)
         m = self.init('--no-calibration')
         self.complete(m, self.rd())

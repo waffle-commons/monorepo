@@ -471,3 +471,16 @@ describe('the release wave is dispatched as a dry run, or LIVE for the releaseTa
     expect(beta7('gh workflow run release-wave.yml -f tag=0.1.0-beta7 -f tag=0.1.0-beta6 -f dry_run=false')).toContain('release wave')
   })
 })
+
+describe("the /audit pane's one-time sign token (S-AG-01)", () => {
+  test('Claude never names the token or its folder', () => {
+    for (const line of [
+      'WFL_AUDIT_SIGN_TOKEN=abc wfl audit:status',
+      'export WFL_AUDIT_SIGN_TOKEN=abc',
+      'ls ~/.local/state/waffle-cockpit/sign-tokens',
+      'touch /h/.local/state/waffle-cockpit/sign-tokens/abc',
+    ]) {
+      expect(verdictOf(line)).toBeDefined()
+    }
+  })
+})

@@ -39,8 +39,9 @@
  *   explicit dry run, or LIVE only for the `releaseTag` version.
  * - A release audit's decisions are the maintainer's: `wfl audit:sign`, and the
  *   script behind it, are never Claude's to run, whatever wraps them; Claude
- *   never sets the pane's `WFL_AUDIT_SIGNER`, never writes a ledger through the
- *   shell, and never names either in inline code (the release-audit skill). The
+ *   never sets the pane's `WFL_AUDIT_SIGNER` or `WFL_AUDIT_SIGN_TOKEN`, never
+ *   touches the pane's token folder, never writes a ledger through the shell,
+ *   and never names either in inline code (the release-audit skill). The
  *   person decides in /audit, or types it in their own terminal.
  *
  * The guard only ever denies. Everything it lets through still meets the
@@ -190,6 +191,9 @@ const DEV_CONTAINERS = new Set([
 
 /** `docker` options before the subcommand that take a separate value. */
 const DOCKER_OPTION_WITH_VALUE = new Set(['-c', '--context', '-H', '--host', '--config', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey'])
+
+/** The folder the pane keeps its one-time sign tokens in, under the home folder; Claude never names it. */
+export const SIGN_TOKEN_DIR = '.local/state/waffle-cockpit/sign-tokens'
 
 /** A path with `.` and `..` resolved and no trailing slash. */
 function normalized(path: string): string {
@@ -831,8 +835,8 @@ const SIGN_REFUSAL =
 const INLINE_CODE = /^(python[\d.]*|node|deno|bun|perl|ruby|osascript)$/
 const INLINE_FLAGS = new Set(['-c', '-e', '-E', '--eval', '-p', '--print'])
 
-/** What inline code may not name: the sign-off, its script, a ledger, the pane's marker. */
-const AUDIT_WORDS = /audit:sign|release-audit|ledger\.json|WFL_AUDIT_SIGNER/i
+/** What inline code may not name: the sign-off, its script, a ledger, the pane's marker and token. */
+const AUDIT_WORDS = /audit:sign|release-audit|ledger\.json|WFL_AUDIT_SIGN(ER|_TOKEN)|sign-tokens/i
 
 /** A release audit's ledger, however it is spelled: only `wfl audit:*` and the checked Write/Edit tools change one. */
 const LEDGER_FILE = /(^|[/=@])ledger\.json$/i
@@ -883,6 +887,9 @@ function auditVerdictOf(words: string[]): string | undefined {
   if (signsAudit(words)) return SIGN_REFUSAL
   if (words.some(w => /^WFL_AUDIT_SIGNER=/.test(w))) {
     return "`WFL_AUDIT_SIGNER` marks the cockpit's own /audit pane, the maintainer's way to record a decision: Claude never sets it."
+  }
+  if (words.some(w => /^WFL_AUDIT_SIGN_TOKEN=/.test(w) || w.includes('waffle-cockpit/sign-tokens'))) {
+    return "the /audit pane's one-time sign token, and the folder that holds it, are the pane's alone: Claude never sets, reads or writes them."
   }
   for (let i = 0; i + 2 < words.length; i++) {
     if (INLINE_CODE.test(basenameOf(words[i] ?? '')) && INLINE_FLAGS.has(words[i + 1] ?? '') && AUDIT_WORDS.test(words[i + 2] ?? '')) {

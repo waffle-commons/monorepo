@@ -26,11 +26,13 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import hmac
 import io
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1619,10 +1621,52 @@ def cmd_link(a: argparse.Namespace) -> int:
     return 0
 
 
+SIGN_TOKEN_DIR = Path('.local') / 'state' / 'waffle-cockpit' / 'sign-tokens'
+SIGN_TOKEN_TTL_S = 120
+
+
+def consume_sign_token() -> None:
+    """The /audit pane's one-time token: found, checked, matched and deleted, or the pane path is refused.
+
+    The pane writes 32 random bytes as a file named by their hex, mode 0600, in a mode-0700 folder of the home
+    folder (outside the repository), and hands the hex to the one child it starts as WFL_AUDIT_SIGN_TOKEN. The
+    variable WFL_AUDIT_SIGNER alone, which any child of Claude's shell could set, records nothing.
+    """
+    token = os.environ.get('WFL_AUDIT_SIGN_TOKEN', '')
+    if not re.fullmatch(r'[0-9a-f]{64}', token):
+        raise Problem("the cockpit path needs the /audit pane's one-time token: decide in /audit, or run audit:sign "
+                      'yourself in a terminal, where it asks you to type the finding ID')
+    folder = Path(os.environ.get('HOME') or Path.home()) / SIGN_TOKEN_DIR
+    path = folder / token
+    try:
+        folder_stat = os.lstat(folder)
+        token_stat = os.lstat(path)
+    except FileNotFoundError:
+        raise Problem("no one-time token from the /audit pane matches: decide in /audit, or in your own terminal") from None
+    try:
+        content = path.read_text(encoding='utf-8').strip()
+    finally:
+        path.unlink(missing_ok=True)  # one time: consumed whatever follows
+    if folder.resolve().is_relative_to(ROOT.resolve()):
+        raise Problem('the one-time token folder sits inside the repository: nothing recorded')
+    if not stat.S_ISDIR(folder_stat.st_mode) or folder_stat.st_uid != os.getuid() or folder_stat.st_mode & 0o077:
+        raise Problem(f'the one-time token folder {folder} must be a folder of yours, mode 0700: nothing recorded')
+    if not stat.S_ISREG(token_stat.st_mode) or token_stat.st_uid != os.getuid() or stat.S_IMODE(token_stat.st_mode) != 0o600 \
+            or token_stat.st_nlink != 1:
+        raise Problem('the one-time token must be a plain file of yours, mode 0600: nothing recorded')
+    if dt.datetime.now().timestamp() - token_stat.st_mtime > SIGN_TOKEN_TTL_S:
+        raise Problem(f'the one-time token is older than {SIGN_TOKEN_TTL_S} s: decide again in /audit')
+    if not hmac.compare_digest(content, token):
+        raise Problem('the one-time token does not match its file: nothing recorded')
+
+
 def cmd_sign(a: argparse.Namespace) -> int:
-    # The cockpit's /audit pane, or the maintainer's own terminal, typing the ID back. Claude's shell has no
-    # terminal, and the cockpit guard refuses the command to Claude: guard rails, not a sandbox (the skill).
+    # The cockpit's /audit pane, proven by its one-time token, or the maintainer's own terminal, typing the ID
+    # back. Claude's shell has no terminal, and the cockpit guard refuses the command, the variables and the
+    # token folder to Claude: guard rails, not a sandbox (the skill).
     via = 'cockpit' if os.environ.get('WFL_AUDIT_SIGNER') == 'cockpit' else 'terminal'
+    if via == 'cockpit':
+        consume_sign_token()
     if via == 'terminal':
         if os.environ.get('AI_AGENT', '').endswith('_agent') or os.environ.get('CLAUDECODE'):
             raise Problem("audit:sign records the maintainer's decision, so it refuses a command an AI agent runs. "

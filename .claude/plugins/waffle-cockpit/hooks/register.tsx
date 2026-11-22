@@ -33,7 +33,7 @@ import {
   withGreen,
   withRecords,
 } from './evidence'
-import { isSecretPath, verdictOf } from './guard'
+import { isSecretPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
 import type { GuardContext } from './guard'
 import {
   backgrounded,
@@ -207,6 +207,11 @@ async function guardContextOf($: EngineInterface, root: string | undefined): Pro
   return { root, home, secretFiles: root === undefined ? [] : local.secretFiles }
 }
 
+/** Whether a path is in the /audit pane's token folder, which only the pane touches. */
+const isSignTokenPath = (path: string) => path.includes(`/${SIGN_TOKEN_DIR}`) || path.includes('waffle-cockpit/sign-tokens')
+
+const SIGN_TOKEN_REFUSAL = "the /audit pane's one-time sign token folder belongs to the pane: Claude never reads or writes it."
+
 /** Work started without awaiting (a refresh, a /dod run) reports nothing when it fails. */
 const ignoreFailure = (): undefined => undefined
 
@@ -344,6 +349,7 @@ async function ledgerTextsOf($: EngineInterface, e: { tool: string; file_path: s
  */
 async function editVerdictOf($: EngineInterface, e: { tool: string; file_path: string; old_string?: string; new_string?: string; content?: string }): Promise<string | undefined> {
   const { options } = local
+  if (isSignTokenPath(e.file_path)) return SIGN_TOKEN_REFUSAL
   if (isLedgerPath(e.file_path)) {
     const whole = await ledgerTextsOf($, e)
     const ledger = ledgerVerdictOf(e.file_path, whole.before, whole.after)
@@ -678,6 +684,25 @@ async function reloadAudit($: EngineInterface, message: string, toNext = false):
 }
 
 /**
+ * A one-time sign token for `wfl audit:sign`: 32 random bytes, written by the pane as a mode-0600 file
+ * named by its value in a mode-0700 folder of the home folder (outside the repository), and handed to
+ * the one child it starts. The script finds, matches and deletes it before it accepts the pane's
+ * `WFL_AUDIT_SIGNER`, so the variable alone records nothing; the guard keeps Claude away from the
+ * token, its variable and its folder.
+ */
+async function signTokenOf($: EngineInterface): Promise<{ value: string; path: string }> {
+  const home = await homeOf($)
+  if (home === undefined) throw new Error('HOME is unset, so the one-time sign token has no folder')
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const value = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
+  const folder = `${home}/${SIGN_TOKEN_DIR}`
+  const script = 'umask 077 && mkdir -p "$1" && chmod 700 "$1" && set -C && cat > "$1/$2"'
+  const wrote = await $.process.run(['/bin/sh', '-c', script, 'sh', folder, value], { stdin: value, timeoutMs: 5_000 })
+  if (wrote.exitCode !== 0) throw new Error(`the one-time sign token could not be written (${wrote.stderr.trim() || `exit ${wrote.exitCode}`})`)
+  return { value, path: `${folder}/${value}` }
+}
+
+/**
  * Records the maintainer's decision on the selected finding through `wfl audit:sign`, from the pane: the
  * person's own action, never a model turn. Accepting the risk or moving to post-v1 needs a reason and the
  * residual risk.
@@ -700,16 +725,20 @@ async function recordDecision($: EngineInterface, typed: { reason?: string; resi
     return
   }
   await update($, auditView, was => (was === null ? was : { ...was, isBusy: true, message: `recording ${view.selected} ${view.choice}…` }))
+  const token = await signTokenOf($).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
+  if (token instanceof Error) {
+    await update($, auditView, was => (was === null ? was : { ...was, isBusy: false, message: `✗ ${token.message}: nothing recorded` }))
+    return
+  }
   const argv = [
     `${root}/bin/wfl`, 'audit:sign', view.version, view.selected, view.choice,
     ...(why === '' ? [] : [why]),
     ...(view.choice === 'fix' ? [] : ['--residual', risk]),
     ...(view.run === 'release-audit' ? [] : ['--run', view.run]),
   ]
-  const done = await collect($, argv, root, { WFL_AUDIT_SIGNER: 'cockpit' }).catch((error: unknown) => ({
-    code: null,
-    output: error instanceof Error ? error.message : String(error),
-  }))
+  const done = await collect($, argv, root, { WFL_AUDIT_SIGNER: 'cockpit', WFL_AUDIT_SIGN_TOKEN: token.value })
+    .catch((error: unknown) => ({ code: null, output: error instanceof Error ? error.message : String(error) }))
+    .finally(() => $.process.run(['rm', '-f', token.path], { timeoutMs: 5_000 }).catch(ignoreFailure))
   const last = done.output.trim().split('\n').filter(line => line.trim() !== '').pop() ?? ''
   if (done.code === 0) {
     const entry = `${view.selected} ${view.choice}`
@@ -886,6 +915,7 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
+    if (isSignTokenPath(e.file_path)) return { deny: `${PLUGIN}: ${SIGN_TOKEN_REFUSAL}` }
     if (local.options.secretScan && isSecretPath(e.file_path)) {
       return { deny: `${PLUGIN}: ${e.file_path} holds secrets and is not read into the conversation. Ask the person for the one value needed, or read the committed .env.example.` }
     }
