@@ -33,8 +33,8 @@ import {
   withGreen,
   withRecords,
 } from './evidence'
-import { auditWriteVerdictOf, UNKNOWN_AGENT_REFUSAL } from './agents'
-import { isGitConfigPath, isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
+import { AUDIT_AGENTS, agentTypeOf, auditWriteVerdictOf, UNKNOWN_AGENT_REFUSAL } from './agents'
+import { isGhConfigPath, isGitConfigPath, isGitHookPath, isGitRefPath, isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
 import type { GuardContext } from './guard'
 import {
   backgrounded,
@@ -220,6 +220,8 @@ async function guardContextOf($: EngineInterface, root: string | undefined): Pro
 
 const GIT_CONFIG_REFUSAL =
   "a git config file is git's own: an alias, an include, `push.followTags` or a push refspec written there makes an ordinary push send tags and fire the LIVE release wave (AGENTS.md §6). Ask the person to change git's configuration."
+const GIT_FILE_REFUSAL =
+  "a git hook (or the tracked hook scripts the person installs), git's ref store, or gh's configuration belongs to the person: a hook runs behind every commit or push, a tag written in the ref store is a tag created (and once pushed fires the LIVE release wave), and a gh alias makes an ordinary command stand for a release (AGENTS.md §6). Ask the person."
 const SIGN_TOKEN_REFUSAL = "the /audit pane's one-time sign token folder belongs to the pane: Claude never reads or writes it."
 
 /** The type of the agent whose loop makes a call: from its spawn, else the session's agent list; undefined on the main loop. */
@@ -371,6 +373,7 @@ async function editVerdictOf($: EngineInterface, e: { tool: string; file_path: s
   const { options } = local
   if (isSignTokenPath(e.file_path)) return SIGN_TOKEN_REFUSAL
   if (isGitConfigPath(e.file_path)) return GIT_CONFIG_REFUSAL
+  if (isGitHookPath(e.file_path) || isGitRefPath(e.file_path) || isGhConfigPath(e.file_path)) return GIT_FILE_REFUSAL
   if (isLedgerPath(e.file_path)) {
     const whole = await ledgerTextsOf($, e)
     const ledger = ledgerVerdictOf(e.file_path, whole.before, whole.after)
@@ -893,7 +896,11 @@ export const register: Register = (on, options) => {
     const root = await rootOf($)
     const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
     if (root !== undefined) {
-      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag, context)
+      // A subagent the cockpit confines writes through the shell only where its Write may; one whose type cannot be told, nowhere.
+      const type = e.agentId === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+      const writeScope =
+        e.agentId === undefined ? undefined : type === undefined ? () => UNKNOWN_AGENT_REFUSAL : AUDIT_AGENTS.has(agentTypeOf(type)) ? (path: string) => auditWriteVerdictOf(type, path, root) : undefined
+      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag, { ...context, writeScope })
       if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
     } else if (local.options.secretScan) {
       // Outside the umbrella only the secret-file rule applies.

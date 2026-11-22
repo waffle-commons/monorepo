@@ -82,15 +82,21 @@ const WRAPPERS: Readonly<Record<string, ReadonlySet<string>>> = {
   xargs: new Set(['-I', '-i', '-L', '-l', '-n', '-P', '-s', '-E', '-e', '-d', '-a', '--arg-file', '--delimiter', '--max-args', '--max-procs', '--max-chars', '--replace']),
   sudo: new Set(['-u', '--user', '-g', '--group', '-C', '-h', '--host', '-p', '--prompt', '-U', '--other-user', '-r', '--role', '-t', '--type', '-D', '--chdir']),
   doas: new Set(['-u', '-C']),
-  unbuffer: new Set(),
+  unbuffer: new Set(['-p']),
   chronic: new Set(),
+  busybox: new Set(),
+  taskpolicy: new Set(['-c', '-d', '-g', '-t', '-l', '-p']),
+  ionice: new Set(['-c', '--class', '-n', '--classdata', '-p', '--pid', '-P', '--pgid', '-u', '--uid']),
+  chrt: new Set(['-T', '--sched-runtime', '-P', '--sched-period', '-D', '--sched-deadline']),
+  // expect's `spawn` (read once `expect -c` hands its script to the line reader).
+  spawn: new Set(),
 }
 
 /** Wrappers whose first plain word is their own argument, not the command: `timeout 60 git push`. */
-const WRAPPER_TAKES_ONE = new Set(['timeout', 'gtimeout'])
+const WRAPPER_TAKES_ONE = new Set(['timeout', 'gtimeout', 'chrt'])
 
 /** Shells whose `-c` argument is itself a command line. */
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash'])
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'yash', 'fish', 'csh', 'tcsh', 'expect'])
 
 /** Shell options that take a separate value. */
 const SHELL_OPTION_WITH_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file'])
@@ -184,6 +190,11 @@ export type GuardContext = {
   home?: string
   /** The secret files under the umbrella, absolute; undefined before the first scan. */
   secretFiles?: readonly string[]
+  /**
+   * Where the agent running the line may write, for an agent the cockpit confines (its Write scope):
+   * the refusal for a file it may not write, absolute, or undefined. Undefined: no confinement.
+   */
+  writeScope?: (path: string) => string | undefined
 }
 
 /** How deep the guard is in a command line, where it runs, and what it knows. */
@@ -1055,13 +1066,28 @@ const commandWordsOf = (words: string[]) => unwrap(words).cmd
 
 const basenameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
-/** Whether a push refspec only ever names the authorised release tag: `T`, `refs/tags/T`, `T:refs/tags/T`. */
+/** Whether a push refspec only ever names the authorised release tag: `T`, `refs/tags/T`, `tags/T`, `T:refs/tags/T`. */
 function isReleaseTagSpec(spec: string, releaseTag: string): boolean {
-  return releaseTag !== '' && spec.split(':').every(side => side.replace(/^refs\/tags\//, '') === releaseTag)
+  return releaseTag !== '' && spec.split(':').every(side => side.replace(/^(refs\/)?tags\//, '') === releaseTag)
+}
+
+/**
+ * Whether a refspec may name a tag on either side, as git resolves it: `refs/tags/…`, `tags/…` (git
+ * completes it to `refs/tags/…`), a bare version, any glob (`refs/*:refs/*`, `*:*`), a `+` prefix
+ * taken off first.
+ */
+const namesTagRef = (spec: string) => spec.includes('*') || spec.split(':').some(side => /^(refs\/)?tags\//.test(side.replace(/^\+/, '')) || VERSION_TAG.test(side.replace(/^\+/, '')))
+
+/** Whether a fetch refspec writes a tag ref, or a glob of refs, on this side: its destination is `refs/tags/…`, `tags/…`, a version or a glob. */
+const fetchesIntoTag = (spec: string) => {
+  const at = spec.indexOf(':')
+  if (at === -1) return false
+  const destination = spec.slice(at + 1)
+  return destination.includes('*') || /^(refs\/)?tags\//.test(destination) || VERSION_TAG.test(destination) || isDynamic(destination)
 }
 
 /** The `git push` options the push rules read, spelled in full. */
-const PUSH_OPTIONS = ['--delete', '--prune', '--tags', '--follow-tags', '--mirror', '--force', '--force-with-lease']
+const PUSH_OPTIONS = ['--delete', '--prune', '--tags', '--follow-tags', '--mirror', '--all', '--force', '--force-with-lease']
 
 /** The short `git push` options the push rules read, by letter. */
 const PUSH_LETTERS: Readonly<Record<string, string>> = { d: '--delete', f: '--force' }
@@ -1144,18 +1170,59 @@ const gitConfigRefusal = (what: string, releaseTag: string) =>
  * in-tree one too), a submodule's `.git/modules/…/config`, a worktree's, the global `~/.gitconfig`,
  * the XDG `git/config` and the system `gitconfig`. macOS folders ignore case, so the match does too.
  */
-const GIT_CONFIG_FILE = /(^|\/)(\.?git\/config(\.worktree)?|\.git\/(modules\/.+|worktrees\/[^/]+)\/config(\.worktree)?|\.?gitconfig[^/]*)$/i
+const GIT_CONFIG_FILE = /(^|\/)(\.?git\/config(\.worktree)?|[^/]+\.git\/config(\.worktree)?|[^/]*\.git\/(modules\/.+|worktrees\/[^/]+)\/config(\.worktree)?|\.?gitconfig[^/]*)$/i
+
+/** A git hooks folder or a file in it (a repository's, a submodule's, a worktree's, a bare one's), and the umbrella's tracked hook scripts. */
+const GIT_HOOK_FILE = /(^|\/)([^/]*\.git\/((modules\/.+|worktrees\/[^/]+)\/)?hooks|scripts\/hooks)(\/|$)/i
+
+/** A git ref store: the `refs/` folder and the `packed-refs` file, a submodule's and a bare repository's too. */
+const GIT_REF_FILE = /(^|\/)[^/]*\.git\/((modules\/.+|worktrees\/[^/]+)\/)?(refs(\/|$)|packed-refs$)/i
+
+/** gh's own configuration: its aliases (`config.yml`) and its logins (`hosts.yml`). */
+const GH_CONFIG_FILE = /(^|\/)gh\/(config|hosts)\.ya?ml$/i
+
+/** The AI layer the guard belongs to: the permission settings (the team's, the local ones, the user's) and this plugin. */
+const AI_LAYER_FILE = /(^|\/)\.claude\/(settings(\.local)?\.json$|plugins\/waffle-cockpit(\/|$))/i
+
+/** A word as a path, its redirection and any `key=` taken off, `.`, `..` and repeated slashes resolved. */
+function plainPathOf(word: string): string {
+  const path = withoutRedirection(word).replace(/^[^=]*=/, '')
+  if (path === '') return ''
+  return path.includes('..') ? normalized(path) : path.replace(/\/+/g, '/').replace(/(^|\/)(\.\/)+/g, '$1')
+}
 
 /** Whether a word names a git configuration file: see `GIT_CONFIG_FILE`. */
 export function isGitConfigPath(word: string): boolean {
-  const path = withoutRedirection(word).replace(/^[^=]*=/, '')
-  if (path === '') return false
-  const plain = path.includes('..') ? normalized(path) : path.replace(/\/+/g, '/').replace(/(^|\/)(\.\/)+/g, '$1')
-  return GIT_CONFIG_FILE.test(plain)
+  const plain = plainPathOf(word)
+  return plain !== '' && GIT_CONFIG_FILE.test(plain)
 }
+
+/** Whether a word names a git hook (or a hooks folder), or one of the umbrella's tracked hook scripts. */
+export function isGitHookPath(word: string): boolean {
+  const plain = plainPathOf(word)
+  return plain !== '' && GIT_HOOK_FILE.test(plain)
+}
+
+/** Whether a word names a git ref store: a tag written there is a tag created. */
+export function isGitRefPath(word: string): boolean {
+  const plain = plainPathOf(word)
+  return plain !== '' && GIT_REF_FILE.test(plain)
+}
+
+/** Whether a word names gh's configuration (its aliases, its logins). */
+export const isGhConfigPath = (word: string) => GH_CONFIG_FILE.test(plainPathOf(word))
+
+/** Whether a word names the permission settings or this plugin's own files. */
+export const isAiLayerPath = (word: string) => AI_LAYER_FILE.test(plainPathOf(word))
+
+/** Whether a word names a file only the person changes: git's configuration, hooks and refs, gh's configuration, the AI layer. */
+export const isProtectedGitPath = (word: string) => isGitConfigPath(word) || isGitHookPath(word) || isGitRefPath(word) || isGhConfigPath(word) || isAiLayerPath(word)
 
 /** A sed script or inline code that names a git configuration file. */
 const GIT_CONFIG_TEXT = /\.?git\/+config|gitconfig|\.git\/+modules\//i
+
+/** A sed script or inline code that names one of the protected files: see `isProtectedGitPath`. */
+const PROTECTED_TEXT = /\.?git\/+config|gitconfig|\.git\/+(modules|hooks|refs|worktrees)\b|packed-refs|scripts\/+hooks\/|gh\/+(config|hosts)\.ya?ml|\.claude\/+(settings|plugins\/+waffle-cockpit)/i
 
 /** Why `git <args>` is refused, or undefined. */
 function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
@@ -1174,6 +1241,32 @@ function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
     if (key !== undefined) return tagPushConfigRefusal(`git config ${key}`, releaseTag)
     const hook = rest.find(a => GIT_CONFIG_INDIRECT_KEY.test(a) || a === '-e' || a === '--edit' || a === 'edit')
     if (hook !== undefined) return gitConfigRefusal(`git config ${hook}`, releaseTag)
+    // A key that names a program git runs (a hook folder, a pager, a helper, a filter), set in any scope.
+    const sets = rest.includes('set') || rest.some(a => a === '--add' || a === '--replace-all')
+    const program = rest.find((a, k) => GIT_EXEC_KEY.test(a) && (sets || (rest[k + 1] !== undefined && !(rest[k + 1] ?? '').startsWith('-'))))
+    if (program !== undefined) return gitConfigRefusal(`git config ${program}`, releaseTag)
+  }
+
+  // An `ext::` transport runs a program as the remote.
+  const external = rest.find(a => /(^|[=:])ext::/i.test(a))
+  if (external !== undefined) return `\`${external}\`: an \`ext::\` URL makes git run a program as the remote, which the allow rules present as a fetch or a clone. Ask the person.`
+
+  // A ref written by hand: a tag created without `git tag`, or a batch of ref updates the guard cannot read.
+  if (sub === 'update-ref' || sub === 'symbolic-ref') {
+    const tagRef = rest.find(a => !a.startsWith('-') && (namesTagRef(a) || isDynamic(a)))
+    if (tagRef !== undefined || rest.includes('--stdin')) {
+      return `\`git ${sub} ${tagRef ?? '--stdin'}\` writes a tag ref by hand: a release tag, once pushed, fires the LIVE release wave (AGENTS.md §6). ${tagHintOf(releaseTag)}`
+    }
+  }
+  if (sub === 'fast-import') return `\`git fast-import\` creates the refs (tags included) its standard input names, which the guard cannot read. ${tagHintOf(releaseTag)}`
+
+  if (sub === 'fetch' || sub === 'pull') {
+    // The first operand is the remote; `tag <name>` fetches `refs/tags/<name>:refs/tags/<name>`.
+    const operands = rest.filter(a => !a.startsWith('-')).slice(1)
+    const intoTag = operands.find(spec => spec === 'tag' || fetchesIntoTag(spec))
+    if (intoTag !== undefined) {
+      return `\`git ${sub} … ${shown(intoTag)}\` writes a local tag ref (or a glob of refs) that a later push would send: a release tag fires the LIVE release wave (AGENTS.md §6). Fetch into a branch or \`FETCH_HEAD\`. ${tagHintOf(releaseTag)}`
+    }
   }
 
   if ((sub === 'remote' && rest[0] === 'add') || sub === 'clone') {
@@ -1193,11 +1286,11 @@ function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
     return 'never "sync" with `git submodule update --remote`: it detaches every submodule from its pre-release branch (AGENTS.md §6). Use `wfl sync:status` (read-only).'
   }
 
-  if (sub === 'push') {
+  if (sub === 'push' || sub === 'send-pack') {
     const specs = rest.filter(a => !a.startsWith('-')).slice(1) // the first non-option word is the remote
-    const tagFlags = rest.filter(a => turnsOn(a, '--tags', '--follow-tags', '--mirror'))
+    const tagFlags = rest.filter(a => turnsOn(a, '--tags', '--follow-tags', '--mirror', '--all'))
     const isDelete = rest.some(a => turnsOn(a, '--delete'))
-    const tagRefs = specs.filter(spec => spec.split(':').some(side => side.replace(/^\+/, '').startsWith('refs/tags/') || VERSION_TAG.test(side.replace(/^\+/, ''))))
+    const tagRefs = specs.filter(spec => namesTagRef(spec.replaceAll('*', '')))
     const refused = [...tagFlags, ...tagRefs.filter(spec => isDelete || !isReleaseTagSpec(spec, releaseTag))]
 
     if (refused.length > 0) {
@@ -1213,6 +1306,12 @@ function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
     const deletes = [...rest.filter(a => a !== '--delete' && turnsOn(a, '--delete', '--prune')), ...specs.filter(spec => /^:./.test(spec))]
     if (deletes.length > 0) {
       return `\`${deletes.join(' ')}\`: a push deletes remote refs only through \`--delete\`, the spelling the permission rules ask the person about. Name each ref with \`git push <remote> --delete <ref>\` (AGENTS.md §6).`
+    }
+
+    // A glob may match any tag (`refs/*:refs/*`, `*:*`): refused, after the delete spellings it may come with.
+    const globs = specs.filter(spec => spec.includes('*'))
+    if (globs.length > 0) {
+      return `tags are live: pushing ${globs.join(' ')} may send release tags, which fire the LIVE release wave (AGENTS.md §6). Name each branch. ${tagHintOf(releaseTag)}`
     }
   }
 
@@ -1310,6 +1409,10 @@ function dockerSecretOf(name: string, args: string[], ctx: Ctx): string | undefi
     const secret = docker.rest.filter(a => !a.startsWith('-')).find(a => isSecretPath(a.replace(/^[^:/]+:/, '')) || globSecretOf(a, ctx) !== undefined)
     if (secret !== undefined) return secretRefusal(secret)
   }
+  if (docker.sub === 'run' || docker.sub === 'create') {
+    const mounted = mountedSecretOf(docker.rest, ctx)
+    if (mounted !== undefined) return mounted
+  }
   if (docker.sub === 'inspect' || ((docker.sub === 'image' || docker.sub === 'network' || docker.sub === 'volume') && docker.rest[0] === 'inspect')) {
     const formats = docker.rest.flatMap((a, i) => (a === '-f' || a === '--format' ? [docker.rest[i + 1] ?? ''] : a.startsWith('--format=') ? [a.slice('--format='.length)] : /^-f./.test(a) ? [a.slice(2)] : []))
     if (formats.length === 0 || formats.some(f => !INSPECT_FIELDS.test(f))) {
@@ -1322,6 +1425,10 @@ function dockerSecretOf(name: string, args: string[], ctx: Ctx): string | undefi
     const sub = docker.rest[i]
     if ((sub === 'config' || sub === 'convert') && !docker.rest.slice(i + 1).some(a => COMPOSE_CONFIG_LISTS.has(a))) {
       return `\`docker compose ${sub}\` prints the resolved compose files with every \`.env\` value in them, which holds secrets. Use \`docker compose ${sub} --services\` (or \`--volumes\`, \`--images\`), or read the compose file itself.`
+    }
+    if (sub === 'run') {
+      const mounted = mountedSecretOf(docker.rest.slice(i + 1), ctx)
+      if (mounted !== undefined) return mounted
     }
   }
   return undefined
@@ -1437,13 +1544,35 @@ function clusterHas(word: string, letter: string, valued: string): boolean {
 }
 
 /** Git config keys that name a program git runs, or rewrite where it fetches from. */
-const GIT_EXEC_KEY = /^(core\.(pager|sshcommand|fsmonitor|editor|hookspath|askpass|gitproxy|alternaterefscommand)|diff\.external|sequence\.editor|ssh\.variant|(alias|pager|filter|credential|include|includeif|uploadpack|url|protocol|difftool|mergetool|man|browser|instaweb|sendemail|gpg)\..*|.*\.(textconv|command|cmd|program|helper|driver|clean|smudge|process|uploadpack|receivepack|proxy|vcs))$/i
+const GIT_EXEC_KEY = /^(core\.(pager|sshcommand|fsmonitor|editor|hookspath|askpass|gitproxy|alternaterefscommand)|diff\.external|sequence\.editor|ssh\.variant|(alias|pager|filter|credential|include|includeif|uploadpack|receive|url|protocol|difftool|mergetool|man|browser|instaweb|sendemail|gpg)\..*|.*\.(textconv|command|cmd|program|helper|driver|clean|smudge|process|uploadpack|receivepack|proxy|vcs))$/i
 
 /** The pagers `GIT_PAGER` / `PAGER` may name: the rest would run a program. */
 const SAFE_PAGERS = new Set(['', 'cat', 'less', 'more'])
 
 /** Git environment variables that name a program git runs, or config it reads. */
-const GIT_EXEC_ENV = /^(GIT_(SSH|SSH_COMMAND|EXTERNAL_DIFF|ASKPASS|EDITOR|SEQUENCE_EDITOR|EXEC_PATH|PROXY_COMMAND|TEMPLATE_DIR|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|CONFIG_PARAMETERS)|SSH_ASKPASS)=/
+const GIT_EXEC_ENV = /^(GIT_(SSH|SSH_COMMAND|EXTERNAL_DIFF|ASKPASS|EDITOR|SEQUENCE_EDITOR|EXEC_PATH|PROXY_COMMAND|TEMPLATE_DIR|ALLOW_PROTOCOL|PROTOCOL_FROM_USER|CONFIG|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|CONFIG_PARAMETERS)|SSH_ASKPASS)=/
+
+/**
+ * Variables that make a later command run a program, read another repository or configuration, or
+ * reach another Docker daemon: git's program and transport variables, `GIT_DIR`, `GH_CONFIG_DIR`,
+ * `DOCKER_HOST`, `DOCKER_CONTEXT`. A pager variable may name a plain pager.
+ */
+const PROGRAM_VARIABLE = /^(GIT_(SSH|SSH_COMMAND|EXTERNAL_DIFF|ASKPASS|EDITOR|SEQUENCE_EDITOR|EXEC_PATH|PROXY_COMMAND|TEMPLATE_DIR|ALLOW_PROTOCOL|PROTOCOL_FROM_USER|DIR|COMMON_DIR|PAGER)|PAGER|SSH_ASKPASS|GH_CONFIG_DIR|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG)$/
+
+/** The word that sets or exports a `PROGRAM_VARIABLE`, in any form, or undefined; a searched pattern is no setting. */
+function programVariableOf(words: string[]): string | undefined {
+  const patterns = new Set(searchPatternsOf(words))
+  const isSafePager = (name: string, value: string) => /PAGER$/.test(name) && SAFE_PAGERS.has(value)
+  const assigned = words.find(w => {
+    const at = w.indexOf('=')
+    if (at === -1 || patterns.has(w)) return false
+    const name = w.slice(0, at)
+    return PROGRAM_VARIABLE.test(name) && !isSafePager(name, w.slice(at + 1))
+  })
+  if (assigned !== undefined) return assigned
+  const cmd = commandWordsOf(words)
+  return SETTERS.has(basenameOf(cmd[0] ?? '')) ? cmd.slice(1).find(a => PROGRAM_VARIABLE.test(a) && !/PAGER$/.test(a)) : undefined
+}
 
 /** Why a git command line runs a program or writes a file through an option, or undefined. */
 function gitExecVerdictOf(words: string[], args: string[]): string | undefined {
@@ -1889,9 +2018,13 @@ function ghApiVerdictOf(args: string[], releaseTag: string): string | undefined 
   const { endpoint, method, fields, hasInput } = ghApiOf(args)
   const decoded = percentDecoded(endpoint)
   if (/(?:^|\/)actions\/(runs\/[^/]+\/(rerun|rerun-failed-jobs)|jobs\/[^/]+\/rerun)\/?(?:[?#]|$)/i.test(decoded)) return RERUN_REFUSAL
+  const path = decoded.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '').replace(/[?#].*$/s, '')
+  // A GraphQL query read from a file (`-F query=@file`) may be any mutation: the guard cannot read it.
+  if (/^graphql$/i.test(path) && (hasInput || Object.values(fields).flat().some(v => v.startsWith('@')))) {
+    return `\`gh api graphql\` with a field or a body read from a file sends a query the guard cannot read, which may be a tag, release or merge mutation (AGENTS.md §6). Pass the query inline with \`-f query='…'\`. ${tagHintOf(releaseTag)}`
+  }
   const isWrite = method === undefined ? Object.keys(fields).length > 0 || hasInput : method.toUpperCase() !== 'GET'
   if (!isWrite) return undefined
-  const path = decoded.replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '').replace(/[?#].*$/s, '')
   const dispatch = /(?:^|\/)actions\/workflows\/([^/]+)\/dispatches\/?$/i.exec(path)
   if (dispatch !== null) {
     const workflow = dispatch[1] ?? ''
@@ -1967,7 +2100,7 @@ function namesAuditInCode(code: string, interpreter: string): boolean {
 const LEDGER_FILE = /(^|[/=@])ledger\.json$/i
 
 /** Commands that write, move or delete every file they name; and those that write only their last one. */
-const LEDGER_CLOBBERS = new Set(['tee', 'mv', 'rm', 'truncate', 'touch', 'patch', 'shred', 'unlink'])
+const LEDGER_CLOBBERS = new Set(['tee', 'mv', 'rm', 'truncate', 'touch', 'patch', 'shred', 'unlink', 'chmod', 'chown', 'chflags', 'xattr'])
 const LEDGER_TARGETS = new Set(['cp', 'ln', 'install', 'rsync', 'ditto', 'scp'])
 
 /** The readers that run what they read as code (`awk -f <(…)`, `vim -S`), or hand it to the shell: a process substitution there is no pipe of text. */
@@ -1991,6 +2124,62 @@ function signsAudit(words: string[]): boolean {
   if (wfl !== -1 && words.slice(wfl + 1).includes('audit:sign')) return true
   const script = words.findIndex(w => basenameOf(w) === 'release-audit.py')
   return script !== -1 && words.slice(script + 1).includes('sign')
+}
+
+/**
+ * Whether a command reaches the sign-off script by another path: a copy, link or redirected copy of it,
+ * a name the shell expands to it, any python script's `sign` subcommand (a copy under any name), or
+ * python reading its script from standard input with `sign`.
+ */
+function reachesSignScript(words: string[]): boolean {
+  const cmd = commandWordsOf(words)
+  const name = basenameOf(cmd[0] ?? '')
+  const args = cmd.slice(1)
+  // The script copied, linked or written out under another name runs the sign-off by that name.
+  if (COPY_INTO.has(name) && copyOperandsOf(args).sources.some(namesAuditScript)) return true
+  if (args.some(namesAuditScript) && redirectionsOf(words).some(writesTarget)) return true
+  // The script run by a name the shell expands (`scripts/release-a*.py sign`).
+  if (namesAuditScript(cmd[0] ?? '') && basenameOf(cmd[0] ?? '') !== 'release-audit.py' && args.includes('sign')) return true
+  // Any python script's `sign` subcommand (a copy of the script under any name), or one read from standard input.
+  const python = pythonScriptOf(cmd)
+  if (python !== undefined) {
+    const fedScript = redirectionsOf(words).some(r => readsTarget(r) && namesAuditScript(r.target)) || words.some((w, i) => w === `${REDIRECT}<<<` && SIGN_WORDS.test(words[i + 1] ?? ''))
+    if (fedScript) return true
+    if (python.script === undefined || python.script === '-') return python.rest.includes('sign')
+    return python.rest[0] === 'sign' || (namesAuditScript(python.script) && python.rest.includes('sign'))
+  }
+  return false
+}
+
+/** Whether a word names the release-audit script, by its name or by a glob that matches it (`release-audit.p*`). */
+function namesAuditScript(word: string): boolean {
+  const name = basenameOf(withoutRedirection(word))
+  return name === 'release-audit.py' || (isGlob(name) && globRegexOf(name, true).test('release-audit.py'))
+}
+
+/** The python options that take a separate value; `-c` carries code and `-m` a module. */
+const PYTHON_VALUED = new Set(['-W', '-X', '-Q', '--check-hash-based-pycs'])
+
+/**
+ * The script a python command runs (`-` or undefined: standard input) and the words after it, past
+ * `uv run`'s options; undefined for no python, inline code (`-c`) or a module (`-m`).
+ */
+function pythonScriptOf(cmd: string[]): { script: string | undefined; rest: string[] } | undefined {
+  let i = 0
+  if (basenameOf(cmd[0] ?? '') === 'uv' && cmd[1] === 'run') {
+    i = 2
+    while (i < cmd.length && (cmd[i] ?? '').startsWith('-')) i += /^--(with|python|project|directory|package|env-file|group|extra|index)$/.test(cmd[i] ?? '') || cmd[i] === '-p' ? 2 : 1
+    const next = cmd[i] ?? ''
+    if (!/^(python[\d.]*|pypy[\d.]*)$/.test(basenameOf(next))) return next === '' ? undefined : { script: next, rest: cmd.slice(i + 1) }
+  } else if (!/^(python[\d.]*|pypy[\d.]*)$/.test(basenameOf(cmd[0] ?? ''))) return undefined
+  for (i++; i < cmd.length; i++) {
+    const a = cmd[i] ?? ''
+    if (a === '-' || !a.startsWith('-')) return { script: a, rest: cmd.slice(i + 1) }
+    if (a === '--') return { script: cmd[i + 1], rest: cmd.slice(i + 2) }
+    if (/^-[A-Za-z]*[cm]/.test(a)) return undefined
+    if (PYTHON_VALUED.has(a)) i++
+  }
+  return { script: undefined, rest: [] }
 }
 
 /** Each redirection of a simple command: its operator (with any file descriptor) and its target word. */
@@ -2021,25 +2210,92 @@ const EDITORS = new Set(['vi', 'vim', 'nvim', 'ex', 'ed', 'nano', 'emacs'])
  * edit (`sed -i`, `perl -i`, `awk -i inplace`), `dd of=`, `sort -o`, `uniq`'s output, a sed `w`.
  */
 function protectedWriteOf(words: string[], isProtected: (word: string) => boolean, text: RegExp): string | undefined {
-  const redirected = redirectionsOf(words).find(r => writesTarget(r) && isProtected(r.target))
+  // A glob the shell expands (`> .git/conf?g`) is protected when it may match a protected file.
+  const hits = (word: string) => isProtected(word) || globMayName(word, isProtected)
+  const redirected = redirectionsOf(words).find(r => writesTarget(r) && hits(r.target))
   if (redirected !== undefined) return `${redirected.operator} ${redirected.target}`
   const cmd = commandWordsOf(words)
   const name = basenameOf(cmd[0] ?? '')
   const args = cmd.slice(1)
-  const named = args.find(isProtected)
+  // A copy into a folder writes `<folder>/<source name>`: `cp /tmp/config .git`.
+  if (COPY_INTO.has(name)) {
+    const landed = copyDestinationsOf(args).find(hits)
+    if (landed !== undefined) return `${name} … ${landed}`
+  }
+  const named = args.find(hits)
   if (named === undefined) return undefined
   if (LEDGER_CLOBBERS.has(name) || EDITORS.has(name)) return `${name} ${named}`
-  if (LEDGER_TARGETS.has(name) && isProtected(args.filter(w => !w.startsWith('-')).pop() ?? '')) return `${name} … ${named}`
+  if (LEDGER_TARGETS.has(name) && hits(args.filter(w => !w.startsWith('-')).pop() ?? '')) return `${name} … ${named}`
   if ((name === 'sed' || name === 'gsed' || name === 'perl') && args.some(w => /^-[A-Za-z]*i/.test(w) || w.startsWith('--in-place'))) return `${name} -i ${named}`
   if (/^g?awk$/.test(name) && args.includes('inplace')) return `${name} -i inplace ${named}`
-  if (name === 'dd' && args.some(w => w.startsWith('of=') && isProtected(w))) return `dd ${named}`
+  if (name === 'dd' && args.some(w => w.startsWith('of=') && hits(w))) return `dd ${named}`
   if (name === 'sort') {
     const out = sortOutputOf(args)
-    if (typeof out === 'string' && isProtected(out)) return `sort -o ${out}`
+    if (typeof out === 'string' && hits(out)) return `sort -o ${out}`
   }
-  if (name === 'uniq' && isProtected(uniqOutputOf(args) ?? '')) return `uniq … ${named}`
+  if (name === 'uniq' && hits(uniqOutputOf(args) ?? '')) return `uniq … ${named}`
   if ((name === 'sed' || name === 'gsed') && (sedScriptsOf(args) ?? []).some(script => sedWrites(script) && text.test(script))) return `${name} w ${named}`
   return undefined
+}
+
+/** The commands that copy, move or link their sources into a destination that may be a folder. */
+const COPY_INTO = new Set(['cp', 'gcp', 'mv', 'gmv', 'ln', 'gln', 'install', 'ginstall', 'rsync', 'ditto', 'scp'])
+
+/** The sources and the destination of a copy, a move or a link: every operand but the last, or all of them with `-t`. */
+function copyOperandsOf(args: string[]): { sources: string[]; destination: string | undefined } {
+  const operands: string[] = []
+  let target: string | undefined
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (a === '--') {
+      operands.push(...args.slice(i + 1))
+      break
+    }
+    if (a === '-t' || a === '--target-directory') target = args[++i] ?? ''
+    else if (a.startsWith('--target-directory=')) target = a.slice('--target-directory='.length)
+    else if (/^-[^-]*t$/.test(a)) target = args[++i] ?? ''
+    else if (/^-[^-]*t./.test(a)) target = a.slice(a.indexOf('t') + 1)
+    else if (a.startsWith('-')) i += COPIER_VALUED.has(a) ? 1 : 0
+    else operands.push(a)
+  }
+  if (target !== undefined) return { sources: operands, destination: target }
+  return { sources: operands.slice(0, -1), destination: operands.at(-1) }
+}
+
+/** Where a copy may land: the destination itself, and `<destination>/<source name>` when it is a folder. */
+function copyDestinationsOf(args: string[]): string[] {
+  const { sources, destination } = copyOperandsOf(args)
+  if (destination === undefined) return []
+  const folder = destination.replace(/\/+$/, '')
+  // A destination named like a file (`backup.json`, but not `.git` or `x.git`) is taken as one.
+  const name = basenameOf(folder)
+  const isFile = !destination.endsWith('/') && !args.some(a => a === '-t' || a.startsWith('--target-directory')) && /.\.[A-Za-z][A-Za-z0-9]{0,4}$/.test(name) && !/\.git$/i.test(name)
+  return isFile ? [destination] : [destination, ...sources.map(source => `${folder}/${basenameOf(source.replace(/\/+$/, ''))}`)]
+}
+
+/** The protected files a glob is tried against, by their tails: `.git/config`, a hook, a tag ref, a ledger, gh's and the AI layer's files. */
+const PROTECTED_PROBES = [
+  '.git/config', '.git/config.worktree', '.git/packed-refs', '.git/hooks/pre-push', '.git/refs/tags/0.0.0', '.git/modules/x/config',
+  '.gitconfig', 'git/config', 'ledger.json', '.config/gh/config.yml', '.config/gh/hosts.yml', '.claude/settings.json',
+  '.claude/settings.local.json', '.claude/plugins/waffle-cockpit/hooks/guard.ts', 'scripts/hooks/pre-push-sanity.sh',
+]
+
+/** Whether a glob word may expand to a protected file: its literal folder joined to each probe's tail, tried against the glob. */
+function globMayName(word: string, isProtected: (word: string) => boolean): boolean {
+  const glob = withoutRedirection(word)
+  if (!isGlob(glob)) return false
+  const segments = glob.split('/')
+  const first = segments.findIndex(isGlob)
+  const literal = segments.slice(0, first).join('/')
+  const re = globRegexOf(glob, true)
+  return PROTECTED_PROBES.some(probe => {
+    const parts = probe.split('/')
+    return parts.some((_, k) => {
+      const tail = parts.slice(k).join('/')
+      const candidate = first === 0 ? tail : `${literal}/${tail}`
+      return re.test(candidate) && isProtected(candidate)
+    })
+  })
 }
 
 /** The git configuration file a simple command writes, as it read it, or undefined. */
@@ -2079,6 +2335,7 @@ function auditVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (words.some(w => /^WFL_AUDIT_SIGNER=/.test(w))) {
     return "`WFL_AUDIT_SIGNER` marks the cockpit's own /audit pane, the maintainer's way to record a decision: Claude never sets it."
   }
+  if (reachesSignScript(words)) return SIGN_REFUSAL
   // Setting the pane's variables, or naming its folder, is refused; a search for their names is not.
   const patterns = new Set(searchPatternsOf(words))
   if (words.some(w => /^WFL_AUDIT_SIGN\w*=/.test(w) || (!patterns.has(w) && (TOKEN_SPELLING.test(w) || globReachesToken(w, ctx))))) return TOKEN_REFUSAL
@@ -2108,10 +2365,10 @@ const secretRefusal = (word: string) =>
 const GIT_READERS = new Set(['show', 'diff', 'cat-file', 'blame', 'grep', 'archive'])
 
 /** Git subcommands whose words the release rules read: a word the guard cannot read there fails closed. */
-const GIT_RELEASE = new Set(['push', 'tag', 'merge', 'rebase', 'reset'])
+const GIT_RELEASE = new Set(['push', 'tag', 'merge', 'rebase', 'reset', 'send-pack', 'update-ref', 'symbolic-ref', 'fast-import'])
 
 /** `gh` commands whose words the release rules read (with `gh api`). */
-const GH_RELEASE = new Set(['workflow run', 'release create', 'release upload', 'release edit', 'pr merge'])
+const GH_RELEASE = new Set(['workflow run', 'workflow enable', 'release create', 'release new', 'release upload', 'release edit', 'pr merge', 'extension install', 'extension exec', 'extension upgrade', 'extensions install', 'extensions exec', 'ext install', 'ext exec'])
 
 /** Options whose value is prose (a message, notes, a title): a value the shell expands there runs nothing. */
 const TEXT_OPTIONS = new Set(['-m', '--message', '--notes', '--body', '--title', '--subject'])
@@ -2209,7 +2466,7 @@ function releaseCreateVerdictOf(args: string[], releaseTag: string): string | un
 /** Why a `gh` command (past its global options) is refused, or undefined. */
 function ghVerdictOf(gh: string[], releaseTag: string): string | undefined {
   const [group, sub] = gh
-  if (group === 'release' && sub === 'create') return releaseCreateVerdictOf(gh.slice(2), releaseTag)
+  if (group === 'release' && (sub === 'create' || sub === 'new')) return releaseCreateVerdictOf(gh.slice(2), releaseTag)
   if (group === 'workflow' && sub === 'run') return workflowRunVerdictOf(gh.slice(2), releaseTag)
   if (group === 'api') return ghApiVerdictOf(gh.slice(1), releaseTag)
   if (group === 'release' && sub === 'edit') return releaseEditVerdictOf(gh.slice(2), releaseTag)
@@ -2223,6 +2480,12 @@ function ghVerdictOf(gh: string[], releaseTag: string): string | undefined {
   }
   if (group === 'alias' && sub !== 'list' && sub !== 'ls' && sub !== undefined) {
     return `\`gh alias ${sub}\` makes a new \`gh\` command stand for another one (a release, a merge, a shell command), which the guard and the permission rules would read under the alias's name. Run the command itself.`
+  }
+  if ((group === 'extension' || group === 'extensions' || group === 'ext') && sub !== undefined && !['list', 'ls', 'search', 'browse'].includes(sub)) {
+    return `\`gh ${group} ${sub}\` installs or runs a \`gh\` extension, a program of its own that the guard and the permission rules would read under a \`gh\` command's name. Ask the person.`
+  }
+  if (group === 'workflow' && sub === 'enable') {
+    return `\`gh workflow enable\` turns a workflow back on, the release wave's included, which the person disabled on purpose (AGENTS.md §6). Ask the person.`
   }
   return undefined
 }
@@ -2262,6 +2525,331 @@ function copiedSecretOf(args: string[], ctx: Ctx): string | undefined {
   }
   const sources = hasTarget ? operands : operands.slice(0, -1)
   return sources.find(w => isSecretPath(w) || globSecretOf(w, ctx) !== undefined)
+}
+
+/** Why a command writes a file only the person changes: a git ref store, a hook, gh's configuration, the AI layer; or undefined. */
+function protectedFileWriteOf(words: string[], ctx: Ctx): string | undefined {
+  const ref = protectedWriteOf(words, isGitRefPath, /refs\/|packed-refs/i)
+  if (ref !== undefined) {
+    return `\`${shown(ref)}\` writes git's ref store by hand: a tag written there is a tag created, and once pushed it fires the LIVE release wave (AGENTS.md §6). ${tagHintOf(ctx.releaseTag)}`
+  }
+  const hook = protectedWriteOf(words, isGitHookPath, /hooks\//i)
+  if (hook !== undefined) {
+    return `\`${shown(hook)}\` writes a git hook (or the tracked hook scripts the person installs), a program git runs behind a commit, a checkout or a push: Claude never writes one. Ask the person.`
+  }
+  const gh = protectedWriteOf(words, isGhConfigPath, /gh\/+(config|hosts)/i)
+  if (gh !== undefined) {
+    return `\`${shown(gh)}\` writes gh's configuration: an alias there makes an ordinary \`gh\` command stand for a release, a merge or a shell command. Ask the person.`
+  }
+  const ai = protectedWriteOf(words, isAiLayerPath, /\.claude\//i)
+  return ai === undefined ? undefined : protectedRefusal(shown(ai))
+}
+
+const protectedRefusal = (what: string) =>
+  `\`${what}\` writes a file only the person changes through the shell (git's configuration, hooks or refs, gh's configuration, the permission settings or the cockpit's own files). The cockpit changes through the Edit and Write tools; ask the person for the rest.`
+
+/** The device files a command may always write: a redirection to them writes no file. */
+const DEVICE = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/
+
+/**
+ * Why a confined agent's command writes outside its scope (`GuardContext.writeScope`), or undefined:
+ * a redirection, a writer's files, a copy's destination, an in-place edit, inline code that writes.
+ * A path the guard cannot resolve is refused (fail closed).
+ */
+function scopeVerdictOf(words: string[], ctx: Ctx): string | undefined {
+  const scope = ctx.guard.writeScope
+  if (scope === undefined) return undefined
+  const check = (word: string): string | undefined => {
+    const plain = withoutRedirection(word)
+    if (DEVICE.test(plain)) return undefined
+    const path = isUnknown(plain) || isGlob(plain) ? undefined : absoluteOf(plain, ctx)
+    return path === undefined ? `this agent writes only where its Write may, and \`${shown(word)}\` is a path the guard cannot resolve (fail closed).` : scope(path)
+  }
+  // Each group passes when one of its paths is in scope: a copy lands on its destination or in it.
+  const groups: string[][] = redirectionsOf(words).filter(writesTarget).map(r => [r.target])
+  const cmd = commandWordsOf(words)
+  const name = basenameOf(cmd[0] ?? '')
+  const args = cmd.slice(1)
+  const operands = args.filter(a => !a.startsWith('-'))
+  if (COPY_INTO.has(name)) {
+    const { sources, destination } = copyOperandsOf(args)
+    if (destination !== undefined) groups.push(copyDestinationsOf(args))
+    if (name === 'mv' || name === 'gmv') groups.push(...sources.map(s => [s]))
+  } else if (FILE_WRITERS.has(name) || EDITORS.has(name) || (/^(g?sed|perl)$/.test(name) && sedInPlace(args)) || (/^g?awk$/.test(name) && args.includes('inplace'))) {
+    groups.push(...operands.map(a => [a]))
+  } else if (name === 'sort' || name === 'uniq') {
+    const out = name === 'sort' ? sortOutputOf(args) : uniqOutputOf(args)
+    if (out !== undefined) groups.push([out === true ? DYNAMIC : out])
+  }
+  if (name === 'dd') groups.push(...args.filter(a => a.startsWith('of=')).map(a => [a.slice(3)]))
+  for (const group of groups) {
+    const refusals = group.map(check)
+    if (refusals.every(r => r !== undefined)) return refusals[0]
+  }
+  if (INLINE_CODE.test(name) && codeWrites(args.join('\n'), name)) return `this agent writes only where its Write may, and \`${name}\` code that writes names files the guard cannot check (fail closed).`
+  return undefined
+}
+
+/** What marks inline code as running a program: a shell-out call in any of the interpreters the guard knows. */
+const CODE_RUNS =
+  /\bos\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*)|\bsubprocess\b|\bpty\.spawn|\bcommands\.getoutput|child_process|\b(execSync|execFileSync|spawnSync)\b|\b(system|exec|popen|passthru|shell_exec|proc_open|pcntl_exec|spawn)\s*\(|\bqx\s*[({[/|]|%x|do shell script|\bDeno\.(run|Command)|\bBun\.(spawn|\$)|\bIO\.popen|\bOpen3\b|\bKernel\.(system|exec|spawn)/
+
+/** The commands the guard reads closely, named in inline code. */
+const CODE_NAMES_GUARDED = /\b(git|gh|wfl|docker|sh|bash|zsh|ksh|dash|fish|eval|security|launchctl|composer)\b|release-audit/
+
+/** What marks inline code as building a string at run time: an f-string, an interpolation, a concatenation, a format. */
+const CODE_BUILDS = /\bf['"]|\$\{|#\{|\.format\s*\(|['"`]\s*(\+|\.(?![\w(])|%)|(\+|\.)\s*['"`]|\.join\s*\(|%\s*\(|\bsprintf\b/
+
+/**
+ * Why inline code that runs a program is refused, or undefined: each string literal it passes (and
+ * each run of literals a list joins, `['git', 'push']`) is read as a command line; code that builds
+ * its command at run time and names a guarded command fails closed.
+ */
+function codeRunVerdictOf(code: string, interpreter: string, ctx: Ctx): string | undefined {
+  const isBacktick = /^(perl|ruby|php)/.test(interpreter) && code.includes('`')
+  if (!CODE_RUNS.test(code) && !isBacktick) return undefined
+  if (ctx.depth > 3) return TOO_DEEP
+  const matches = [...code.matchAll(/(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g)]
+  const lists: string[] = []
+  let run: string[] = []
+  matches.forEach((m, k) => {
+    const previous = matches[k - 1]
+    const gap = previous === undefined ? undefined : code.slice((previous.index ?? 0) + previous[0].length, m.index ?? 0)
+    if (gap !== undefined && /^\s*,\s*$/.test(gap)) run.push(m[2] ?? '')
+    else {
+      if (run.length > 1) lists.push(run.join(' '))
+      run = [m[2] ?? '']
+    }
+  })
+  if (run.length > 1) lists.push(run.join(' '))
+  const quoted = [...code.matchAll(/\bqx\s*([({[/|])(.*?)[)}\]/|]/g)].map(m => m[2] ?? '')
+  for (const text of [...matches.map(m => m[2] ?? ''), ...lists, ...quoted]) {
+    const verdict = verdictOfLine(text, { ...ctx, via: `${interpreter} code` })
+    if (verdict !== undefined) return verdict
+  }
+  if (CODE_NAMES_GUARDED.test(code) && CODE_BUILDS.test(code)) {
+    return `\`${interpreter}\` code runs a program whose command line it builds at run time, which the guard cannot read: it refuses (fail closed). Run the command directly.`
+  }
+  return undefined
+}
+
+/** The `awk` options that take a separate value. */
+const AWK_VALUED = new Set(['-F', '-v', '-f', '-e', '-i', '-l', '--field-separator', '--assign', '--file', '--source', '--include', '--load'])
+
+/** The program an `awk` command runs: its `-e` / `--source` texts, or its first operand; undefined when it reads one from a file. */
+function awkProgramOf(args: string[]): string | undefined {
+  const sources: string[] = []
+  let hasFile = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (a === '--') return sources.length > 0 || hasFile ? sources.join('\n') || undefined : args[i + 1]
+    if (a === '-e' || a === '--source') sources.push(args[++i] ?? '')
+    else if (a.startsWith('--source=')) sources.push(a.slice('--source='.length))
+    else if (a === '-f' || a === '--file') {
+      hasFile = true
+      i++
+    } else if (a.startsWith('--file=') || /^-f./.test(a)) hasFile = true
+    else if (AWK_VALUED.has(a)) i++
+    else if (!a.startsWith('-')) return sources.length > 0 || hasFile ? sources.join('\n') || undefined : a
+  }
+  return sources.length > 0 ? sources.join('\n') : undefined
+}
+
+/**
+ * Why an `awk` program is refused, or undefined: the commands it runs (`system("…")`, `"…" | getline`,
+ * `print | "…"`) read as command lines, a command it builds at run time or a `|&` (fail closed), and a
+ * print into a protected file or a file it names at run time.
+ */
+function awkVerdictOf(args: string[], ctx: Ctx): string | undefined {
+  const program = awkProgramOf(args)
+  if (program === undefined) return undefined
+  const literals: string[] = []
+  const masked = program.replace(/"((?:[^"\\]|\\.)*)"/g, (_, body: string) => {
+    literals.push(body)
+    return ` S${literals.length - 1} `
+  })
+  const literalOf = (token: string) => /^S(\d+)$/.exec(token)?.[1]
+  const unread = 'an `awk` program that runs a command, or prints to a file, it builds at run time: the guard cannot read it, so it refuses (fail closed). Run the command directly.'
+  const count = (re: RegExp) => [...masked.matchAll(re)].length
+  if (masked.includes('|&')) return unread
+  if (count(/\bsystem\s*\(/g) !== count(/\bsystem\s*\(\s*S\d+\s*\)/g) || count(/\|\s*getline/g) !== count(/S\d+\s*\|\s*getline/g)) return unread
+  const pipes = [...masked.matchAll(/\b(?:print|printf)\b[^;}|]*\|(?!\|)\s*(\S+)/g)].map(m => m[1] ?? '')
+  if (pipes.some(p => literalOf(p) === undefined)) return unread
+  const commands = [
+    ...[...masked.matchAll(/\bsystem\s*\(\s*S(\d+)\s*\)/g), ...masked.matchAll(/S(\d+)\s*\|\s*getline/g)].map(m => m[1] ?? ''),
+    ...pipes.map(p => literalOf(p) ?? ''),
+  ]
+  for (const n of commands) {
+    const verdict = ctx.depth > 3 ? TOO_DEEP : verdictOfLine(literals[Number(n)] ?? '', { ...ctx, via: 'awk' })
+    if (verdict !== undefined) return verdict
+  }
+  for (const target of [...masked.matchAll(/\b(?:print|printf)\b[^;}|]*?>>?\s*(\S+)/g)].map(m => m[1] ?? '')) {
+    const n = literalOf(target)
+    if (n === undefined || ctx.guard.writeScope !== undefined) return unread
+    const file = literals[Number(n)] ?? ''
+    if (isProtectedGitPath(file) || LEDGER_FILE.test(file)) return protectedRefusal(`awk … > "${file}"`)
+  }
+  return undefined
+}
+
+/** The Composer configuration keys that hold a registry credential. */
+const COMPOSER_AUTH = /^(github-oauth|gitlab-oauth|gitlab-token|http-basic|bearer|bitbucket-oauth|forgejo-token|custom-headers)(\.|$)/
+
+/** The credential a `composer config` reads or writes (`github-oauth.…`, `--auth`, the global list), or undefined. */
+function composerAuthOf(args: string[]): string | undefined {
+  if (!args.includes('config')) return undefined
+  const key = args.find(a => COMPOSER_AUTH.test(a))
+  if (key !== undefined) return key
+  if (args.includes('--auth')) return '--auth'
+  const lists = args.some(a => a === '-l' || a === '--list')
+  return lists && args.some(a => a === '-g' || a === '--global') ? '--list --global' : undefined
+}
+
+/** The files a `tar` command archives, each with the folder `-C` set before it, and whether it creates an archive. */
+function tarSourcesOf(args: string[]): { creates: boolean; sources: { word: string; base: string | undefined }[] } {
+  let creates = false
+  let base: string | undefined
+  const sources: { word: string; base: string | undefined }[] = []
+  const cluster = (letters: string, i: number): number => {
+    let at = i
+    if (/[cru]/.test(letters)) creates = true
+    for (const letter of letters) {
+      if (letter === 'C') base = args[++at] ?? ''
+      else if ('fbTX'.includes(letter)) at++
+    }
+    return at
+  }
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (i === 0 && /^[A-Za-z]+$/.test(a)) i = cluster(a, i)
+    else if (a === '--create' || a === '--append' || a === '--update') creates = true
+    else if (a === '--directory') base = args[++i] ?? ''
+    else if (a.startsWith('--directory=')) base = a.slice('--directory='.length)
+    else if (a === '--file' || a === '--exclude' || a === '--files-from') i++
+    else if (/^-[A-Za-z]+$/.test(a)) i = cluster(a.slice(1), i)
+    else if (!a.startsWith('-')) sources.push({ word: a, base })
+  }
+  return { creates, sources }
+}
+
+/**
+ * Why a copy, a move or an archive takes a folder that holds a secret, or undefined: `cp -r`, `mv`,
+ * `rsync`, `ditto`, `scp -r`, `tar c`, `zip -r` and `docker cp`. Before the first scan, a recursive
+ * copy in or around the umbrella is refused (fail closed).
+ */
+function copiedTreeOf(name: string, args: string[], ctx: Ctx): string | undefined {
+  let sources: { word: string; base: string | undefined }[] = []
+  let isRecursive = true
+  if (COPY_INTO.has(name)) {
+    if (name === 'ln' || name === 'gln' || name === 'install' || name === 'ginstall') return undefined
+    sources = copyOperandsOf(args).sources.map(word => ({ word, base: undefined }))
+    if (/^g?cp$|^scp$/.test(name)) isRecursive = args.some(a => /^-[A-Za-z]*[rRa]/.test(a) || a === '--recursive' || a === '--archive')
+  } else if (name === 'tar' || name === 'gtar' || name === 'bsdtar') {
+    const tar = tarSourcesOf(args)
+    if (!tar.creates) return undefined
+    sources = tar.sources
+  } else if (name === 'zip') {
+    sources = args.filter(a => !a.startsWith('-')).slice(1).map(word => ({ word, base: undefined }))
+  } else if (name === 'docker') {
+    const docker = dockerSubOf(args)
+    if (docker?.sub !== 'cp') return undefined
+    sources = docker.rest.filter(a => !a.startsWith('-')).slice(0, -1).filter(a => !/^[^/:]+:/.test(a)).map(word => ({ word, base: undefined }))
+  } else return undefined
+  for (const { word, base } of sources) {
+    if (isDynamic(word)) continue
+    const at = base === undefined ? ctx : { ...ctx, cwd: absoluteOf(base, ctx) }
+    const path = absoluteOf(word, at)
+    if (path === undefined) continue
+    const held = exposedUnder(path, ctx, () => true)
+    if (held === undefined || (held === path && (!isRecursive || ctx.guard.secretFiles !== undefined))) continue
+    return `\`${name} … ${shown(word)}\` takes a folder that holds \`${held}\`, which holds secrets, where any reader reaches it. Copy the files you need by name, or exclude the secrets.`
+  }
+  return undefined
+}
+
+/** Why `make` is refused for a makefile it reads from standard input (`-f -`), whose recipes the guard cannot read; or undefined. */
+function stdinMakeOf(name: string, args: string[]): string | undefined {
+  if (!/^[gb]?make$/.test(name)) return undefined
+  const fromStdin = args.some((a, i) => a === '-f-' || a === '--file=-' || a === '--makefile=-' || ((a === '-f' || a === '--file' || a === '--makefile') && args[i + 1] === '-'))
+  return fromStdin ? '`make -f -` runs the recipes of a makefile it reads from standard input, which the guard cannot read: write the makefile and run it by name, or run the commands directly.' : undefined
+}
+
+/**
+ * Why a push is refused for the repository it runs in, or undefined: another git folder (`--git-dir`),
+ * or a repository outside the umbrella, whose configuration (a push refspec, a mirror) the guard has
+ * not read.
+ */
+function gitRepoVerdictOf(args: string[], ctx: Ctx): string | undefined {
+  const sub = gitSubOf(args)
+  if (sub !== 'push' && sub !== 'send-pack') return undefined
+  const globals = args.slice(0, args.indexOf(sub))
+  const gitDir = globals.find(a => a === '--git-dir' || a.startsWith('--git-dir='))
+  const refuse = (what: string) =>
+    `\`${what}\` pushes from a repository outside the umbrella, whose configuration (a push refspec, a mirror, an alias) the guard has not read: a tag it sends fires the LIVE release wave (AGENTS.md §6). Push from the umbrella or one of its submodules. ${tagHintOf(ctx.releaseTag)}`
+  if (gitDir !== undefined) return refuse(`git ${gitDir} ${sub}`)
+  const root = ctx.guard.root
+  if (root === undefined) return undefined
+  let dir = ctx.cwd
+  for (let k = 0; k < globals.length; k++) {
+    if (globals[k] !== '-C') continue
+    const value = globals[k + 1] ?? ''
+    dir = dir === undefined && !value.startsWith('/') ? undefined : absoluteOf(value, { ...ctx, cwd: dir })
+    k++
+  }
+  if (dir === undefined || holds(root, dir)) return undefined
+  return refuse(`git -C ${shown(dir)} ${sub}`)
+}
+
+/** The `docker` words that point it at another daemon (`--context`, `-c`, `-H`, `--host`), or a context it switches to; undefined for the local one. */
+function dockerDaemonOf(args: string[]): string | undefined {
+  for (let i = 0; i < args.length && (args[i] ?? '').startsWith('-'); i += DOCKER_OPTION_WITH_VALUE.has(args[i] ?? '') ? 2 : 1) {
+    const a = args[i] ?? ''
+    if (['-c', '--context', '-H', '--host'].includes(a) || /^(--context|--host)=/.test(a) || /^-[cH]./.test(a)) return a
+  }
+  const docker = dockerSubOf(args)
+  if (docker?.sub === 'context' && ['use', 'create', 'update', 'import'].includes(docker.rest[0] ?? '')) return `context ${docker.rest[0] ?? ''}`
+  return undefined
+}
+
+/** The `docker run|create` mount sources (`-v src:dst`, `--volume`, `--mount source=…`) and env files, as given. */
+function dockerMountsOf(rest: string[]): { mounts: string[]; envFiles: string[] } {
+  const mounts: string[] = []
+  const envFiles: string[] = []
+  const volume = (value: string) => {
+    const source = value.split(':')[0] ?? ''
+    if (/^[/.~$]/.test(source)) mounts.push(source)
+  }
+  const mount = (value: string) => {
+    const source = /(?:^|,)(?:source|src)=([^,]*)/.exec(value)?.[1]
+    if (source !== undefined) mounts.push(source)
+  }
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i] ?? ''
+    if (a === '-v' || a === '--volume') volume(rest[++i] ?? '')
+    else if (a.startsWith('--volume=')) volume(a.slice('--volume='.length))
+    else if (/^-v./.test(a)) volume(a.slice(2))
+    else if (a === '--mount') mount(rest[++i] ?? '')
+    else if (a.startsWith('--mount=')) mount(a.slice('--mount='.length))
+    else if (a === '--env-file') envFiles.push(rest[++i] ?? '')
+    else if (a.startsWith('--env-file=')) envFiles.push(a.slice('--env-file='.length))
+  }
+  return { mounts, envFiles }
+}
+
+/** Why a `docker run|create` mounts a secret, or a folder that holds one, or loads one as its environment; or undefined. */
+function mountedSecretOf(rest: string[], ctx: Ctx): string | undefined {
+  const { mounts, envFiles } = dockerMountsOf(rest)
+  const envFile = envFiles.find(f => isSecretPath(f) || globSecretOf(f, ctx) !== undefined)
+  if (envFile !== undefined) return secretRefusal(envFile)
+  for (const source of mounts) {
+    if (isSecretPath(source)) return secretRefusal(source)
+    const path = isDynamic(source) ? undefined : absoluteOf(source, ctx)
+    const held = path === undefined ? source : exposedUnder(path, ctx, () => true)
+    if (held !== undefined) {
+      return `\`docker … -v ${shown(source)}\` mounts \`${shown(held)}\`, which holds secrets (or a folder the guard cannot read), into a container any command there reads. Mount the folder you need, without its secrets.`
+    }
+  }
+  return undefined
 }
 
 /** The secret files inline code names in its string literals or its paths (`open('.env')`, `~/.aws/credentials`), or undefined. */
@@ -2396,6 +2984,17 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const configWrite = gitConfigWriteOf(words)
   if (configWrite !== undefined) return gitConfigRefusal(shown(configWrite), ctx.releaseTag)
 
+  const programVariable = programVariableOf(words)
+  if (programVariable !== undefined) {
+    return `\`${shown(programVariable)}\` makes a later command run a program, read another repository's or gh's configuration, or reach another Docker daemon, behind the guard's back: Claude never sets it. Ask the person.`
+  }
+
+  const protectedWrite = protectedFileWriteOf(words, ctx)
+  if (protectedWrite !== undefined) return protectedWrite
+
+  const scoped = scopeVerdictOf(words, ctx)
+  if (scoped !== undefined) return scoped
+
   const rgConfig = words.find(w => /^RIPGREP_CONFIG_PATH=/.test(w))
   if (rgConfig !== undefined) {
     return `\`${shown(rgConfig)}\` makes every \`rg\` read options from a file, \`--pre\` (which runs a program) included, which the allow rules present as a read. Pass the options on the command line.`
@@ -2434,7 +3033,30 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     if (named !== undefined) return secretRefusal(named)
     const code = args.join('\n')
     if (GIT_CONFIG_TEXT.test(code) && codeWrites(code, name)) return gitConfigRefusal(`${name} …`, ctx.releaseTag)
+    if (PROTECTED_TEXT.test(code) && codeWrites(code, name)) return protectedRefusal(`${name} …`)
+    const runs = codeRunVerdictOf(code, name, deeper)
+    if (runs !== undefined) return runs
   }
+
+  if (/^[gmn]?awk$/.test(name)) {
+    const awk = awkVerdictOf(args, deeper)
+    if (awk !== undefined) return awk
+  }
+
+  if (name === 'launchctl' && (args[0] === 'getenv' || args[0] === 'export')) {
+    return `\`launchctl ${args[0]}\` prints the login session's environment, which holds secrets: Claude never reads it. Ask the person for the one value needed.`
+  }
+
+  if (name === 'composer') {
+    const auth = composerAuthOf(args)
+    if (auth !== undefined) return `\`composer config … ${auth}\` reads or writes a registry credential (a GitHub or GitLab token, a password): Claude never handles one. Ask the person.`
+  }
+
+  const tree = copiedTreeOf(name, args, ctx)
+  if (tree !== undefined) return tree
+
+  const stdinScript = stdinMakeOf(name, args)
+  if (stdinScript !== undefined) return stdinScript
 
   const wrapped = wrapperVerdictOf(name, args, { ...deeper, via: name })
   if (wrapped !== undefined) return wrapped
@@ -2449,6 +3071,10 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   }
 
   if (name === 'docker' || name === 'docker-compose') {
+    const daemon = name === 'docker' ? dockerDaemonOf(args) : undefined
+    if (daemon !== undefined) {
+      return `\`docker ${shown(daemon)}\` points docker at another daemon or context, where the container names the guard checks are not this repository's. Use the local daemon's default context.`
+    }
     const docker = dockerSecretOf(name, args, ctx)
     if (docker !== undefined) return docker
     for (const inner of composeCommandsOf(name, args)) {
@@ -2512,7 +3138,7 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     return verdictOfWords(exec.command, { ...deeper, isInContainer: true, cwd })
   }
 
-  if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
+  if (name === 'git') return gitExecVerdictOf(words, args) ?? gitSecretOf(args, ctx) ?? gitRepoVerdictOf(args, ctx) ?? gitVerdictOf(args, ctx.releaseTag)
 
   const gh = name === 'gh' ? ghArgsOf(args) : []
   if (name === 'gh') {
@@ -2529,7 +3155,8 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
 
   // A `sh -c` script runs where its shell runs: inside the container when a `docker exec` started it.
   if (SHELLS.has(name)) {
-    const script = shellScriptOf(args)
+    // expect's script is Tcl: a `[…]` or `{…}` holds a command of its own.
+    const script = name === 'expect' ? shellScriptOf(args)?.replace(/[[\]{}]/g, '\n') : shellScriptOf(args)
     if (script !== undefined) return ctx.depth < 3 ? verdictOfLine(script, { ...deeper, via: `${name} -c` }) : TOO_DEEP
     if (shellReadsStdin(args)) {
       return `\`${name}\` with no script reads its commands from standard input (a here-doc, a pipe, a redirection), which the guard cannot read: pass them with \`${name} -c '…'\`, or run them directly.`
@@ -2605,6 +3232,7 @@ function failClosedVerdictOf(words: string[], ctx: Ctx): string | undefined {
     `${what}: the guard cannot read what it would run, so it refuses (fail closed). Spell the words out, without \`$var\`, \`$(…)\`, backticks or \`<(…)\`, and run the command directly.`
   if (head === undefined) return undefined
   if (isDynamic(head)) return unread(`\`${shown(head)}\` is a command name the shell expands at run time`)
+  if (isGlob(head) && head !== '[' && head !== '[[') return unread(`\`${shown(head)}\` is a command name the shell expands from a glob`)
   const name = basenameOf(head)
   const args = cmd.slice(1)
 
@@ -2656,7 +3284,7 @@ function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
 const CODE_HEADS = new RegExp(`^(${INLINE_CODE.source.slice(2, -2)}|sh|bash|zsh|dash|ksh|fish|osascript)$`)
 
 /** Why a here-doc body is refused: it names the pane's token folder, or it is code that names the sign-off or a ledger. */
-function heredocBodyVerdictOf(line: string): string | undefined {
+function heredocBodyVerdictOf(line: string, ctx: Ctx): string | undefined {
   for (const { row, body } of heredocsOf(line)) {
     const text = body.replaceAll('\\\n', '')
     if (TOKEN_SPELLING.test(text)) return TOKEN_REFUSAL
@@ -2669,13 +3297,16 @@ function heredocBodyVerdictOf(line: string): string | undefined {
     if (isCode && namesAuditInCode(text, head)) {
       return "a here-doc of code that names the release audit's sign-off, its script or a ledger: read a ledger with the Read tool, `jq` or `wfl audit:status|check`. A decision is the maintainer's (/audit)."
     }
+    if (isCode && !SHELLS.has(head) && PROTECTED_TEXT.test(text) && codeWrites(text, head)) return protectedRefusal(`${head} <<…`)
+    const runs = isCode && !SHELLS.has(head) ? codeRunVerdictOf(text, head, { ...ctx, depth: ctx.depth + 1 }) : undefined
+    if (runs !== undefined) return runs
   }
   return undefined
 }
 
 /** Why the guard refuses a command line at a depth, or undefined. */
 function verdictOfLine(line: string, ctx: Ctx): string | undefined {
-  const heredoc = (ctx.isStrict ? heredocVerdictOf(line) : undefined) ?? heredocBodyVerdictOf(line)
+  const heredoc = (ctx.isStrict ? heredocVerdictOf(line) : undefined) ?? heredocBodyVerdictOf(line, ctx)
   if (heredoc !== undefined) return heredoc
 
   for (const words of simpleCommandsOf(unrolledLoops(resolvedAssignments(withoutHeredocBodies(line))))) {

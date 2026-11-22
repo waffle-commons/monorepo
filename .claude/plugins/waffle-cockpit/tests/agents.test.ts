@@ -100,3 +100,37 @@ describe('the audit agents write only their run files (S-AG-09)', () => {
     expect((await $.tool.call({ tool: 'Read', file_path: token })).deny).toContain('one-time sign token')
   })
 })
+
+describe('the shell writes of a confined agent (0.7.4)', () => {
+  test('a Bash write by a confined agent is held to its Write scope; others are not', async ($, on) => {
+    inUmbrella(on)
+    on('agent.list', () => ({ value: [] }))
+    on('agent.spawn', ($, e) => ({ model: 'claude-opus-5-5', agentId: e.subagentType === 'finding-verifier' ? 'a-verifier' : 'a-coder' }))
+    on('tool.call', () => ({ deny: 'beneath' }))
+    await $.session.start(SESSION)
+    const spawn = (subagentType: string) => ({
+      tool_use_id: `t-${subagentType}`, prompt: 'the task', description: 'a task', subagentType, provider: { plugin: 'engine', tier: 'core' as const },
+      parentModel: 'claude-opus-5-5', background: true, fork: false,
+    })
+    await $.agent.spawn(spawn('finding-verifier'))
+    await $.agent.spawn(spawn('coding-worker'))
+
+    const bash = (command: string, agentId?: string) => $.tool.call({ tool: 'Bash', command, ...(agentId === undefined ? {} : { agentId }) })
+    expect((await bash(`echo x > ${ROOT}/security/src/A.php`, 'a-verifier')).deny).toContain('finding-verifier writes only')
+    expect((await bash(`echo x > ${RUN}/verdicts/S-AG.md`, 'a-verifier')).deny).toBe('beneath')
+    expect((await bash(`echo x > ${ROOT}/notes.md`, 'a-coder')).deny).toBe('beneath')
+    expect((await bash(`echo x > ${ROOT}/notes.md`, 'a-ghost')).deny).toContain('fail closed')
+    expect((await bash(`echo x > ${ROOT}/notes.md`)).deny).toBe('beneath')
+    expect((await bash(`echo x > ${ROOT}/.claude/settings.json`)).deny).toContain('only the person changes')
+  })
+
+  test('an Edit or Write of a hook, a ref or gh configuration is refused', async ($, on) => {
+    inUmbrella(on)
+    on('tool.call', () => ({ deny: 'beneath' }))
+    await $.session.start(SESSION)
+    for (const file_path of [`${ROOT}/.git/hooks/pre-push`, `${ROOT}/scripts/hooks/pre-push-sanity.sh`, `${ROOT}/.git/modules/http/hooks/pre-commit`, `${ROOT}/.git/refs/tags/0.1.0-beta8`, `${ROOT}/.git/packed-refs`, '/h/.config/gh/config.yml']) {
+      expect([file_path, (await $.tool.call({ tool: 'Write', file_path, content: 'x\n' })).deny]).toEqual([file_path, expect.stringContaining('belongs to the person')])
+    }
+    expect((await $.tool.call({ tool: 'Write', file_path: `${ROOT}/.claude/plugins/waffle-cockpit/hooks/x.ts`, content: 'x\n' })).deny).toBe('beneath')
+  })
+})
