@@ -39,8 +39,8 @@ the Codecov CLI release exists.
   checkout    every actions/checkout of the component workflows, umbrella-ci and fresh-install sets
               `persist-credentials: false`, so no later step finds the token in `.git/config`
               (release-wave keeps its own token handling)
-  php floor   every composer.json of the ecosystem requires php ^8.5.12 or later, and the
-              component CI (template, libraries, umbrella-ci) asserts PHP_VERSION_ID >= 80512
+  php floor   every composer.json of the ecosystem requires php ^8.5.13 or later, and the
+              component CI (template, libraries, umbrella-ci) asserts PHP_VERSION_ID >= 80513
               before it installs anything (S-B1-07)
   security    component-template's SECURITY.md names both private channels, the response time
               and the supported versions; every library carries the same file, and skeleton the
@@ -275,18 +275,18 @@ for wf in COMPONENT_WORKFLOWS:
     if not re.search(r"^permissions:\n  contents: read\n", read(wf), re.MULTILINE):
         problems.append((wf, "permissions", "no top-level read-only permissions block"))
 
-# The PHP floor: no release before 8.5.12 installs or runs (S-B1-07).
-PHP_FLOOR = (8, 5, 12)
+# The PHP floor: no release before 8.5.13 installs or runs (S-B1-07, S-A03-04).
+PHP_FLOOR = (8, 5, 13)
 composer_repos = [TEMPLATE] + libraries + [r for r in ("skeleton", "workspace", "academy/labs", "academy/sandbox")
                                            if exists(f"{r}/composer.json")]
 for r in composer_repos:
     php = json.loads(read(f"{r}/composer.json")).get("require", {}).get("php", "")
     floor = re.fullmatch(r"\^(\d+)\.(\d+)\.(\d+)", php)
     if not floor or tuple(int(part) for part in floor.groups()) < PHP_FLOOR:
-        problems.append((f"{r}/composer.json", "php floor", f"require.php is {php!r}, needs ^8.5.12 or later"))
+        problems.append((f"{r}/composer.json", "php floor", f"require.php is {php!r}, needs ^8.5.13 or later"))
 for wf in COMPONENT_WORKFLOWS + [".github/workflows/umbrella-ci.yml"]:
-    if "PHP_VERSION_ID >= 80512" not in read(wf):
-        problems.append((wf, "php floor", "CI does not assert PHP_VERSION_ID >= 80512"))
+    if "PHP_VERSION_ID >= 80513" not in read(wf):
+        problems.append((wf, "php floor", "CI does not assert PHP_VERSION_ID >= 80513"))
 
 # One security policy with a private channel, the same file in every library (S-B1-08).
 tpl_security = read(f"{TEMPLATE}/SECURITY.md") if exists(f"{TEMPLATE}/SECURITY.md") else ""
