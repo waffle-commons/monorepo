@@ -481,6 +481,38 @@ aliases: []
   - **S-B1-08:** waits for private vulnerability reporting in the public repositories.
 - **Nothing pushed** (D6).
 
+### 2026-12-04 — locks, Mago 1.61, dependency floors, the push, and the maintainer's calls
+
+- **Security locks** (the maintainer: "bump the locks"): auth, telemetry-otel and the workspace lock webauthn-lib 5.3.17, symfony/serializer 8.1.13 and symfony/http-client 8.1.13, which clears their published advisories. `composer audit` is clean in every repository. Umbrella `7b99258`.
+- **Mago 1.61.0 in every repository** ("go on Mago 1.61"), with native fixes. utils' numeric assertions now return the type they were given (`@template T of int|float`). event-dispatcher keeps one more scoped PSR-14 ignore, on `ListenerProvider::getListenersForEvent()` (the maintainer's option 1). Umbrella `d75ba6a`, `d694268`.
+- **The follow-ups:**
+  - Dependency floors, so that a dependent project can no longer resolve an affected release: auth requires webauthn-lib `^5.3.13` and symfony/serializer `^8.1.12`; telemetry-otel requires symfony/http-client `^8.1.12`; skeleton and workspace require webauthn-lib `^5.3.13`.
+  - The dispatcher's ignore was re-measured against 1.61; the four alternatives are still rejected.
+  - The 25 CHANGELOGs now name TruffleHog v3.100.1.
+  - Umbrella `1499be2`, then this entry's commit.
+- **Pushed** (the maintainer: "push everything"), 10:49–11:00, one branch refspec per repository, no tag, the umbrella last:
+  - the 25 libraries, contracts and utils first;
+  - documentation, whose `pre-release/0.1.0-beta8` branch is new on GitHub;
+  - academy's labs and sandbox, then academy;
+  - component-template, skeleton and workspace.
+
+  Every pre-push gate passed, and the DoD passed on the 27 components' pushed heads (27 of 27).
+- **Correction to the 2026-11-21 push note:** the utils lock entry cannot be refreshed at push time.
+  - The consumers' locks pin `waffle-commons/utils` at `dev-main`, which Packagist serves from `main` (`20b7067`, the beta7 merge). `pre-release/0.1.0-beta8` is not `main`.
+  - As in beta7 (`Log_Beta7.md`: "every lock refreshed after the contracts merge"), the locks are refreshed in the wave, after the contracts and utils merges.
+  - Until then, CI on a draft PR whose code uses a beta8 symbol from contracts or utils runs against the beta7 versions and is expected to fail.
+- **The maintainer's calls** (an interview on the open `@moi` items):
+  - The gateway's beta8 branch: go (D3).
+  - Measurement: no dedicated machines; hourly VMs, for the runs only (D4).
+  - No days away until the tag, and more than an hour each weekday (D17).
+  - The two igor-php issues wait until after beta8.
+  - The six AI-layer findings close through `wfl ai:settings` (rules added by Claude, applied by the maintainer), plus a tag ruleset.
+  - The four calls of 23 November are confirmed:
+    - the workspace's dev secret defaults;
+    - one key rule for bearer tokens, through `KeyMaterial` (pipeline, telemetry and queue's `EnvelopeSigner`);
+    - the unused skeleton exception is removed;
+    - the workspace's empty transaction on the shared Postgres stays.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._

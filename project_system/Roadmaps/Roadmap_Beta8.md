@@ -40,6 +40,7 @@ The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays
   - Why: the work needs about 50–110 five-hour agent windows (central ~72) against about 25–38 before 3 December. The 72 h soak had to start by 30 November to end before 3 December, and no machine exists for it. Exit gate #5 had no path before the tag (D1).
   - The date itself is set at the audit's triage (about 26–28 November) and recorded in one umbrella commit: here, in the `Roadmap_v1_Master.md` train table and in AGENTS.md §5b, which keeps "~3 Dec" until then.
   - Planning assumes the central case, a tag about 21 December. Per the master roadmap's corollary, RC1 and Gold move by the same amount (central case: RC1 about 30 December, Gold about mid-February 2027), and the ≥ 4-week RC1 soak runs through January.
+  - 2026-12-04 (D17, the maintainer): no days away until the tag, and more than an hour each weekday. The date still waits on the soak machine (D4).
 - **Exit gate #5 (D1): a gateway production image built from the local beta8 tree.**
   - The conflict: the gateway's production image installs releases from `composer.lock`, so it cannot build on an unpublished beta8, and every published number must come from a production image.
   - The decision: a production-image variant that installs a clean export of the recorded beta8 commit set and records the umbrella SHA, documented in the gateway's `CONTRIBUTING.md` and the `ecoshield` skill. GATE-03 and the gateway half of STAB-01 then run on production images before the tag. After the wave the gateway is re-locked on Packagist, and a short confirmation run precedes its 0.3.0 tag.
@@ -48,11 +49,13 @@ The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays
   - 0.3.0: the `/healthz` and `/readyz` probes, the drain, metrics (adding a telemetry package), a per-step warm-up in the ladder, the one-circuit-per-origin watch, the build path above, its pins aligned with beta8, an `[Unreleased]` section and the stale docs.
   - With it: its bench and harness off the laptop, its share of `[STAB-01]`, and `[GATE-03]`.
   - Development starts on the pre-release through the development overlay, as 0.2.0 did on the local beta7 tree. The gateway is a released artefact: its work starts when the maintainer asks for its branch.
+  - **Asked 2026-12-04** ("go now"): `pre-release/0.1.0-beta8` is cut from the gateway's `main`; the audit's gateway findings are fixed there in batches, the most severe first, and the gateway moves onto beta8. Its commits stay local until the maintainer asks for a push.
 - **Measurement machines (D4):** two dedicated hosts and a separate generator, never the laptop (`[X-PREREQ-INFRA]`).
   - Host 1 runs STAB-01, then RC-04.
   - Host 2 runs GATE-03's subjects, any SPK-01 re-measure and later RC-05, which never shares the soak host.
   - Generator G drives host 2 from another machine: the gateway's method requires a separate generator for any throughput figure.
   - Transfers to the machines go by digest or `git bundle` over a private channel, on the maintainer's request.
+  - **2026-12-04, the maintainer: no dedicated machines; hourly VMs, for the runs only.** Each run gets a VM with the specs above, created for it and deleted after it: about 4 days for STAB-01, about a day for GATE-03, and four weeks or more for RC-04, which is never shortened. The maintainer creates and pays for them, from setup steps written for each run. Never the laptop.
 - **Soak method (D5):**
   - The workspace soaks on its own production image. A skeleton fallback would lose `queue` and `serializer`, and with them the queue-worker endurance.
   - The production compose runs with two recorded overrides: `MAX_REQUESTS` above the run's total, and the limiter's thresholds above the offered rate. The rate is 300 rps per stack.
@@ -61,6 +64,7 @@ The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays
 - **Pushes (D6):**
   - The first push follows the toolchain wave and carries only its commits (`queue` and `serializer` stay local), so draft PRs can prove the new CI.
   - Every later commit stays local until about two working days before the tag: a public branch would show every fix diff.
+  - **2026-12-04, the maintainer: "push everything".** Every repository's commits up to that day were pushed (`Log_Beta8.md`, 2026-12-04). The gateway's branch is not included: it stays local until asked.
   - The umbrella's `main` is frozen from the cut. The one exception is a newcomer-path fix after a failed fresh-install run, merged into the branch on request.
 - **The toolchain (D7):** `[X-TOOLCHAIN]` below. **The audit (D8, D9):** `[AUD-01]` below. **The carried items (D14):** the seven below.
 
