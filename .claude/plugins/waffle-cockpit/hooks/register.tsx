@@ -5,10 +5,11 @@ import type { AuditStatus, AuditView, CockpitSession, CockpitStatus, DodRecord, 
 import {
   AUDIT_RUN,
   AUDIT_VERSION,
+  afterRecordOf,
   auditRunOf,
   auditStatusOf,
   branchVersionOf,
-  choiceOf,
+  choiceFor,
   decisionsTextOf,
   findingsOf,
   firstOf,
@@ -725,11 +726,14 @@ async function loadAudit($: EngineInterface, root: string, version: string, run:
   const findings = findingsOf(text)
   if (findings === undefined) return `${report.dir}/ledger.json does not read as a ledger: run wfl audit:check ${report.version}.`
   const first = firstOf(findings)
-  return { version: report.version, run: report.run, dir: report.dir, findings, selected: first?.id ?? '', choice: choiceOf(first?.proposal ?? ''), message: '', recorded: [], isBusy: false }
+  return { version: report.version, run: report.run, dir: report.dir, findings, selected: first?.id ?? '', choice: choiceFor(first), message: '', recorded: [], isBusy: false }
 }
 
-/** Re-reads the open ledger; `toNext` moves the selection to the most severe finding still undecided. */
-async function reloadAudit($: EngineInterface, message: string, toNext = false): Promise<void> {
+/**
+ * Re-reads the open ledger. After a decision (`afterRecord`) the pane moves to the most severe finding still
+ * undecided, else it stays on the finding just decided; a plain reload keeps the selection and the choice shown.
+ */
+async function reloadAudit($: EngineInterface, message: string, afterRecord = false): Promise<void> {
   const root = await rootOf($)
   const view = await read($, auditView)
   if (root === undefined || view === null) return
@@ -739,10 +743,10 @@ async function reloadAudit($: EngineInterface, message: string, toNext = false):
     return
   }
   const kept = findings.find(f => f.id === view.selected)
-  const moves = toNext || kept === undefined
-  const selected = moves ? firstOf(findings) : kept
+  const selected = afterRecord ? afterRecordOf(findings, view.selected) : (kept ?? firstOf(findings))
+  const fresh = afterRecord || selected !== kept
   await update($, auditView, was =>
-    was === null ? was : { ...was, findings, selected: selected?.id ?? '', choice: moves ? choiceOf(selected?.proposal ?? '') : was.choice, message, isBusy: false },
+    was === null ? was : { ...was, findings, selected: selected?.id ?? '', choice: fresh ? choiceFor(selected) : was.choice, confirm: '', message, isBusy: false },
   )
 }
 
@@ -791,6 +795,18 @@ async function recordDecision($: EngineInterface, typed: { reason?: string; resi
   }
   if (view.choice !== 'fix' && risk === '') {
     await update($, auditView, was => (was === null ? was : { ...was, message: `✗ ${what} also needs its residual risk: what stays exposed, and to whom. Type it, then Enter.` }))
+    return
+  }
+  // A decision recorded again unchanged (same choice, nothing typed) takes a second press: on 2026-12-04 the pane
+  // re-signed one finding's "fix" at every press while the maintainer believed another finding was selected.
+  const pending = `${view.selected} ${view.choice}`
+  const current = view.findings.find(f => f.id === view.selected)
+  if (why === '' && risk === '' && (current?.decidedChoice ?? '') === view.choice && view.confirm !== pending) {
+    await update($, auditView, was =>
+      was === null
+        ? was
+        : { ...was, confirm: pending, message: `${view.selected} already reads "${view.choice}": press Record again (d) to record it again, or pick another finding (↑↓, then Enter).` },
+    )
     return
   }
   await update($, auditView, was => (was === null ? was : { ...was, isBusy: true, message: `recording ${view.selected} ${view.choice}…` }))
@@ -1347,7 +1363,7 @@ export const register: Register = (on, options) => {
       void update($, auditView, was => {
         if (was === null) return was
         const picked = was.findings.find(f => f.id === id)
-        return picked === undefined ? was : { ...was, selected: id, choice: choiceOf(picked.proposal), reason: '', residual: '', message: '' }
+        return picked === undefined ? was : { ...was, selected: id, choice: choiceFor(picked), reason: '', residual: '', message: '', confirm: '' }
       }).catch(ignoreFailure)
     // Turning the page selects its first undecided finding (else its first).
     const turn = (value: string) => {
@@ -1359,7 +1375,7 @@ export const register: Register = (on, options) => {
       void update($, auditView, was =>
         was === null || !isChoice(value)
           ? was
-          : { ...was, choice: value, message: `decision: ${value}${value === 'fix' ? '' : ' (a reason and the residual risk are required)'} · press Record decision (d) to record it` },
+          : { ...was, choice: value, confirm: '', message: `decision: ${value}${value === 'fix' ? '' : ' (a reason and the residual risk are required)'} · press Record (d) to record it` },
       ).catch(ignoreFailure)
     const typed = (value: string) => void update($, auditView, was => (was === null ? was : { ...was, reason: value })).catch(ignoreFailure)
     const typedRisk = (value: string) => void update($, auditView, was => (was === null ? was : { ...was, residual: value })).catch(ignoreFailure)
@@ -1367,6 +1383,7 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column">
         <Text bold>{`Release audit ${view.version} (${view.run}) · ${view.findings.length} finding(s) · decided ${decided}/${view.findings.length}`}</Text>
+        <Text dimColor>↑↓ moves the highlight, Enter picks it · Tab moves to the next control · Record signs the finding its button names</Text>
         {view.findings.length === 0 && <Text dimColor>The ledger holds no finding: nothing to decide.</Text>}
         {pages.length > 1 && page !== undefined && (
           <Select key="audit-page" label="Page " options={pages.map(p => ({ value: p.value, label: p.label }))} value={page.value} onSelect={turn} />
@@ -1395,7 +1412,7 @@ export const register: Register = (on, options) => {
             <Input
               key="audit-reason"
               label="Reason "
-              placeholder={view.choice === 'fix' ? 'optional · then Record decision (d), or Enter here' : 'required · then Record decision (d), or Enter here'}
+              placeholder={view.choice === 'fix' ? 'optional · then Record (d), or Enter here' : 'required · then Record (d), or Enter here'}
               submitLabel="record"
               value={view.reason ?? ''}
               onInput={typed}
@@ -1405,14 +1422,14 @@ export const register: Register = (on, options) => {
               <Input
                 key="audit-residual"
                 label="Residual risk "
-                placeholder="required · what stays exposed, and to whom · then Record decision (d), or Enter here"
+                placeholder="required · what stays exposed, and to whom · then Record (d), or Enter here"
                 submitLabel="record"
                 value={view.residual ?? ''}
                 onInput={typedRisk}
                 onSubmit={residual => void recordDecision($, { residual }).catch(ignoreFailure)}
               />
             )}
-            <Button key="audit-record" label={view.isBusy ? 'Recording…' : 'Record decision'} hotkey="d" onPress={() => void recordDecision($).catch(ignoreFailure)} />
+            <Button key="audit-record" label={view.isBusy ? 'Recording…' : `Record ${view.selected} → ${view.choice}`} hotkey="d" onPress={() => void recordDecision($).catch(ignoreFailure)} />
           </Box>
         )}
         {view.message !== '' && <Text color={view.message.startsWith('✓') ? 'green' : view.message.startsWith('✗') ? 'red' : undefined}>{view.message}</Text>}
