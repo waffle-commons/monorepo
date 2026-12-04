@@ -185,13 +185,19 @@ operation, the agent carries it out without asking again; it never performs one 
 - **Never "sync" with `git submodule update --remote`:** it detaches every submodule from its local
   `pre-release/*` branch. Use `wfl sync:status` (read-only).
 - **Tooling enforces it:** the GitHub MCP server runs read-only.
-  - The team permission rules in `.claude/settings.json` allow the release operations (commit, push,
-    tag, merge, branch, PR, `gh release create`, `gh workflow run`), so a request runs without a
-    prompt.
+  - The team permission rules in `.claude/settings.json`, written by `wfl ai:settings`, allow the
+    release operations (commit, push, tag, merge, branch, PR, `gh release create`), so a request runs
+    without a prompt. `gh workflow run` asks: a dispatch can start the LIVE wave on a tag already
+    pushed.
   - They ask before history rewrites (`rebase`, `--amend`), discarded work, deletions, repository
-    settings and credentials.
+    settings and credentials. They also ask before an edit of the controls that constrain the agent
+    (the settings, the cockpit, the agents, the MCP launchers, `AGENTS.md`, `CLAUDE.md`), and before
+    commands that run another program or write a file out of the rules' sight (`docker inspect`, git
+    configuration writes, `--output`, `rg --pre`, `watch`).
   - They deny force-pushes, `filter-branch`, squash merges, `v` tags, `gh auth token`, host-side PHP
-    and `git submodule update --remote`.
+    and `git submodule update --remote`. They also deny edits of git's configuration and hooks, reads
+    of the credential stores in the home folder, `docker context use`, and a `docker exec` that names
+    another container before `waffle-dev`. Inside `waffle-dev`, `.git` and `.claude` are read-only.
   - The `waffle-cockpit` guard refuses every release-tag push and `gh release create` except the
     `releaseTag` version, by name. It also refuses moving or deleting a release tag, squash or
     rebase merges, forced pushes, and a push that deletes a ref in any spelling but `--delete`

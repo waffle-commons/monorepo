@@ -521,6 +521,19 @@ aliases: []
   - skeleton's `UnusableAuthSecretException` is gone (`cb777c6`): nothing threw it since the one-rule change of 23 November, and the CHANGELOG entry now names the `WeakSecretException` that ships.
   - DoD PASS: pipeline, telemetry (SEC-03 included), queue, skeleton, workspace.
   - `wfl sync:contracts` now mirrors utils as well as contracts into a consumer's vendored copy, with a test.
+- **The measurement VMs** (D4): `bench/VM-SETUP.md`, what to create for each run and what to run on it (umbrella `547dd9d`).
+- **The AI layer** (the maintainer: "put them in `wfl ai:settings`"), for the six agentic-layer findings S-AG-02, -03, -04, -05, -06 and -09. Local commits; nothing is applied yet.
+  - `wfl ai:settings` now merges, on top of the existing rules:
+    - asks before an edit of the controls that constrain the agent, and before commands that run another program, write a file or dispatch work, `gh workflow run` among them;
+    - denies edits of git's configuration and hooks, reads of the credential stores in the home folder, `docker context use`, and a `docker exec` that slips another container in before `waffle-dev`;
+    - pins the dev container's commands to named composer scripts and tools, and removes the four wildcards they replace.
+  - Against today's team settings: allow +40 −8, ask +60, deny +26. A test pins what the merged rules decide for 48 commands.
+  - `.git`, `.claude` and the four in-tree git directories are read-only in `waffle-dev` (workspace `c427b27`, with a test). `AGENTS.md` §6 describes the settings as the script writes them.
+  - The maintainer's part: run `wfl ai:settings --write`, recreate `waffle-dev`, and create the tag ruleset on `*.*.*`.
+  - What settings alone do not close, for the maintainer to decide:
+    - S-AG-03's `sed … w` writes and S-AG-05's shell readers (redirections, globs, recursive searches) belong to the cockpit guard;
+    - S-AG-09 needs either a guard path check for the audit agents' writes or a recorded acceptance;
+    - S-AG-02 also proposes a `CODEOWNERS` file.
 
 ## 1. Technical changelog (what changed)
 
