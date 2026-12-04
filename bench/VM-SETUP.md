@@ -39,7 +39,8 @@ Specs (`Roadmap_Beta8.md`, `[X-PREREQ-INFRA]`):
 ## 3. Create the machine
 
 1. Ubuntu 24.04 LTS, x86_64, the spec above. Name it after the run, e.g. `stab01-<yyyymmdd>`.
-2. SSH key authentication only (no password). Firewall: SSH from your own address only. No application port is
+2. SSH key authentication only (no password). Firewall: the provider's, not `ufw` (ports Docker publishes bypass
+   `ufw`), with SSH from your own address only. No application port is
    published: the soak's k6 runs on the host itself, GATE-03's G reaches host 2 over the private network, and
    monitoring goes through an SSH tunnel (§6).
 3. For GATE-03, create G in host 2's private network and note host 2's private address.
@@ -100,6 +101,9 @@ the umbrella commit and the gateway commit.
   Docker version, the CPU sets, image IDs, commits, `MAX_REQUESTS` (above the run's total), the limiter thresholds
   (above the offered rate) and the offered rate (300 rps per stack for STAB-01, D5).
 - Monitoring stays on the VM's loopback; reach it with a tunnel: `ssh -L <port>:127.0.0.1:<port> <vm>`.
+- GATE-03, on host 2: set `LEGACY_BIND=<host 2's private address>` in the gateway's `.env`, so that G reaches the
+  legacy reference path over the private network and nothing else does. Never `0.0.0.0`: the bench monolith is a
+  frozen legacy with known advisories (the gateway's `bench/legacy-symfony/README.md`).
 - `run-bench.sh` refuses to start over an existing series; the soak harness, still to be written, must too.
 
 ## 7. Collect, then delete
