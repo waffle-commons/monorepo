@@ -512,6 +512,15 @@ aliases: []
     - one key rule for bearer tokens, through `KeyMaterial` (pipeline, telemetry and queue's `EnvelopeSigner`);
     - the unused skeleton exception is removed;
     - the workspace's empty transaction on the shared Postgres stays.
+- **After the push** (pushed at 11:16): umbrella-ci's SEC-03 gate flagged two comparisons that hold no secret. auth's `HostAllowList` now names its extra URL components (`d94bdf8`), and telemetry's `ApcuMetricStore` names the series it places (`a92569e`). `wfl dod:sweep` and `wfl ci:runs` join the monorepo (umbrella `43ce286`).
+- **Two of the calls, done** (local commits, not pushed):
+  - One key rule. pipeline's `ProbeMiddleware` and telemetry's `MetricsMiddleware` apply `KeyMaterial::isStrong()` to their bearer tokens, and queue's `EnvelopeSigner` to its signing key, instead of a 32-byte length floor (pipeline `2b6dc88`, telemetry `30901fe`, queue `e41b603`).
+    - The three require `waffle-commons/utils`; their locks pin it at `dev-main`, like every other consumer, until the wave.
+    - The two exceptions' `tooShort()` becomes `weak()`, which states the rule; both were unreleased.
+    - The skeleton (`94416f8`), the workspace (`484044c`) and the documentation (`da5afe4`) no longer describe a length floor.
+  - skeleton's `UnusableAuthSecretException` is gone (`cb777c6`): nothing threw it since the one-rule change of 23 November, and the CHANGELOG entry now names the `WeakSecretException` that ships.
+  - DoD PASS: pipeline, telemetry (SEC-03 included), queue, skeleton, workspace.
+  - `wfl sync:contracts` now mirrors utils as well as contracts into a consumer's vendored copy, with a test.
 
 ## 1. Technical changelog (what changed)
 

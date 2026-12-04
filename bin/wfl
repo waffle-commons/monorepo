@@ -226,7 +226,7 @@ ${C_DIM}DEVELOPMENT${C_RST}
   csrf-init [token-id]          generate matching WAFFLE_SID & CSRF token for testing (defaults to '_default')
   secret-gen                    generate a fresh 32-byte cryptographically secure application secret
   monorepo:sync [--fix]         report (or with --fix, align) waffle-commons/* version constraints across components
-  sync:contracts [comp|--all]   mirror fresh contracts/src into a consumer's vendored copy (skew fix)
+  sync:contracts [comp|--all]   mirror fresh contracts/src and utils/src into a consumer's vendored copies (skew fix)
   sync:demos [workspace|skeleton|--all]  refresh template apps' vendored framework src + dump-autoload
   new-component <Name> <git-url> "<desc>" [slug]  scaffold a new submodule from component-template, then run dod
   pre-release [comp|--all]      release-readiness: dod + version stamp (0.1.0-betaN) + CHANGELOG entry
@@ -1010,8 +1010,8 @@ cmd_flake_hunt() {
   exec "$REPO_ROOT/scripts/flake-hunt.sh" "$@"
 }
 
-# Mirror fresh contracts/src into a consumer's vendored copy (the mago-green ≠
-# PHPUnit-green skew fix). See scripts/sync-contracts.sh.
+# Mirror fresh contracts/src and utils/src into a consumer's vendored copies (the
+# mago-green ≠ PHPUnit-green skew fix). See scripts/sync-contracts.sh.
 cmd_sync_contracts() {
   [ -x "$REPO_ROOT/scripts/sync-contracts.sh" ] || die "scripts/sync-contracts.sh not found or not executable"
   exec "$REPO_ROOT/scripts/sync-contracts.sh" "$@"
