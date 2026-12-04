@@ -485,6 +485,7 @@ class AuditTest(unittest.TestCase):
         code, _, err = self.sign('S-A05-01', 'fix', typed='S-A05-02')
         self.assertEqual(code, 1)
         self.assertIn('does not match', err)
+        self.assertIn('("S-A05-02")', err)  # the refusal says what was typed: the choice, more often than not
         code, _, err = self.sign('S-A05-01', 'accept', 'demo code path only')
         self.assertEqual(code, 1)
         self.assertIn('needs its residual risk', err)

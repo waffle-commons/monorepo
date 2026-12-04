@@ -1716,7 +1716,7 @@ def cmd_sign(a: argparse.Namespace) -> int:
         # Say "the finding ID" outright: the earlier "Type <ID> to record <choice>" read as "type the choice".
         typed = input(f'{a.id} → {a.choice}. To confirm, type the finding ID ({a.id}), not the choice: ').strip()
         if typed != a.id:
-            raise Problem(f'"{typed}" is not the finding ID {a.id}: nothing recorded (type the ID itself)')
+            raise Problem(f'the ID typed ("{typed}") does not match {a.id}: nothing recorded (type the finding ID itself, not the choice)')
     if f.get('decision'):
         f.setdefault('decision_history', []).append(f['decision'])
     f['decision'] = {'choice': a.choice, 'reason': reason, 'residual_risk': residual, 'by': git_user(), 'at': now(),
