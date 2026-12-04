@@ -1713,9 +1713,10 @@ def cmd_sign(a: argparse.Namespace) -> int:
     if a.choice == 'post-v1' and f.get('severity') == 'CRITICAL':
         raise Problem('a CRITICAL cannot move to post-v1: fix it or accept the risk')
     if via == 'terminal':
-        typed = input(f'Type {a.id} to record "{a.choice}": ').strip()
+        # Say "the finding ID" outright: the earlier "Type <ID> to record <choice>" read as "type the choice".
+        typed = input(f'{a.id} → {a.choice}. To confirm, type the finding ID ({a.id}), not the choice: ').strip()
         if typed != a.id:
-            raise Problem('the ID typed does not match: nothing recorded')
+            raise Problem(f'"{typed}" is not the finding ID {a.id}: nothing recorded (type the ID itself)')
     if f.get('decision'):
         f.setdefault('decision_history', []).append(f['decision'])
     f['decision'] = {'choice': a.choice, 'reason': reason, 'residual_risk': residual, 'by': git_user(), 'at': now(),
