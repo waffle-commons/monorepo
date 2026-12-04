@@ -1,7 +1,7 @@
 ---
 title: "Waffle Framework - Post-v1.0 Backlog (Vision 2027+)"
 date_created: '2026-04-13'
-date_updated: '2026-11-22'
+date_updated: '2026-12-04'
 type: roadmap
 status: draft
 tags:
@@ -83,6 +83,18 @@ aliases: []
     
 - **LTS execution & 1.x cadence** — policy defined at Gold (`[GOLD-02]`); execution lives here.
     
+
+### 5. Deferred by the beta8 release audit (`[AUD-01]`, the maintainer's decisions of 2026-12-04)
+
+Four INFO findings of the full-surface audit, moved to post-v1. Their reason and residual risk are recorded in the run's ledger (`wfl audit:status 0.1.0-beta8`). None changes behaviour or security: each is a maintainability cost, and the code stays as audited.
+
+| Finding | Component | What | When it can land |
+|---|---|---|---|
+| `M-foundation-07` | `contracts` | Getter methods on validation contracts where an interface property hook fits | A contract shape change: a major (2.0), or a new interface beside the old one in a 1.x minor. |
+| `M-kernel-04` | `container` | `object\|string\|null` return types that never carry a string or null | Narrowing a public return type waits for a major unless the class is final; PSR-11 lets a factory return a string, and console's compiled container calls `memoise()`. |
+| `M-data-02` | `data` | Seven repositories repeat the same span/try/catch-Throwable/fail/finally wrapper 42 times | A refactor with no public change, in any 1.x release, once a shared form fits the coding rules (the beta8 fix-check found none). |
+| `M-data-04` | `data` | `JsonFileRepository` and `KeyValueRepository` exceed Mago's class thresholds | A refactor with no public change (split under the thresholds), in any 1.x release. |
+
 
 ## 📊 PRIORITY MATRIX (Impact vs Effort) — to re-rank after the beta8 verdicts
 
