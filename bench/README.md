@@ -139,6 +139,9 @@ container and its page cache are deliberately kept warm between engines.)
 
 ## Running the benches
 
+A published figure is measured on a VM rented for its run, never on the laptop: what to create and what to run
+on it is in [`VM-SETUP.md`](./VM-SETUP.md).
+
 Prerequisites: Docker running; Phase-B skeleton pre-work merged (`#[PublicAccess]`
 on the hello routes, `GET /read/demo`, `DB_POOL_SIZE` knob, pgsql driver);
 `scripts/bootstrap-symfony.sh` executed once (generates the gitignored

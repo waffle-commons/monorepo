@@ -55,7 +55,7 @@ The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays
   - Host 2 runs GATE-03's subjects, any SPK-01 re-measure and later RC-05, which never shares the soak host.
   - Generator G drives host 2 from another machine: the gateway's method requires a separate generator for any throughput figure.
   - Transfers to the machines go by digest or `git bundle` over a private channel, on the maintainer's request.
-  - **2026-12-04, the maintainer: no dedicated machines; hourly VMs, for the runs only.** Each run gets a VM with the specs above, created for it and deleted after it: about 4 days for STAB-01, about a day for GATE-03, and four weeks or more for RC-04, which is never shortened. The maintainer creates and pays for them, from setup steps written for each run. Never the laptop.
+  - **2026-12-04, the maintainer: no dedicated machines; hourly VMs, for the runs only.** Each run gets a VM with the specs above, created for it and deleted after it: about 4 days for STAB-01, about a day for GATE-03, and four weeks or more for RC-04, which is never shortened. The maintainer creates and pays for them, from setup steps written for each run (`bench/VM-SETUP.md`). Never the laptop.
 - **Soak method (D5):**
   - The workspace soaks on its own production image. A skeleton fallback would lose `queue` and `serializer`, and with them the queue-worker endurance.
   - The production compose runs with two recorded overrides: `MAX_REQUESTS` above the run's total, and the limiter's thresholds above the offered rate. The rate is 300 rps per stack.
