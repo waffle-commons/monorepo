@@ -161,6 +161,7 @@ ${C_DIM}EXECUTION${C_RST}
   compare-audit [comp...]  SEC-03 gate: ban naive === / !== on secret/token/hmac sites (hash_equals)
   check:all [--with-tests]  parallel 'composer mago' across all components (add --with-tests for PHPUnit)
   dod <comp> [--compare-audit]  full Definition of Done (mago 0 + tests + coverage ≥95 and ≥ floor + igor 0 KO + composer audit)
+  dod:sweep [comp…] [--compare-audit]  the DoD over several components in turn (every gateable one by default): one verdict line each, logs in tmp/dod-sweep/; add --compare-audit before a push (umbrella-ci gates SEC-03)
   coverage:ratchet <comp…>|--all [--dry-run]  raise .coverage-floors to the last measured coverage (never lowers)
   mutation <comp> [--min-msi=N] [--ratchet]   Infection mutation testing (pinned phar); MSI vs .mutation-floors
   coverage <comp>       print line-coverage % from clover.xml (parses var/data/phpunit-coverage)
@@ -172,6 +173,7 @@ ${C_DIM}DIAGNOSTICS / AGENT HELPERS${C_RST}
   changed               list the umbrella + submodules with uncommitted git changes (review/commit prep)
   sync:status [--fetch] read-only: branch, dirty, ahead/behind origin/main, gitlink match per repo
   ci:check              report CI / Dependabot / toolchain drift of every component against component-template
+  ci:runs [--failures] [repo…]  read-only, after a push: each repo's GitHub Actions runs on its local HEAD (PASS/FAIL/RUNNING/NONE); --failures adds the failed jobs' error lines
   boot-smoke <app>      boot a template app's kernel without HTTP (runs its Boot/Smoke test)
   drain-check [image]   SIGTERM the skeleton Caddyfile on a FrankenPHP image: in-flight drain, /readyz 503 during shutdown_delay (re-run on every FrankenPHP bump)
   rolling-restart [--path=marker|delay|none] [--rate=N] [--build]  restart 2 production replicas behind a /readyz load balancer under k6: zero lost requests (OPS acceptance)
@@ -1137,6 +1139,7 @@ main() {
     compare-audit) cmd_compare_audit "$@" ;;
     check:all)   cmd_check_all   "$@" ;;
     dod)         cmd_dod         "$@" ;;
+    dod:sweep)   cmd_script dod-sweep.sh "$@" ;;
     coverage)    cmd_coverage    "$@" ;;
     flake-hunt)  cmd_flake_hunt  "$@" ;;
     academy:test)   cmd_academy_test   "$@" ;;
@@ -1176,6 +1179,7 @@ main() {
     changed)       cmd_changed       "$@" ;;
     sync:status)   cmd_sync_status   "$@" ;;
     ci:check)      cmd_ci_check      "$@" ;;
+    ci:runs)       cmd_script ci-runs.sh "$@" ;;
     boot-smoke)    cmd_boot_smoke    "$@" ;;
     drain-check)   cmd_script drain-check.sh     "$@" ;;
     rolling-restart) cmd_script rolling-restart.sh "$@" ;;

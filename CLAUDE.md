@@ -34,7 +34,8 @@ messages. Native-first fixes; never a baseline or suppression.
 > `wfl igor`, `wfl compare-audit [comp…]` (SEC-03 gate), `wfl academy:test`, `wfl link/unlink`,
 > `wfl components`. **Set-up:** `wfl init` (fresh clone → working checkout, safe to re-run), `wfl doctor`
 > (what is missing, with the fix). **Gates:** `wfl dod [comp]` (full definition-of-done gate),
-> `wfl coverage [comp]` (clover %), `wfl flake-hunt <comp> [N]` (isolate a flaky test),
+> `wfl dod:sweep [comp…] [--compare-audit]` (the DoD over several components in turn; add
+> `--compare-audit` before a push), `wfl coverage [comp]` (clover %), `wfl flake-hunt <comp> [N]` (isolate a flaky test),
 > `wfl sync:contracts [comp]` / `wfl sync:demos [app]` (vendor-skew fix), `wfl pre-release [comp]`,
 > `wfl new-component <Name> <url>`, `wfl docker:reset`, `wfl mcp:check`, `wfl ai:check` (lints this
 > Claude Code layer). **Release audit** (the `release-audit` skill drives it): `wfl audit:init|evidence|calibrate|status`,
@@ -44,7 +45,8 @@ messages. Native-first fixes; never a baseline or suppression.
 > uncovered count), `wfl xref <Symbol> [--tests]` (fixed-string symbol search, vendor-excluded,
 > sanity-checked), `wfl changed` (dirty submodules — commit prep), `wfl sync:status [--fetch]`
 > (read-only branch/ahead/behind/gitlink report), `wfl ci:check` (CI, Dependabot and toolchain drift
-> against `component-template`), `wfl rulesets:check`, `wfl boot-smoke <app>` (kernel boots without
+> against `component-template`), `wfl ci:runs [--failures]` (after a push: the CI runs of each repo's
+> local HEAD, with the failed jobs' error lines), `wfl rulesets:check`, `wfl boot-smoke <app>` (kernel boots without
 > HTTP), `wfl wf-report <file>` (digest a workflow/agent JSON output). **Strictness & supply chain:**
 > `wfl coverage:ratchet` (`.coverage-floors`: the DoD fails below a component's floor), `wfl mutation <comp>`
 > (Infection, pinned in `.infection-version`; MSI vs `.mutation-floors`), `wfl sbom`, `wfl images:pin`,
