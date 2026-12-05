@@ -1,7 +1,7 @@
 ---
 title: "Waffle Ecosystem Roadmap: (Beta 8)"
 date_created: 2026-06-07
-date_updated: 2026-11-20
+date_updated: 2026-12-05
 type: project
 status: active
 tags:
@@ -14,7 +14,7 @@ aliases: []
 
 > **Status:** Current — kicked off on 2026-11-20: the release branches were cut that day and the day-0 decisions recorded (see *Kickoff state & carry-overs* below). The scope is the five axes plus seven carried items, partly set by the beta5 spike outcomes and the beta7 retrospective.
 > 
-> **Target Release:** **December 2026** — not before ~8 December (decided 2026-11-20, see the kickoff decisions; it was ~3 December). The date itself is set at the audit's triage, about 26–28 November; planning assumes the central case, about 21 December. Earlier re-dated on 2026-10-21 from November 2026: beta7 tagged on 5 November and the freeze keeps its four weeks (see `Roadmap_v1_Master.md`). **The last feature release before v1**: the tag of beta8 *is* the feature freeze.
+> **Target Release:** **December 2026**: the tag is set to **Tuesday 29 December 2026** (decided 2026-12-05, D2 in the kickoff decisions below). Runtime-final is Tuesday 22 December, the 72 h soak runs from Wednesday 23 to Saturday 26, and the exit gate is checked on Sunday 27 and Monday 28. Before that: not before ~8 December (decided 2026-11-20; it was ~3 December), the date to be set at the audit's triage, with planning on a central case of about 21 December; and earlier, re-dated on 2026-10-21 from November 2026: beta7 tagged on 5 November and the freeze keeps its four weeks (see `Roadmap_v1_Master.md`). **The last feature release before v1**: the tag of beta8 *is* the feature freeze.
 > 
 > **Core Mandate:** Resolve every open decision, soak every deep change, freeze the public API, and re-audit the final security surface. A beta exists to change things; after beta8, nothing changes except bug fixes.
 > 
@@ -36,11 +36,16 @@ aliases: []
 
 The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays local (`project_system/Notes/beta8-kickoff/`, git-ignored) because it schedules unfixed findings; its decision numbers are given for reference. Still open, each before the step it gates: D10 (tests and tooling after the tag, by the triage), D11 (the spike verdicts' evidence), D12 (the `[FRZ-01]` calls, among them the `[X-RETRY-CEILING]` values), D13 (the RC1 SLOs, by the triage) and D15 (the wave's dry-run order).
 
-- **The tag date (D2): not before about 8 December 2026.**
-  - Why: the work needs about 50–110 five-hour agent windows (central ~72) against about 25–38 before 3 December. The 72 h soak had to start by 30 November to end before 3 December, and no machine exists for it. Exit gate #5 had no path before the tag (D1).
-  - The date itself is set at the audit's triage (about 26–28 November) and recorded in one umbrella commit: here, in the `Roadmap_v1_Master.md` train table and in AGENTS.md §5b, which keeps "~3 Dec" until then.
-  - Planning assumes the central case, a tag about 21 December. Per the master roadmap's corollary, RC1 and Gold move by the same amount (central case: RC1 about 30 December, Gold about mid-February 2027), and the ≥ 4-week RC1 soak runs through January.
-  - 2026-12-04 (D17, the maintainer): no days away until the tag, and more than an hour each weekday. The date still waits on the soak machine (D4).
+- **The tag date (D2): Tuesday 29 December 2026, set on 2026-12-05.** At the kickoff: not before about 8 December 2026.
+  - Why not 3 December (2026-11-20): the work needs about 50–110 five-hour agent windows (central ~72) against about 25–38 before 3 December. The 72 h soak had to start by 30 November to end before 3 December, and no machine exists for it. Exit gate #5 had no path before the tag (D1).
+  - The date itself was to be set at the audit's triage (about 26–28 November) and recorded in one umbrella commit: here, in the `Roadmap_v1_Master.md` train table and in AGENTS.md §5b, which kept "~3 Dec" until then.
+  - Planning assumed the central case, a tag about 21 December. Per the master roadmap's corollary, RC1 and Gold move by the same amount (central case then: RC1 about 30 December, Gold about mid-February 2027), and the ≥ 4-week RC1 soak runs through January.
+  - 2026-12-04 (D17, the maintainer): no days away until the tag, and more than an hour each weekday. The date still waited on the soak machine (D4).
+  - **2026-12-05, the maintainer, at the decisions interview: the tag is Tuesday 29 December 2026.**
+    - How it was set: the triage decided the audit's findings on 2026-11-22 without the date, which then waited on the soak machine (D4), settled on 2026-12-04 as hourly VMs. Four dates were put to the maintainer: Wednesday 16 December; Tuesday 22 December with a fallback to 5 January, the recommendation; Tuesday 29 December; Tuesday 5 January 2027. The maintainer chose Tuesday 29 December, a week of slack more than 22 December.
+    - The schedule: runtime-final (every change to runtime behaviour landed) by Tuesday 22 December; the soak's shakedown on Tuesday 22; the 72 h soak from Wednesday 23 to Saturday 26; the exit-gate check on Sunday 27 and Monday 28; the tag on Tuesday 29. A runtime change after runtime-final voids the soak, and a failed soak (a fix, a new shakedown, 72 h again) adds about 4 days.
+    - RC1 and Gold move by the same amount: RC1 about 7 January 2027, its ≥ 4-week soak to about 4 February, Gold about late February 2027. The CHANGELOG stamp stays `2026-12`.
+    - Recorded in one umbrella commit: here, the `Roadmap_v1_Master.md` train table, `Roadmap_RC1.md`, `Roadmap_v1_Gold.md` and AGENTS.md §5b. The 33 `0.1.0-beta8` milestones take 2026-12-29 as their due date (a GitHub change, made apart from this commit).
 - **Exit gate #5 (D1): a gateway production image built from the local beta8 tree.**
   - The conflict: the gateway's production image installs releases from `composer.lock`, so it cannot build on an unpublished beta8, and every published number must come from a production image.
   - The decision: a production-image variant that installs a clean export of the recorded beta8 commit set and records the umbrella SHA, documented in the gateway's `CONTRIBUTING.md` and the `ecoshield` skill. GATE-03 and the gateway half of STAB-01 then run on production images before the tag. After the wave the gateway is re-locked on Packagist, and a short confirmation run precedes its 0.3.0 tag.
@@ -196,6 +201,7 @@ _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdi
     - *Kickoff decisions 2026-11-20 (D4, D5):* production images only, on host 1, both stacks on disjoint CPU sets with their own k6; the method is in the kickoff decisions above.
         - The run starts once the code that changes runtime behaviour has landed (the FRZ ripples, the pilot's and the audit's fixes), after a shakedown of 6–12 h. A run before that may not cover the tagged tree.
         - Prerequisites: `[X-PREREQ-INFRA]`.
+        - *Schedule (D2, set 2026-12-05):* runtime-final by Tuesday 22 December, the shakedown that day, the run from Wednesday 23 to Saturday 26, the exit-gate check on Sunday 27 and Monday 28. A failed run adds about 4 days.
         
 
 ### `[GATE-03]` EcoShield-Gateway Beta + FinOps Benchmark
@@ -272,7 +278,7 @@ _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdi
     - *Full-surface run, run and triaged on 2026-11-21, decided on 2026-11-22 (24 repositories plus the gateway, with the AG, WA and calibration units):* started the same day it was prepared (the maintainer's call, instead of Tue 24 or Wed 25), after the runtime moved to PHP 8.5.13 and FrankenPHP 1.13.6. Economy profile (finders sonnet · medium, verifiers and triager opus · high), about 8.6 M tokens. The calibration found 3 of the 4 known defects, as in the pilot. 26 finders raised 196 candidates; blind verification confirmed 185, found 10 plausible and refuted 1, with a verifier of its own on every HIGH. Merged into **177 findings: 0 CRITICAL, 5 HIGH, 44 MEDIUM, 93 LOW, 35 INFO.** The maintainer decided **all 177 as *fix in beta8*** in `/audit` on 2026-11-22. Archive: `project_system/Audits/Beta8/release-audit/` (local, gitignored); one ticket each in `.scratch/release-audit-0.1.0-beta8/issues/` (032 to 208), which keeps each finding's description and location until its fix ships.
         - **The 5 HIGH findings are in released code:** they appear in no tracked file until their fixes ship (the release-audit disclosure rule). Three of them are in the gateway and wait for its `pre-release/0.1.0-beta8` branch (D3).
         - **The pilot's four refactor-only COULDs** (`M-api-async-06`, `-07`, `-14`, `-15`) stayed *fix*, as decided on 2026-11-06: they are not re-signed as post-v1.
-        - **Capacity (raised 2026-11-22):** 181 fixes in the two runs, against a plan placeholder of 15–30. One at a time, with their fix-checks, they cost about 45 agent windows; batched per component and lens (the 108 modernization findings by group, the security ones one by one or by file), about 15–20. They are worked most severe first. The tag date is set at checkpoint 2, which this risk feeds.
+        - **Capacity (raised 2026-11-22):** 181 fixes in the two runs, against a plan placeholder of 15–30. One at a time, with their fix-checks, they cost about 45 agent windows; batched per component and lens (the 108 modernization findings by group, the security ones one by one or by file), about 15–20. They are worked most severe first. The tag date is set at checkpoint 2, which this risk feeds (set on 2026-12-05: Tuesday 29 December, D2).
 
         | # | Finding | Severity | Component | Size |
         |---|---|---|---|---|

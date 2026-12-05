@@ -1,7 +1,7 @@
 ---
 title: "Waffle Ecosystem Roadmap: Release Train to v1.0 (Master)"
 date_created: 2026-06-07
-date_updated: 2026-10-21
+date_updated: 2026-12-05
 type: project
 status: 🏗️ wip
 tags:
@@ -15,7 +15,7 @@ aliases: []
 
 > **Status:** Active Master Plan — replaces the former `Roadmap_Cap_v1.md` (2026-01-20, deleted). The pre-v1 items of `Roadmap_Post_v1.md` have been absorbed into the train (see its absorption ledger).
 > 
-> **Post-BBL pivot (validated, July 2026):** stabilization, multi-engine security audits, Diátaxis documentation, the EcoShield-Gateway reverse-proxy POC, and scientific K6 benchmarking are pulled forward into **beta6**; the former beta6 production-surface work (OpenAPI, Serializer, Testing bridge, NET/QUEUE/OPS) shifts to **beta7**; and the API-freeze / consolidation release becomes **beta8**. The train is re-dated around the API Platform Conference (Lille · September 17–18, 2026). **Slipped one month on 2026-09-06:** beta6 still ships ahead of the conference (September 2026), but every downstream milestone moves back a month — beta7 October 2026, beta8 November 2026, RC1 December 2026, Gold January 2027.
+> **Post-BBL pivot (validated, July 2026):** stabilization, multi-engine security audits, Diátaxis documentation, the EcoShield-Gateway reverse-proxy POC, and scientific K6 benchmarking are pulled forward into **beta6**; the former beta6 production-surface work (OpenAPI, Serializer, Testing bridge, NET/QUEUE/OPS) shifts to **beta7**; and the API-freeze / consolidation release becomes **beta8**. The train is re-dated around the API Platform Conference (Lille · September 17–18, 2026). **Slipped one month on 2026-09-06:** beta6 still ships ahead of the conference (September 2026), but every downstream milestone moves back a month — beta7 October 2026, beta8 November 2026, RC1 December 2026, Gold January 2027. Re-dated twice since: on 2026-10-21 (beta7's one-week slip) and on 2026-12-05 (the beta8 tag set to 29 December); the train table below is current.
 > 
 > **Vision:** A **full, production-ready PHP ecosystem** for building secured APIs on FrankenPHP, Docker, and Kubernetes. Philosophy unchanged: **"Strict, Secure, Fast."**
 > 
@@ -29,14 +29,14 @@ aliases: []
 | `0.1.0-beta5` | July 8, 2026 (shipped) | Runtime Power — AOT, Pooling, Telemetry, WebAuthn | `Roadmap_Beta5.md` |
 | `0.1.0-beta6` | **September 2026** | **Stabilization & Audit** — multi-engine audits, Diátaxis docs, EcoShield POC, K6 benchmarking | `Roadmap_Beta6.md` |
 | `0.1.0-beta7` | **November 2026** (tag targeted 5 November; re-dated 2026-10-21) | **Production Surface** — OpenAPI, Serializer, Testing bridge, NET/QUEUE/OPS | `Roadmap_Beta7.md` |
-| `0.1.0-beta8` | **December 2026** (tag targeted ~3 December; re-dated 2026-10-21) | **Consolidation & API Freeze** — last feature release | `Roadmap_Beta8.md` |
-| `1.0.0-RC1` | **December 2026** (~12 December; re-dated 2026-10-21) | Freeze certification + EcoShield-Gateway soak | `Roadmap_RC1.md` |
+| `0.1.0-beta8` | **December 2026** (tag **Tuesday 29 December**, set 2026-12-05; earlier ~3 December, re-dated 2026-10-21, then "not before ~8 December" at the 2026-11-20 kickoff) | **Consolidation & API Freeze** — last feature release | `Roadmap_Beta8.md` |
+| `1.0.0-RC1` | **January 2027** (~7 January, re-dated 2026-12-05; earlier ~12 December, re-dated 2026-10-21) | Freeze certification + EcoShield-Gateway soak | `Roadmap_RC1.md` |
 | `1.0.0-RC2` | contingency only | Critical blockers found in RC1 — never planned, only triggered | clause in `Roadmap_RC1.md` |
-| `1.0.0` (Gold) | **late January 2027** (re-dated 2026-10-21) | Launch | `Roadmap_v1_Gold.md` |
+| `1.0.0` (Gold) | **late February 2027** (re-dated 2026-12-05; earlier late January, re-dated 2026-10-21) | Launch | `Roadmap_v1_Gold.md` |
 
 > **Schedule guards (added 2026-09-08) — read these before re-committing to any date above.** Two milestones carry a written guard in their own roadmap, and both bind this table:
 > - **beta7 · capacity** (`Roadmap_Beta7.md`) — the heaviest release of the train (four new repositories + eleven items) in its shortest window. The stretch tier is cut on first contact with the schedule, and unless `[API-01]`, `[API-02]` and `[TEST-01]` have code landed and green on their own gates by mid-October, the release splits rather than sliding into November (amended 2026-10-06: the empty scaffolds already cleared the first wording, "unscaffolded by mid-October"). **The November freeze is protected; beta7's scope is not.** *Superseded 2026-10-21:* the mid-October checkpoint was met (no split, 2026-10-17), and the maintainer then kept the stretch tier in scope and moved the beta7 tag to 5 November 2026. Per the corollary below, the maintainer re-dated the later rows by the same week on 2026-10-21: beta8 ~3 December (the freeze keeps its four weeks), RC1 ~12 December, soak to ~9 January, Gold late January 2027. **The freeze is still what is protected, not beta7's scope.**
-> - **RC1 · schedule** (`Roadmap_RC1.md`) — the ≥4-week soak, not the tag, is the binding constraint: a January 2027 Gold needs the `1.0.0-RC1` tag by **~December 12, 2026** (re-dated 2026-10-21 from ~December 5). The soak straddles the year-end holidays, ends ~9 January and leaves no slack; an RC2 restarts the clock (Gold → March 2027). **The soak is never shortened to recover a date.**
+> - **RC1 · schedule** (`Roadmap_RC1.md`) — the ≥4-week soak, not the tag, is the binding constraint. *Re-dated 2026-12-05:* with the beta8 tag on Tuesday 29 December 2026, a late-February 2027 Gold needs the `1.0.0-RC1` tag by **~7 January 2027**, and the soak ends ~4 February; an RC2 restarts the clock (Gold about five weeks later, early April 2027). Before that, a January 2027 Gold needed the tag by ~December 12, 2026 (re-dated 2026-10-21 from ~December 5), with a soak over the year-end holidays to ~9 January and no slack. **The soak is never shortened to recover a date.**
 >
 > Corollary for this table: a slip at beta7 or beta8 moves every later row by the same amount — the rows above are re-dated together, never absorbed by compressing the freeze or the soak.
 

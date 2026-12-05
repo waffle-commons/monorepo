@@ -1,7 +1,7 @@
 ---
 title: "Waffle Ecosystem Roadmap: (RC 1)"
 date_created: 2026-06-07
-date_updated: 2026-10-21
+date_updated: 2026-12-05
 type: project
 status: pending
 tags:
@@ -15,13 +15,13 @@ aliases: []
 
 > **Status:** Pending Validation — Draft
 > 
-> **Target Tag:** December 2026 (~12 December) · **Soak window:** tag → ~9 January 2027 (≥4 weeks) — re-dated 2026-09-06 for the one-month train slip, then 2026-10-21 for the one-week beta7 slip (tag 5 November 2026); see `Roadmap_v1_Master.md`
+> **Target Tag:** January 2027 (~7 January) · **Soak window:** tag → ~4 February 2027 (≥4 weeks) — re-dated 2026-12-05, when the beta8 tag was set to Tuesday 29 December 2026; earlier December 2026 (~12 December, soak to ~9 January), re-dated 2026-09-06 for the one-month train slip, then 2026-10-21 for the one-week beta7 slip (tag 5 November 2026); see `Roadmap_v1_Master.md`
 > 
 > **Core Mandate:** Prove that nothing needs changing. An RC adds **zero** features — it certifies the beta8 freeze under real conditions. If RC1 needs anything beyond a bug fix, that work was beta8's and the freeze date moves; it does not leak into the RC.
 > 
 > **Versioning:** tagged `1.0.0-RC1` (not `0.1.0-RC1`) — the RC certifies the v1 API and must order correctly for Composer. Branch: `pre-release/1.0.0-RC1` in every component.
 > 
-> **Schedule guard (added 2026-09-08):** the ≥4-week soak — not the tag — is the binding constraint. A **January 2027 Gold requires the `1.0.0-RC1` tag by ~December 12, 2026** (*re-dated 2026-10-21* from ~December 5, after beta7 moved to 5 November and beta8 to ~3 December): the soak clock starts at the tag and ends ~9 January, which leaves the second half of January for the Gold wave and no slack before it. Two facts belong in the plan rather than in the retrospective — the soak window straddles the year-end holidays (incident response must be staffed, or the soak certifies nothing), and an RC2 trigger **restarts the four-week clock**, putting Gold in March 2027. If beta8 (~3 December) slips, RC1 and Gold slip by the same amount: **the soak is never shortened to recover a date.**
+> **Schedule guard (added 2026-09-08):** the ≥4-week soak — not the tag — is the binding constraint. *Re-dated 2026-12-05*, when the beta8 tag was set to Tuesday 29 December 2026: **a late-February 2027 Gold requires the `1.0.0-RC1` tag by ~7 January 2027**. The soak clock starts at the tag and ends ~4 February, which leaves February for the Gold wave. Earlier, a January 2027 Gold required the tag by ~December 12, 2026 (*re-dated 2026-10-21* from ~December 5, after beta7 moved to 5 November and beta8 to ~3 December), with a soak over the year-end holidays to ~9 January and no slack. Two facts belong in the plan rather than in the retrospective — incident response must be staffed for the whole soak, or the soak certifies nothing, and an RC2 trigger **restarts the four-week clock**, putting Gold about five weeks later (early April 2027). If beta8 (Tuesday 29 December) slips — a failed 72 h soak alone adds about 4 days — RC1 and Gold slip by the same amount: **the soak is never shortened to recover a date.**
 
 ## 🏁 AXE 1: FREEZE CERTIFICATION
 
