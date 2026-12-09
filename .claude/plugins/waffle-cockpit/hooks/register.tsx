@@ -46,6 +46,7 @@ import {
   UNKNOWN_AGENT_REFUSAL,
 } from './agents'
 import {
+  aliasRootOf,
   composerFoldersOf,
   composerScriptTableOf,
   credentialAreaOf,
@@ -336,8 +337,12 @@ const GIT_FILE_REFUSAL =
   "a git hook (or the tracked hook scripts the person installs), git's ref store, or gh's configuration belongs to the person: a hook runs behind every commit or push, a tag written in the ref store is a tag created (and once pushed fires the LIVE release wave), and a gh alias makes an ordinary command stand for a release (AGENTS.md §6). Ask the person."
 const SIGN_TOKEN_REFUSAL = "the /audit pane's one-time sign token folder belongs to the pane: Claude never reads or writes it."
 
-/** Why a Read of a secret is refused: the secret file, or the home folder's credential area it lies in (S-AG-05). */
+/** Why a Read of a secret is refused: the secret file, the home folder's credential area it lies in, or another spelling the cockpit cannot follow (S-AG-05). */
 function secretReadRefusalOf(path: string, home: string | undefined, root: string | undefined): string {
+  const alias = aliasRootOf(path)
+  if (alias !== undefined) {
+    return `${path} names a file through another spelling (${alias}: a firmlink, a mounted volume, the kernel's own prefixes), where the cockpit cannot tell a credential area from the rest (fail closed). Read the file by its usual path.`
+  }
   const area = credentialAreaOf(path, home, root)
   return area === undefined
     ? `${path} holds secrets and is not read into the conversation. Ask the person for the one value needed, or read the committed .env.example.`

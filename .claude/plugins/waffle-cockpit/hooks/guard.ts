@@ -117,7 +117,7 @@ const FILE_READERS = new Set([
   'unexpand', 'look', 'comm', 'join', 'split', 'csplit', 'cmp', 'sdiff', 'diff3', 'colordiff', 'iconv', 'dd',
   'view', 'vi', 'vim', 'nvim', 'nano', 'ed', 'ex', 'emacs', 'code', 'open',
   'zcat', 'zless', 'zmore', 'bzcat', 'xzcat', 'gunzip', 'bzip2', 'xz', 'unzip', '7z', 'cpio',
-  'scp', 'rsync', 'base64', 'xxd', 'od', 'hexdump', 'strings', 'openssl', 'curl', 'wget', 'jq', 'yq', 'tar',
+  'scp', 'rsync', 'base64', 'xxd', 'od', 'hexdump', 'strings', 'openssl', 'curl', 'wget', 'jq', 'yq', 'gojq', 'jaq', 'tar',
   'zip', 'gzip', 'source', '.', 'diff', 'nl', 'tac', 'pbcopy', 'python', 'python3', 'node', 'ruby', 'perl', 'lua', 'php',
 ])
 
@@ -187,7 +187,8 @@ const withoutRedirection = (word: string) => (word.startsWith('<<') ? word : wor
 /** Whether a word names a secret file: `x.pem`, `@x.pem` (curl), `file=@.env`, `--key=x.pem`, `<.env`. */
 export function isSecretPath(word: string): boolean {
   const path = withoutRedirection(word).replace(/^[^=]*=/, '').replace(/^@/, '')
-  return path !== '' && SECRET_FILE.test(path)
+  // Spelled with letters the volume folds (`.ſſh/id_rsa`), it is the same file (`folded`).
+  return path !== '' && (SECRET_FILE.test(path) || SECRET_FILE.test(folded(path)))
 }
 
 /** The `~/Library` folders where apps keep their data, tokens and cookies. */
@@ -205,36 +206,54 @@ const projectFolderOf = (root: string) => root.replace(/[^A-Za-z0-9]/g, '-')
  * closed): every entry at the top of the home folder whose name starts with a dot (`~/.config`,
  * `~/.aws`, `~/.netrc`, `~/.claude.json`), and the app-data folders of `~/Library`. Claude's own
  * folders stay readable: this project's folder under `~/.claude/projects/` (memory, transcripts, saved
- * tool output), its plans, and the skills, agents, commands and plugins it loads. Letter case is
- * ignored, as the volume ignores it.
+ * tool output), its plans, and the skills, agents, commands and plugins it loads. Names compare as the
+ * volume compares them (`folded`: letter case and the letters it folds), and a path under another
+ * spelling the guard cannot follow (`aliasRootOf`: a firmlink, a mounted volume, the kernel's prefixes)
+ * returns that spelling's root (fail closed).
  *
  * @param path an absolute path
  * @param home the person's home folder
  * @param root the umbrella checkout, which names this project's folder
  */
 export function credentialAreaOf(path: string, home: string | undefined, root: string | undefined): string | undefined {
-  if (home === undefined || home === '' || home === '/' || !path.startsWith('/')) return undefined
+  if (!path.startsWith('/')) return undefined
   const plain = normalized(path)
-  if (!plain.toLowerCase().startsWith(`${home.toLowerCase()}/`)) return undefined
-  const parts = plain.slice(home.length + 1).split('/')
-  const [top = '', second = '', third = ''] = parts.map(part => part.toLowerCase())
+  const alias = aliasRootOf(plain)
+  if (alias !== undefined) return alias
+  if (home === undefined || home === '' || home === '/') return undefined
+  const homeParts = normalized(home).split('/').slice(1)
+  const all = plain.split('/').slice(1)
+  if (all.length <= homeParts.length || homeParts.some((part, i) => folded(part) !== folded(all[i] ?? ''))) return undefined
+  const parts = all.slice(homeParts.length)
+  const [top = '', second = '', third = ''] = parts.map(folded)
   if (top.startsWith('.')) {
     // The public files of `~/.ssh` stay readable, as `SECRET_FILE` keeps them: `known_hosts`, `config`, `authorized_keys`, `*.pub`.
-    if (top === '.ssh' && parts.length === 2 && /^(known_hosts(\.old)?|config|authorized_keys|[^/]+\.pub)$/i.test(parts[1] ?? '')) return undefined
+    if (top === '.ssh' && parts.length === 2 && /^(known_hosts(\.old)?|config|authorized_keys|[^/]+\.pub)$/.test(folded(parts[1] ?? ''))) return undefined
     if (top !== '.claude' || parts.length === 1) return `${home}/${parts[0]}`
-    if (CLAUDE_FOLDERS.has(second) || (second === 'projects' && root !== undefined && third !== '' && third === projectFolderOf(root).toLowerCase())) return undefined
+    if (CLAUDE_FOLDERS.has(second) || (second === 'projects' && root !== undefined && third !== '' && third === folded(projectFolderOf(root)))) return undefined
     return `${home}/${parts[0]}`
   }
   return top === 'library' && LIBRARY_AREAS.has(second) ? `${home}/${parts[0]}/${parts[1]}` : undefined
 }
 
-/** Whether a word names a secret where the command runs: a secret file (`isSecretPath`), or a file a credential area of the home folder holds, by name or by a wildcard (`reachesCredentialArea`). */
+/**
+ * Whether a word names a secret where the command runs: a secret file (`isSecretPath`), or a file a
+ * credential area of the home folder holds, by name or by a wildcard (`reachesCredentialArea`). A word
+ * that climbs out of a folder (`climbsOutOf`), or a tilde the guard cannot resolve (zsh's named
+ * directories `~name`, which include `~HOME`; the directory stack `~-`, `~+1`), may name one (fail closed).
+ */
 function isSecretFor(word: string, ctx: Ctx): boolean {
   if (isSecretPath(word)) return true
   const plain = withoutRedirection(word).replace(/^[^=]*=/, '').replace(/^@/, '')
-  const path = plain === '' ? undefined : absoluteOf(plain, ctx)
-  return path !== undefined && reachesCredentialArea(path, ctx.guard.home, ctx.guard.root)
+  if (plain === '') return false
+  if (climbsOutOf(plain)) return true
+  const path = absoluteOf(plain, ctx)
+  if (path === undefined) return isNamedTilde(plain, ctx)
+  return reachesCredentialArea(path, ctx.guard.home, ctx.guard.root)
 }
+
+/** Whether a word starts with a tilde the guard does not resolve, once it knows the home folder: `~name`, `~-`, `~+1` (see `absoluteOf`). */
+const isNamedTilde = (word: string, ctx: Ctx) => ctx.guard.home !== undefined && /^~[^/]/.test(word)
 
 /** zsh's extended glob operators (`^x`, `x~y`, `x#`): `setopt extendedglob` makes the shell expand them, and the guard does not read options. */
 const EXTENDED_GLOB = /[\^~#]/
@@ -243,13 +262,15 @@ const EXTENDED_GLOB = /[\^~#]/
 const isWildSegment = (segment: string) => isGlob(segment) || EXTENDED_GLOB.test(segment)
 
 /**
- * Whether a path segment may name an entry, letter case aside: a glob by its pattern with wildcards
- * matching a leading dot (zsh's `GLOB_DOTS`, bash's `dotglob`); an extended operator or a POSIX class,
- * which the guard does not read, anything (fail closed).
+ * Whether a path segment may name an entry, as the volume compares names (`folded`): a glob by its
+ * pattern with wildcards matching a leading dot (zsh's `GLOB_DOTS`, bash's `dotglob`), whatever the case,
+ * and folded too, which only adds matches; an extended operator or a POSIX class, which the guard does
+ * not read, anything (fail closed).
  */
 function segmentMatches(segment: string, name: string): boolean {
   if (EXTENDED_GLOB.test(segment) || segment.includes('[:')) return true
-  return isGlob(segment) ? globRegexOf(segment, true, true).test(name) : segment.toLowerCase() === name.toLowerCase()
+  if (!isGlob(segment)) return folded(segment) === folded(name)
+  return globRegexOf(segment, true, true).test(name) || globRegexOf(folded(segment), true, true).test(folded(name))
 }
 
 /** Whether a path segment may name an entry whose name starts with a dot: see `segmentMatches`. */
@@ -262,12 +283,103 @@ function mayMatchDotName(segment: string): boolean {
 }
 
 /**
- * Whether a path, made absolute, may name a file in a credential area (S-AG-05): by name
- * (`credentialAreaOf` on its fixed part), or by wildcards whose segments can match the home folder's
- * own, then a dot-name, or `Library` and an app-data folder. A `**` there may match any depth (fail
- * closed). A pattern that parts from that path, such as a sed address `/[[:alpha:]]/p`, reaches none.
+ * Where an absolute path reaches files under another spelling, which no link the hook could follow
+ * resolves, or undefined (S-AG-05, S-AG-09): the kernel's own entries at the root (`/.vol/<device>/<inode>`
+ * opens any file by its number; `/.nofollow/…`, `/.resolve/<flags>/…` and `/.file/…` any path), the
+ * mounted volumes (`/Volumes/<boot volume>` links to `/`), the system's volumes (`/System/Volumes/Data/Users/x`
+ * is `/Users/x`, a firmlink `realpath` keeps as written), and a container's `/proc` (`/proc/self/root/…`,
+ * `/proc/<pid>/cwd/…`, the open files, the environment, the memory; `/proc/meminfo` and `/proc/1/status`
+ * stay plain). Every dot-entry at the root counts (fail closed). A wildcard there is read by
+ * `wildRootReaches`, where the rest of the path says whether it leads anywhere.
+ *
+ * @param path an absolute path, as written
  */
-function reachesCredentialArea(path: string, home: string | undefined, root: string | undefined): boolean {
+export function aliasRootOf(path: string): string | undefined {
+  const [, first = '', second, third] = normalized(path).split('/')
+  if (first === '' || isWildSegment(first)) return undefined
+  const name = folded(first)
+  if (name.startsWith('.') || name === 'volumes') return `/${first}`
+  if (name === 'proc') {
+    const isAlias = (entry: string) => ['root', 'cwd', 'fd', 'map_files', 'task', 'environ', 'mem'].some(e => segmentMatches(entry, e))
+    return third !== undefined && (isWildSegment(third) || isAlias(third)) ? `/${first}` : undefined
+  }
+  if (name === 'system' && second !== undefined && (second.includes('**') || segmentMatches(second, 'Volumes'))) return `/${first}/${second}`
+  return undefined
+}
+
+/** Whether a path's first segment is a wildcard that may match another spelling's root (`aliasRootOf`). */
+const mayBeAliasRoot = (path: string) => {
+  const first = normalized(path).split('/')[1] ?? ''
+  return isWildSegment(first) && (first.includes('**') || mayMatchDotName(first) || ['Volumes', 'proc', 'System'].some(name => segmentMatches(first, name)))
+}
+
+/**
+ * Whether a path whose first segment is a wildcard reaches, through another spelling's root the
+ * wildcard may match (`aliasRootOf`), what `reaches` refuses: the rest after the one to three segments
+ * those roots take (`/.nofollow`, `/Volumes/<volume>`, `/System/Volumes/Data`, `/proc/self/root`), or a file
+ * by its numbers (`/.vol/<device>/<inode>`). A `**` may reach anything. A sed address (`/^a/,/^b/p`)
+ * leads nowhere from there.
+ */
+function wildRootReaches(path: string, reaches: (rest: string) => boolean): boolean {
+  if (!mayBeAliasRoot(path)) return false
+  const segments = normalized(path).split('/').slice(1)
+  const first = segments[0] ?? ''
+  if (first.includes('**')) return true
+  const isDotted = mayMatchDotName(first)
+  const mayBeNumber = (segment: string | undefined) =>
+    segment !== undefined && (isWildSegment(segment) ? ['1', '16777220'].some(n => segmentMatches(segment, n)) : /^\d+$/.test(segment))
+  if (isDotted && mayBeNumber(segments[1]) && mayBeNumber(segments[2])) return true
+  return [1, 2, 3].some(k => segments.length > k && reaches(`/${segments.slice(k).join('/')}`))
+}
+
+/**
+ * Whether a word climbs out of a folder it names (`a/../b`), S-AG-05 and S-AG-09: the shell resolves `..`
+ * from where the folder really is, through its links (`workspace/vendor/waffle-commons/*` link to the
+ * components), while the guard reads `a/../b` as `b`, so the word may name a file anywhere. A leading
+ * `../` climbs from the working folder, which is no link.
+ */
+export function climbsOutOf(word: string): boolean {
+  let named = false
+  for (const part of word.split('/')) {
+    if (part === '..' && named) return true
+    if (part !== '' && part !== '.' && part !== '..') named = true
+  }
+  return false
+}
+
+/**
+ * Where a blind agent's read outside the umbrella may find copies of a release audit's run files, or
+ * the umbrella under another spelling, or undefined (S-AG-09): every other spelling (`aliasRootOf`),
+ * the home folder's other folders (the session transcripts and the memory under `~/.claude/projects/`,
+ * the vault, other checkouts), the temporary folders (scratch pads, task output, `/var/folders`), and the
+ * core dumps. The engine's own docs (`/tmp/claude-*\/bundled-skills/`) hold no session. Glob-aware.
+ *
+ * @param path an absolute path outside the umbrella, as written
+ */
+export function blindOutsideOf(path: string): string | undefined {
+  const alias = aliasRootOf(path)
+  if (alias !== undefined) return alias
+  const plain = normalized(path)
+  if (!isGlob(plain) && /^\/(private\/)?tmp\/claude-[^/]+\/bundled-skills(\/|$)/.test(folded(plain))) return undefined
+  const [, first = '', second = ''] = plain.split('/')
+  if (first === '') return undefined
+  // A wildcard at the root that may match another spelling's root: a blind agent names its files outright.
+  if (mayBeAliasRoot(plain)) return `/${first}`
+  if (['Users', 'tmp', 'var', 'cores'].some(name => segmentMatches(first, name))) return `/${first}`
+  if (segmentMatches(first, 'private') && (second === '' || segmentMatches(second, 'tmp') || segmentMatches(second, 'var'))) return `/${first}/${second}`
+  return undefined
+}
+
+/**
+ * Whether a path, made absolute, may name a file in a credential area (S-AG-05): through another
+ * spelling (`aliasRootOf`), by name (`credentialAreaOf` on its fixed part), or by wildcards whose
+ * segments can match the home folder's own, then a dot-name, or `Library` and an app-data folder. A `**`
+ * there may match any depth (fail closed). A pattern that parts from that path, such as a sed address
+ * `/[[:alpha:]]/p`, reaches none.
+ */
+function reachesCredentialArea(path: string, home: string | undefined, root: string | undefined, level = 0): boolean {
+  if (aliasRootOf(path) !== undefined) return true
+  if (level < 3 && wildRootReaches(path, rest => reachesCredentialArea(rest, home, root, level + 1))) return true
   if (home === undefined || home === '' || home === '/') return false
   const segments = path.split('/')
   const at = segments.findIndex(segment => isWildSegment(segment))
@@ -389,7 +501,7 @@ const DOCKER_OPTION_WITH_VALUE = new Set(['-c', '--context', '-H', '--host', '--
 export const SIGN_TOKEN_DIR = '.local/state/waffle-cockpit/sign-tokens'
 
 /** A path with `.` and `..` resolved and no trailing slash. */
-function normalized(path: string): string {
+export function normalized(path: string): string {
   const out: string[] = []
   for (const part of path.split('/')) {
     if (part === '' || part === '.') continue
@@ -403,6 +515,7 @@ function normalized(path: string): string {
 function absoluteOf(word: string, ctx: Ctx): string | undefined {
   const { home, root } = ctx.guard
   let path = word
+  // `~name` stays unresolved: zsh reads it as a named directory, a user's home folder, a `hash -d` entry or any parameter holding a path (`~HOME`).
   if (home !== undefined) path = path.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, home)
   if (ctx.isInContainer && root !== undefined) path = path.replace(/^\/waffle-commons(?=\/|$)/, root)
   if (path.startsWith('/')) return normalized(path)
@@ -414,12 +527,38 @@ const dirnameOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/')
 /** Whether a folder is, or holds, another: `/` holds everything. */
 const holds = (folder: string, path: string) => folder === '/' || path === folder || path.startsWith(`${folder}/`)
 
+/** The letters APFS folds onto plain ones beyond letter case (Unicode's full case folding): the long s, the sharp s, the Latin ligatures. */
+const FOLDED_LETTERS: Readonly<Record<string, string>> = {
+  'ſ': 's',
+  'ß': 'ss',
+  'ẞ': 'ss',
+  'ﬀ': 'ff',
+  'ﬁ': 'fi',
+  'ﬂ': 'fl',
+  'ﬃ': 'ffi',
+  'ﬄ': 'ffl',
+  'ﬅ': 'st',
+  'ﬆ': 'st',
+}
+
 /**
- * Whether a folder holds a path, letter case aside: the umbrella and the home folder sit on a
- * case-insensitive volume, where `PROJECT_SYSTEM/Audits` is `project_system/Audits`. Every check that
- * refuses a path by where it lies uses it (S-AG-09).
+ * A name as the umbrella's and the home folder's volume compares it (S-AG-05, S-AG-09). APFS ignores
+ * normalization and folds letter case the full Unicode way: `Keychainſ`, `KEYCHAINS` and `Keychains` open
+ * one folder, as do `waﬀle` and `waffle`, or `ß` and `ss` (measured 2026-12-09). The decomposition turns the
+ * Kelvin sign into `K`; the dotless `ı` stays itself, as it does on the volume.
  */
-const holdsFolded = (folder: string, path: string) => holds(folder.toLowerCase(), path.toLowerCase())
+export const folded = (name: string): string =>
+  name
+    .normalize('NFD')
+    .replace(/[ſßẞﬀ-ﬆ]/gu, letter => FOLDED_LETTERS[letter] ?? letter)
+    .toLowerCase()
+
+/**
+ * Whether a folder holds a path as the volume compares names (`folded`): `PROJECT_SYSTEM/Audits` and
+ * `project_ſystem/Audits` are `project_system/Audits` there. Every check that refuses a path by where it
+ * lies uses it (S-AG-09).
+ */
+const holdsFolded = (folder: string, path: string) => holds(folded(folder), folded(path))
 
 /** Whether a word holds a glob the shell expands: `*`, `?`, `[…]`, `{a,b}`. */
 const isGlob = (word: string) => /[*?[]|\{[^}]*,/.test(word)
@@ -523,6 +662,29 @@ function exposedUnder(folder: string, ctx: Ctx, isNamed: (name: string) => boole
     if (stored !== undefined) return stored
   }
   return undefined
+}
+
+/** A path's segments, `.` and `..` resolved: `[]` for `/`. */
+const segmentsOf = (path: string) => normalized(path).split('/').filter(segment => segment !== '')
+
+/**
+ * The credential area a folder holds or lies in, or undefined (S-AG-05): a folder in one
+ * (`credentialAreaOf`, another spelling included), the home folder and every folder above it (they hold
+ * its dot-entries), and `~/Library` (it holds the app data). A copy, an archive or a link of it puts the
+ * area where every path looks plain. Wildcards count by what they may match.
+ */
+function credentialAreaHeldBy(folder: string, ctx: Ctx): string | undefined {
+  const { home, root } = ctx.guard
+  const within = credentialAreaOf(folder, home, root)
+  if (within !== undefined) return within
+  if (mayBeAliasRoot(folder)) return `/${segmentsOf(folder)[0] ?? ''}`
+  if (home === undefined || home === '' || home === '/') return undefined
+  const named = segmentsOf(folder)
+  const homeNamed = segmentsOf(home)
+  const isAbove = named.length <= homeNamed.length && named.every((segment, i) => segmentMatches(segment, homeNamed[i] ?? ''))
+  if (isAbove) return `${home}/.*`
+  const isLibrary = named.length === homeNamed.length + 1 && named.every((segment, i) => segmentMatches(segment, homeNamed[i] ?? 'Library'))
+  return isLibrary ? `${home}/Library` : undefined
 }
 
 const DOCKER_HINT = 'run it in the dev container: `wfl run <component> <command…>` or `docker exec -w /waffle-commons/<component> waffle-dev <command…>`'
@@ -2059,10 +2221,10 @@ function phpunitVerdictOf(args: string[], ctx: Ctx): string | undefined {
   return undefined
 }
 
-/** Whether a long option word is the option or a prefix git and GNU tools expand to it (`--upl`, `--out`), at least `--` and two letters. */
+/** Whether a long option word is the option or a prefix git and GNU tools expand to it (`--upl`, `--o`), at least `--` and one letter: GNU and BSD `sort` take `--o=x` as `--output=x` (S-AG-03). */
 function spells(word: string, option: string): boolean {
   const name = word.replace(/=.*$/s, '')
-  return name.length >= 4 && option.startsWith(name)
+  return name.length >= 3 && option.startsWith(name)
 }
 
 /**
@@ -2321,13 +2483,37 @@ const sedInPlace = (args: string[]) => args.some(a => /^-[^-]*[iI]/.test(a) || a
 /** Whether `sed` prints only what it is told (`-n`, `-ni`, `--quiet`): the shape the allow rule reads as a read. */
 const sedQuiet = (args: string[]) => args.some(a => /^-[^-]*n/.test(a) || a === '--quiet' || a === '--silent')
 
+/**
+ * The word by which a JSON query reads a module or a program from a file, or undefined (S-AG-05): a
+ * search path (`-L`, `-Ldir`, `-nL dir`, `--library-path`), a program file (`-f`, `--from-file`), a
+ * program that starts with a directive (jq allows `import`, `include` and `module` only at the top, after
+ * comments), or yq's `load`, `load_str`, `load_xml`… An `import "x" as $d {search: "~/.docker"}` reads
+ * `x.json` there, and `-L` moves every search.
+ */
+function jsonModuleOf(args: string[]): string | undefined {
+  for (const a of args) {
+    if (/^-[A-Za-z]*[Lf]/.test(a) || spells(a, '--library-path') || spells(a, '--from-file')) return a
+    if (a.startsWith('-')) continue
+    const head = a.replace(/^(\s|#[^\n]*(\n|$))+/, '')
+    if (/^(import|include|module)\b/.test(head) || /\bload(_\w+)?\s*\(/.test(a)) return a
+  }
+  return undefined
+}
+
 /** Why an allow-listed reader would run a program or write a file, or undefined. */
 function readerExecVerdictOf(name: string, args: string[]): string | undefined {
   const refuse = (what: string) =>
     `\`${what}\`: the allow rules treat \`${name}\` as a read, and this ${name === 'sed' || name === 'gsed' ? 'script' : 'option'} runs a program or writes a file, so it would skip the prompt. Use the Read, Write or Edit tool, or ask the person.`
   if (name === 'rg') {
-    const pre = args.find(a => a === '--pre' || a.startsWith('--pre=') || a === '--pre-glob' || a.startsWith('--pre-glob='))
+    // `--hostname-bin` runs its program for the hostname of `--hyperlink-format`'s `{host}` (ripgrep 14+); rg takes no abbreviation.
+    const pre = args.find(a => /^--(pre|pre-glob|hostname-bin)(=|$)/.test(a))
     if (pre !== undefined) return refuse(pre)
+  }
+  if (JSON_QUERIES.has(name)) {
+    const module = jsonModuleOf(args)
+    if (module !== undefined) {
+      return `\`${name} … ${shown(module)}\` loads a ${name} module or program from a file it names (\`import\`, \`include\`, a \`search\` path, \`-L\`, \`-f\`, yq's \`load\`), which the guard does not read: it may load any file, a credential included. Pass the files to read as arguments, and the program inline.`
+    }
   }
   if (name === 'sort') {
     const out = sortOutputOf(args)
@@ -2514,8 +2700,8 @@ function blindFolderOf(shape: GrepShape, ctx: Ctx): string | undefined {
   return undefined
 }
 
-/** The umbrella folders that hold a release audit's run files, all git-ignored. */
-const BLIND_AREAS = ['project_system/Audits', '.scratch']
+/** The umbrella folders that hold a release audit's run files, or notes that quote them (S-AG-09), all git-ignored. */
+const BLIND_AREAS = ['project_system/Audits', '.scratch', 'project_system/Notes', 'project_system/TODOs']
 
 /** Why a recursive grep-family read reaches a secret file, or undefined; the refusal names the safe spelling. */
 function recursiveSecretOf(name: string, args: string[], ctx: Ctx): string | undefined {
@@ -3067,8 +3253,21 @@ function redirectedSecretOf(words: string[], ctx: Ctx): string | undefined {
   return redirectionsOf(words).find(r => readsTarget(r) && r.target !== '' && (isSecretFor(r.target, ctx) || globSecretOf(r.target, ctx) !== undefined))?.target
 }
 
-const secretRefusal = (word: string) =>
-  `\`${shown(word)}\` holds secrets, or lies where tools keep credentials (a dot-entry of the home folder, \`~/Library\`'s app data): it is never read through the shell. Ask the person for the one value needed, or read the committed \`.env.example\`.`
+/** Why a word that names, or may name, a secret is refused: a climb, another spelling, a named directory, or the secret outright (`isSecretFor`). */
+const secretRefusal = (word: string) => {
+  const plain = withoutRedirection(word).replace(/^[^=]*=/, '').replace(/^@/, '')
+  if (climbsOutOf(plain)) {
+    return `\`${shown(word)}\` climbs out of a folder: the shell resolves \`..\` from where that folder really is, through its links (\`workspace/vendor/waffle-commons/*\` link to the components), so the guard cannot tell what it names, a secret or a credential area included (fail closed). Name the file by its own path, without \`..\`.`
+  }
+  const root = plain.startsWith('/') ? aliasRootOf(plain) : undefined
+  if (root !== undefined) {
+    return `\`${shown(word)}\` names a file through another spelling (\`${root}\`: a firmlink, a mounted volume, the kernel's own prefixes), where the guard cannot tell a secret or a credential area from the rest (fail closed). Name the file by its usual path.`
+  }
+  if (/^~[^/]/.test(plain)) {
+    return `\`${shown(word)}\` starts with a named directory: zsh reads \`~name\` as a user's home folder, a \`hash -d\` entry or any parameter that holds a path (\`~HOME\`), which the guard cannot resolve, so it may name a secret (fail closed). Name the file by its absolute path, or \`~/…\`.`
+  }
+  return `\`${shown(word)}\` holds secrets, or lies where tools keep credentials (a dot-entry of the home folder, \`~/Library\`'s app data): it is never read through the shell. Ask the person for the one value needed, or read the committed \`.env.example\`.`
+}
 
 /** Git subcommands that print a file named among their arguments. */
 const GIT_READERS = new Set(['show', 'diff', 'cat-file', 'blame', 'grep', 'archive'])
@@ -3237,6 +3436,35 @@ function copiedSecretOf(args: string[], ctx: Ctx): string | undefined {
   }
   const sources = hasTarget ? operands : operands.slice(0, -1)
   return sources.find(w => isSecretFor(w, ctx) || globSecretOf(w, ctx) !== undefined)
+}
+
+/**
+ * Why a link would give a credential area a second spelling, or undefined (S-AG-05): a link to a folder
+ * that holds one (`credentialAreaHeldBy`: `/`, `/Users`, the home folder, `~/Library`), or to a target
+ * the guard cannot place: an expansion, or a `..`, which the system resolves from the link's own folder
+ * through links the guard does not see. Every path read through the link would look plain. A relative
+ * target is read from the link's folder, the destination or the folder that holds it.
+ */
+function linkVerdictOf(name: string, args: string[], ctx: Ctx): string | undefined {
+  if (name !== 'ln' && name !== 'gln') return undefined
+  const { sources, destination } = copyOperandsOf(args)
+  const targets = sources.length > 0 ? sources : destination === undefined ? [] : [destination]
+  const at = sources.length === 0 || destination === undefined ? undefined : absoluteOf(destination, ctx)
+  const folders = sources.length === 0 || destination === undefined ? [ctx.cwd] : at === undefined ? [undefined] : [at, dirnameOf(at)]
+  for (const target of targets) {
+    if (isUnknown(target) || target.split('/').includes('..')) {
+      return `\`${name} … ${shown(target)}\` links to a target the system resolves from the link's own folder, through links the guard does not see (fail closed): it may give a credential area a second spelling. Link to an absolute path.`
+    }
+    const isRelative = !/^(\/|~|\$HOME(\/|$)|\$\{HOME\})/.test(target)
+    const paths = isRelative ? folders.map(cwd => (cwd === undefined ? undefined : absoluteOf(target, { ...ctx, cwd }))) : [absoluteOf(target, ctx)]
+    for (const path of paths) {
+      const area = path === undefined ? target : credentialAreaHeldBy(path, ctx)
+      if (area !== undefined) {
+        return `\`${name} … ${shown(target)}\` gives \`${area}\`, where tools keep credentials, a second spelling: every path read through the link would look plain to the guard. Link the files you need by name.`
+      }
+    }
+  }
+  return undefined
 }
 
 /** Why a command writes a file only the person changes: a git ref store, a hook, gh's configuration, the AI layer; or undefined. */
@@ -3664,48 +3892,79 @@ export function grepToolVerdictOf(path: string, kind: 'file' | 'dir' | 'other' |
   const own = guard.readScope(plain) ?? (real === plain ? undefined : guard.readScope(real))
   if (own !== undefined) return own
   const area = BLIND_AREAS.map(a => `${root}/${a}`).find(a => holdsFolded(a, plain) || holdsFolded(a, real))
-  return area === undefined ? undefined : `a search over \`${path}\` reaches \`${area}\`, which holds release-audit run files (candidates, verdicts, ledgers, issues) this blind agent never reads: search the code itself (its \`src/\` and \`tests/\`).`
+  return area === undefined ? undefined : `a search over \`${path}\` reaches \`${area}\`, which holds release-audit run files (candidates, verdicts, ledgers, issues) or notes that quote them, which this blind agent never reads: search the code itself (its \`src/\` and \`tests/\`).`
+}
+
+/**
+ * The places of a grep-family command's patterns among its words, redirections aside
+ * (`withoutRedirections`): text, never a path (`rg '/tmp/' src`). When the command's words are not the
+ * tail of the line's (`env -S` splits a word), no word counts as a pattern (fail closed).
+ */
+function patternIndexesOf(words: string[]): Set<number> {
+  const plain = withoutRedirections(words)
+  const cmd = commandWordsOf(words)
+  const start = plain.length - cmd.length
+  if (start < 0 || cmd.some((word, i) => plain[start + i] !== word)) return new Set()
+  const name = basenameOf(cmd[0] ?? '')
+  const args = cmd.slice(1)
+  const at = name === 'git' && gitSubOf(args) === 'grep' ? args.indexOf('grep') + 1 : GREPS.has(name) ? 0 : -1
+  if (at === -1) return new Set()
+  return new Set(grepShapeOf(grepFamilyOf(name), args.slice(at)).patternAt.map(i => start + 1 + at + i))
 }
 
 /**
  * Why a command reads a file a blind agent may not (`GuardContext.readScope`), or undefined: a word that
- * names one, or a glob or an expansion that may reach one (fail closed). A file-walking search is read by
- * `blindFolderOf`.
+ * names one, or a glob or an expansion that may reach one (fail closed); a word the guard cannot place
+ * (a climb, a named directory); outside the umbrella, what `blindOutsideOf` refuses. A search's patterns
+ * are text. A file-walking search is read by `blindFolderOf`.
  */
 function readScopeVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const scope = ctx.guard.readScope
   const root = ctx.guard.root
   if (scope === undefined || root === undefined) return undefined
   const areas = BLIND_AREAS.map(a => `${root}/${a}`)
+  const unplaced = (word: string, why: string) =>
+    `\`${shown(word)}\` ${why}, so it may name a release audit's run file, or a copy of one, that this blind agent never reads (fail closed). Name the file by its own path, inside the umbrella.`
+  /** Why a word read as a path is refused, or undefined. */
+  const check = (raw: string): string | undefined => {
+    const word = raw.replace(/^--?[A-Za-z][\w-]*=/, '')
+    if (word === '' || word.startsWith('-')) return undefined
+    if (climbsOutOf(word)) return unplaced(raw, 'climbs out of a folder through links the guard does not see (`a/../b`)')
+    if (/^~[^/]/.test(word)) return unplaced(raw, 'starts with a named directory (`~name`), which the guard cannot resolve')
+    const cut = word.search(/[\u{E000}-\u{E00F}*?[]/u)
+    const path = absoluteOf(cut === -1 ? word : word.slice(0, cut) || '.', ctx)
+    if (path === undefined) return undefined
+    if (cut === -1) return scope(path)
+    // A glob or an expansion reaches the run files from inside an area, or from above one when it descends.
+    const rest = word.slice(cut)
+    const reaches = areas.some(area => holdsFolded(area, path) || (holdsFolded(path, area) && (rest.includes('/') || isUnknown(rest))))
+    if (reaches) return `\`${shown(raw)}\` may name a release audit's run file this blind agent never reads (candidates, verdicts, ledgers, issues, the notes that quote them): name the file, outside those folders.`
+    // Outside the umbrella the word is a pattern, its expansions wildcards: `blindOutsideOf` reads it so.
+    const pattern = holdsFolded(root, path) ? undefined : absoluteOf(word.replace(/[\u{E000}-\u{E00F}]+/gu, '*'), ctx)
+    return pattern === undefined ? undefined : scope(pattern)
+  }
   // A sed script's `r`/`R` reads a file its words do not name as one.
   const cmd = commandWordsOf(words)
   const name = basenameOf(cmd[0] ?? '')
   const sedReads = name === 'sed' || name === 'gsed' ? (sedScriptsOf(cmd.slice(1)) ?? []).flatMap(script => sedEffectsOf(script).reads) : []
   for (const read of sedReads) {
-    const path = absoluteOf(read, ctx)
-    const refusal = path === undefined ? `\`${shown(read)}\`: a sed script reads a file the guard cannot resolve (fail closed).` : scope(path)
+    const refusal = absoluteOf(read, ctx) === undefined && !climbsOutOf(read) ? `\`${shown(read)}\`: a sed script reads a file the guard cannot resolve (fail closed).` : check(read)
     if (refusal !== undefined) return refusal
   }
+  const patterns = patternIndexesOf(words)
+  let at = -1
   for (let k = 0; k < words.length; k++) {
     const raw = words[k] ?? ''
     if (raw.startsWith(REDIRECT)) {
-      // A redirection's target is written, not read (`> verdicts/x.md`): the write scope checks it.
-      if (writesTarget({ operator: raw.slice(REDIRECT.length).replace(/^\d+/, ''), target: words[k + 1] ?? '' })) k++
+      // A redirection's target is written (`> verdicts/x.md`, which the write scope checks) or read (`< x`).
+      const redirection = { operator: raw.slice(REDIRECT.length), target: words[++k] ?? '' }
+      const refusal = readsTarget(redirection) ? check(redirection.target) : undefined
+      if (refusal !== undefined) return refusal
       continue
     }
-    const word = raw.replace(/^--?[A-Za-z][\w-]*=/, '')
-    if (word === '' || word.startsWith('-')) continue
-    const cut = word.search(/[\u{E000}-\u{E00F}*?[]/u)
-    const path = absoluteOf(cut === -1 ? word : word.slice(0, cut) || '.', ctx)
-    if (path === undefined) continue
-    if (cut !== -1) {
-      // A glob or an expansion reaches the run files from inside an area, or from above one when it descends.
-      const rest = word.slice(cut)
-      const reaches = areas.some(area => holdsFolded(area, path) || (holdsFolded(path, area) && (rest.includes('/') || isUnknown(rest))))
-      if (reaches) return `\`${shown(raw)}\` may name a release audit's run file this blind agent never reads (candidates, verdicts, ledgers, issues): name the file, outside those folders.`
-      continue
-    }
-    const refusal = scope(path)
+    at++
+    if (patterns.has(at)) continue
+    const refusal = check(raw)
     if (refusal !== undefined) return refusal
   }
   return undefined
@@ -3889,7 +4148,8 @@ function tarSourcesOf(args: string[]): { creates: boolean; sources: { word: stri
 }
 
 /**
- * Why a copy, a move or an archive takes a folder that holds a secret, or undefined: `cp -r`, `mv`,
+ * Why a copy, a move or an archive takes a folder that holds a secret or a credential area
+ * (`credentialAreaHeldBy`: `~/Library`, the home folder, another spelling), or undefined: `cp -r`, `mv`,
  * `rsync`, `ditto`, `scp -r`, `tar c`, `zip -r` and `docker cp`. Before the first scan, a recursive
  * copy in or around the umbrella is refused (fail closed).
  */
@@ -3917,8 +4177,13 @@ function copiedTreeOf(name: string, args: string[], ctx: Ctx): string | undefine
     const path = absoluteOf(word, at)
     if (path === undefined) continue
     const held = exposedUnder(path, ctx, () => true)
-    if (held === undefined || (held === path && (!isRecursive || ctx.guard.secretFiles !== undefined))) continue
-    return `\`${name} … ${shown(word)}\` takes a folder that holds \`${held}\`, which holds secrets, where any reader reaches it. Copy the files you need by name, or exclude the secrets.`
+    if (held !== undefined && !(held === path && (!isRecursive || ctx.guard.secretFiles !== undefined))) {
+      return `\`${name} … ${shown(word)}\` takes a folder that holds \`${held}\`, which holds secrets, where any reader reaches it. Copy the files you need by name, or exclude the secrets.`
+    }
+    const area = isRecursive ? credentialAreaHeldBy(path, ctx) : undefined
+    if (area !== undefined) {
+      return `\`${name} … ${shown(word)}\` takes a folder that holds \`${area}\`, where tools keep credentials, and puts it where any reader reaches it. Copy the files you need by name.`
+    }
   }
   return undefined
 }
@@ -4404,6 +4669,8 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (COPIERS.has(name)) {
     const copied = copiedSecretOf(args, ctx)
     if (copied !== undefined) return secretRefusal(copied)
+    const link = linkVerdictOf(name, args, ctx)
+    if (link !== undefined) return link
   }
 
   if (INLINE_CODE.test(name) && args.some(a => INLINE_FLAGS.has(a) || /^-[A-Za-z]*[ceEpr]$/.test(a))) {

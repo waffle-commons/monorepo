@@ -6,6 +6,8 @@
  * whose type the cockpit cannot tell is refused every Write (fail closed).
  */
 
+import { blindOutsideOf, climbsOutOf, folded, normalized } from './guard'
+
 /** Any audit run's folder, up to the slash before a run file. */
 const RUN = String.raw`project_system/Audits/(?:[^/]+/)+`
 
@@ -136,7 +138,11 @@ export function spawnVerdictOf(parentType: string | undefined): string | undefin
   return `${agentTypeOf(parentType)} works alone: an agent it spawned would run without its write scope, allow-list and read scope (fail closed). Do the work in this agent, or report back and let the main loop dispatch it.`
 }
 
-/** A release audit's run files a blind verifier never reads, relative to the umbrella: the finders' candidates, every verdict, the ledger and its reports, the issues. Letter case is ignored, as the volume ignores it. */
+/**
+ * A release audit's run files a blind verifier never reads, relative to the umbrella: the finders'
+ * candidates, every verdict, the ledger and its reports, the issues, and the local notes and to-dos that
+ * quote them (S-AG-09). Tested on the path as the volume compares names (`folded`).
+ */
 const BLIND_FILES = [
   under('candidates', true),
   under('verdicts', true),
@@ -144,15 +150,32 @@ const BLIND_FILES = [
   new RegExp(String.raw`^${RUN}(ledger\.json|ledger\.md|consolidated\.md|roadmap-proposal\.md)$`, 'i'),
   new RegExp(String.raw`^${RUN}(candidates|verdicts|ledger\.parts)$`, 'i'),
   /^\.scratch\/release-audit-[^/]+(\/.*)?$/i,
+  /^project_system\/(notes|todos)(\/.*)?$/i,
 ]
+
+/**
+ * A path relative to the umbrella, its segments compared as the volume compares names (`folded`): `''`
+ * for the umbrella itself, undefined outside it. A relative path is taken as the umbrella's.
+ */
+function innerOf(path: string, root: string): string | undefined {
+  if (!path.startsWith('/')) return path
+  const parts = normalized(path).split('/').filter(part => part !== '')
+  const base = normalized(root).split('/').filter(part => part !== '')
+  if (parts.length < base.length || base.some((part, i) => folded(part) !== folded(parts[i] ?? ''))) return undefined
+  return parts.slice(base.length).join('/')
+}
 
 /** Whether an agent of this type verifies blind: the finding verifier, and an agent whose type the cockpit cannot tell (fail closed). */
 export const isBlindAgent = (type: string | undefined): boolean => type === undefined || agentTypeOf(type) === 'finding-verifier'
 
 /**
  * Why an agent of this type may not read a path, or undefined. The finding verifier verifies blind: it
- * never reads the finders' candidates, the other verdicts (an earlier round's included), the ledger or
- * the issues. An agent whose type the cockpit cannot tell is held to the same (fail closed).
+ * never reads the finders' candidates, the other verdicts (an earlier round's included), the ledger, the
+ * issues or the notes that quote them (S-AG-09). Nor does it read where copies of them lie outside the
+ * umbrella (`blindOutsideOf`: the session transcripts, the memory, the vault, the temporary folders) or
+ * the umbrella under another spelling, and a path that climbs out of a folder (`a/../b`), which the
+ * volume resolves through links the cockpit does not see. An agent whose type the cockpit cannot tell is
+ * held to the same (fail closed).
  *
  * @param type the agent type, as it was spawned; undefined when the cockpit cannot tell it
  * @param path the path read, absolute or relative to the umbrella
@@ -160,13 +183,18 @@ export const isBlindAgent = (type: string | undefined): boolean => type === unde
  */
 export function blindReadVerdictOf(type: string | undefined, path: string, root: string): string | undefined {
   if (!isBlindAgent(type)) return undefined
-  const agent = type === undefined ? undefined : agentTypeOf(type)
-  // `/USERS/…/PROJECT_SYSTEM/…` is the same file on this volume: the umbrella prefix is matched whatever its case.
-  const folded = path.toLowerCase()
-  const base = root.toLowerCase()
-  const inner = folded.startsWith(`${base}/`) ? path.slice(root.length + 1) : folded === base || path.startsWith('/') ? undefined : path
-  if (inner === undefined) return undefined
-  const isBlind = !isPlain(inner) ? /(^|\/)(candidates|verdicts|ledger|\.scratch)/i.test(inner) : BLIND_FILES.some(file => file.test(inner))
+  const who = type === undefined ? 'an agent whose type the cockpit cannot tell' : agentTypeOf(type)
+  if (climbsOutOf(path)) {
+    return `${who} verifies blind, and \`${path}\` climbs out of a folder through links the cockpit does not see (\`a/../b\`): it may name a release audit's run file (fail closed). Name the file by its own path.`
+  }
+  const inner = innerOf(path, root)
+  if (inner === undefined) {
+    const outside = blindOutsideOf(path)
+    if (outside === undefined) return undefined
+    return `${who} verifies blind: it reads nothing under \`${outside}\` (\`${path}\`), where copies of a release audit's run files lie (the session transcripts and memory, the vault, the temporary folders and saved tool output) or the umbrella goes by another spelling. Re-read the code itself, in the umbrella; narrow a long command's output (\`| head\`, \`sed -n\`) instead of reading a saved copy.`
+  }
+  if (inner === '') return undefined
+  const isBlind = !isPlain(inner) ? /(^|\/)(candidates|verdicts|ledger|\.scratch|notes|todos)/i.test(inner) : BLIND_FILES.some(file => file.test(folded(inner)))
   if (!isBlind) return undefined
-  return `${agent ?? 'an agent whose type the cockpit cannot tell'} verifies blind: it never reads a release audit's candidates, the other verdicts, the ledger or the issues (\`${inner}\`). Re-read the code itself.`
+  return `${who} verifies blind: it never reads a release audit's candidates, the other verdicts, the ledger, the issues or the notes that quote them (\`${inner}\`). Re-read the code itself.`
 }

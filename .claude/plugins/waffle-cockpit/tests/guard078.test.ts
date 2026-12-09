@@ -92,12 +92,13 @@ describe('a recursive search outside the umbrella is refused (S-AG-04, decided 2
         'rg -n x /v/notes',
         'rg -n x /nowhere',
         'rg -n x ..',
-        'rg -n x http/../..',
         'rg -n x /tmp/*.log',
         'git grep --no-index -n x /tmp',
       ],
       'outside the umbrella',
     )
+    // A climb through a folder is refused as such first (0.7.10, S-AG-05): `http` could be a link.
+    refused(['rg -n x http/../..'], 'climbs out of a folder')
     refused(['rg -n x http/link'], 'outside the umbrella', { realPathOf: (path: string) => (path === `${R}/http/link` ? '/elsewhere' : undefined) })
   })
 
