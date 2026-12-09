@@ -1,7 +1,7 @@
 ---
 title: "Log Beta 8"
 date_created: '2026-11-20'
-date_updated: '2026-11-20'
+date_updated: '2026-12-05'
 type: project
 status: active
 tags:
@@ -16,7 +16,7 @@ aliases: []
 # 🚀 Release Log: Waffle 0.1.0-beta8
 
 > [!SUMMARY]
-> Goal: **the API freeze.** Beta8 is the last feature release before v1. It settles the three beta5 spikes, freezes the public contracts (BC review, `BC-POLICY.md`, deprecations, the naming pass), soaks the deep changes for 72 h, re-audits the full security surface and completes the docs. After its tag, only bug fixes ship. Release: December 2026, not before ~8 December; the date is set at the audit's triage (`Roadmap_Beta8.md`, *Kickoff state & carry-overs*).
+> Goal: **the API freeze.** Beta8 is the last feature release before v1. It settles the three beta5 spikes, freezes the public contracts (BC review, `BC-POLICY.md`, deprecations, the naming pass), soaks the deep changes for 72 h, re-audits the full security surface and completes the docs. After its tag, only bug fixes ship. Release: December 2026, the tag on Tuesday 29 December, set on 2026-12-05, with runtime-final on Tuesday 22 December. At the kickoff it was "not before ~8 December", the date to be set at the audit's triage (`Roadmap_Beta8.md`, *Kickoff state & carry-overs*).
 >
 > **How this log is kept:** step by step from the kickoff, on the maintainer's request of 2026-11-20, because this release is the contract freeze. Each step records what ran, its evidence and its commits. Audit findings appear by ID, severity, component and size only until their fixes ship.
 
@@ -535,6 +535,59 @@ aliases: []
     - S-AG-09 needs either a guard path check for the audit agents' writes or a recorded acceptance;
     - S-AG-02 also proposes a `CODEOWNERS` file.
 
+### 2026-12-05 — psalm 6.21.4, the decisions interview, the BC ledger, delta-1 and the waves
+
+- **psalm 6.21.4** (morning; the maintainer reopened `[X-TOOLCHAIN]`): `vimeo/psalm` `^6.21`, locked at 6.21.4 where the lock is tracked, in 28 repositories: the 25 libraries (contracts `bde66c0` among them), component-template, skeleton and workspace. It replaces the kickoff's 6.20.13. Every gate green. Umbrella `e5488a5`.
+- **The decisions interview:** the maintainer took every decision still waiting, in 13 dialogs. Each real choice was asked on its own, after a skeptic had checked it against the code; rows with no alternative were approved as themed batches. The register stays local (`project_system/Notes/beta8-kickoff/decisions-2026-12-05.md`, git-ignored). The tracked records are `Roadmap_Beta8.md`, the BC ledger's §10 and the roadmaps below.
+  - **The tag (D2): Tuesday 29 December 2026.**
+    - Runtime-final (every change to runtime behaviour landed) by Tuesday 22 December, and the soak's shakedown that day. The 72 h soak runs from Wednesday 23 to Saturday 26, and the exit gate is checked on Sunday 27 and Monday 28.
+    - A runtime change after runtime-final voids the soak, and a failed soak adds about 4 days. RC1 moves to about 7 January 2027 and Gold to about late February 2027. The CHANGELOG stamp stays `2026-12`.
+    - The `0.1.0-beta8` milestones are due 2026-12-29 (read back in six repositories).
+  - **The spikes (D11, `Roadmap_Beta8.md` AXE 1):**
+    - SPK-01 go, measured: a GATE-RESULT from hourly VMs before runtime-final, or the verdict returns to the maintainer.
+    - SPK-02 no-go: the surface is deprecated in beta8 and removed in RC1; the template demos and the broadcast docs leave before runtime-final; 1.1 may re-add it as a hub-tested design.
+    - SPK-03 go: the literal W3C vectors as tests before the tag; three seams and the ceremony header move to contracts.
+  - **`[FRZ-01]` (D12):** every row of the BC ledger, its §4 as written plus the §10 answers. Among them: `ContainerInterface::get()` returns `object`; one exception root; the queue's `acknowledge()` and `release()` return `bool`; no `mixed` in contracts except PSR-16's and PSR-6's; the RetryPolicy and breaker ceilings (`[X-RETRY-CEILING]`).
+  - **The kickoff's other open decisions:**
+    - D8: two delta runs, the first now, the second after the naming pass and the gateway's 0.3.0, decided and fixed by about Monday 21 December.
+    - D10: the skeleton's preload fix before runtime-final. The other leftovers (tests, CI, scripts, docs) may follow the tag.
+    - D13: the RC1 SLOs, set before any soak data (`Roadmap_RC1.md` `[RC-04]`).
+    - D14: 3–4 more hours on the benchmark's host-2 VM for the database-path gap, which beta8 publishes as measured.
+    - D15: a tag push runs the wave's DRY run; the LIVE wave runs only from a dispatch with `dry_run=false` on the pushed tag.
+  - **Also decided:**
+    - one more push of every framework repository, never the gateway, before the soak's test run (about 22 December), on the maintainer's word then;
+    - the soak harness alerts the maintainer, who checks within 12 h, holidays included; it never restarts the app; the RC1 VM stays up four weeks or more;
+    - one `SECURITY.md` for the organisation, in its `.github` repository, pushed only on request;
+    - a `*.*.*` tag ruleset on the umbrella with no bypass, which the maintainer turns off and on again around the release;
+    - 16 items for the gateway's branch (GW-01 to GW-16), and one framework item in `waffle` before the tag (GW-KERNEL-ENV), named here by ID until they ship;
+    - the six open AI-layer findings (S-AG-02 to -06 and -09) close through the cockpit guard, the audit agents' allow-lists, `wfl ai:settings` and a `CODEOWNERS` file, with one combined fix-check;
+    - four smaller items: console's maker stubs (BC ledger §9), the skeleton's production compose, http-client's `Resilience\Settlement` marked `@internal`, and the workspace's French lines for the queue's signing key.
+  - **The maintainer's own actions** (Claude reminds, never does them):
+    - `wfl ai:settings --write`, then restarting and recreating `waffle-dev`, once the settings script carries the new rules;
+    - the VM quota request on Monday 7 December, then the hourly VMs for SPK-01, for GATE-03 with D14, and for the soak, and the alert target;
+    - the push of the organisation's `SECURITY.md`, and the framework push about 22 December;
+    - on release day: the ruleset off, the tag, the LIVE dispatch, the ruleset on (§5).
+- **The BC ledger** (`project_system/Logs/BC_Ledger_Beta8.md`): the review pass of 2026-12-04 (195 files, 265 rows, 169 decisions) and the decisions of 2026-12-05 in its §10. Umbrella `a49ee30` (16:50).
+- **delta-1, initialised at 16:51** on umbrella `a49ee30`: `[AUD-01]`'s first delta run (D8).
+  - 25 repositories: the 24 libraries other than `contracts`, plus `skeleton`.
+  - Profile `balanced`: the finders on opus at medium effort, the verifiers and the triager on opus at high effort.
+  - 21 finders: 13 security units (A01 to A10, W1, W2 and WA) and 8 modernization groups.
+  - The evidence step ran for all 25 by 16:56, and the 21 finders had written their candidates by 17:30. Blind verification and the triage come next.
+  - Archive: `project_system/Audits/Beta8/delta-1/` (local, git-ignored).
+- **The roadmaps:**
+  - The tag date in one commit, as D2 asked: `Roadmap_Beta8.md`, the master train table and its RC1 guard, `Roadmap_RC1.md`, `Roadmap_v1_Gold.md`, the post-v1 banner and AGENTS.md §5b. Umbrella `8c75929` (17:24).
+  - The decisions, in the umbrella commit "docs(roadmap): record the 2026-12-05 decisions":
+    - `Roadmap_Beta8.md`: AXE 1's dated verdicts, D8, D10 to D15, the `[FRZ-01]` to `[FRZ-03]` states and the carried items;
+    - `Roadmap_RC1.md`: the SLOs, the removal check on both deprecation markers, the `^8.5.13` floor and D15;
+    - the master roadmap: the reactive non-goal and D15; `Roadmap_v1_Gold.md`: D15;
+    - `Roadmap_Post_v1.md`: §2's reactive row, a new §6 (four rows) and the `M-kernel-04` amendment;
+    - AGENTS.md: D15 in §5b and §6.
+- **The waves started** (local work; nothing pushed):
+  - contracts: the `[FRZ-01]` wave, contracts first, then `wfl sync:contracts` and each consumer's gates (edits under way, not yet committed when this entry was written);
+  - the umbrella: the bench keeps its host record and k6 can run on generator G (`4d915c4`, D14), `scripts/ci-check.py` can be imported by its tests (`24a1247`), and D15's change to `release-wave.yml` (under way, not yet committed);
+  - the gateway, on its `pre-release/0.1.0-beta8` branch: GW-01, GW-14, GW-02 and GW-04 (`6f6a822`, `c301e5d`, `11f7ddf`, `efb609e`, 17:26–17:30).
+- **Found while recording, for the maintainer:** the register and the ledger's §10.1 have `BC-POLICY.md` state that `run()` drains up to budget × 8 tasks. Since async `65c82a2` (2026-11-22) the budget spans every drain round, so one request runs at most `$budget` tasks in all, over up to 8 rounds (the `MAX_ROUNDS` docblock and async's README). `Roadmap_Beta8.md` records the two limits without the product; the `BC-POLICY.md` line waits for the maintainer's word.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
@@ -554,3 +607,11 @@ _Filled at the exit-gate run._
 ## 5. Release mechanics
 
 _The release-day order, the dry run and the wave._
+
+- *Decided 2026-12-05 (D15, and the umbrella's tag ruleset):* the release-day order, with the cockpit's `releaseTag` set to `0.1.0-beta8`.
+  1. The maintainer turns the umbrella's `*.*.*` tag ruleset off.
+  2. The umbrella tag is pushed: it runs the wave's dry run on that tag.
+  3. Once that run is clean, the LIVE wave is dispatched on the tag (`release-wave.yml`, `dry_run=false`).
+  4. The ruleset goes back on.
+
+  Until `release-wave.yml` carries D15, a tag push runs the LIVE wave.
