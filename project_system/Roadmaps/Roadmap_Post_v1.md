@@ -27,8 +27,8 @@ aliases: []
 |---|---|---|
 | Lightweight DBAL, repository pattern, connection pool | ✅ Shipped | RFC-022 (`data/`) + beta5 `[DBAL-01/02]` |
 | Migration manager (CLI, versioned schemas) | 🚆 Scheduled | beta7 `[OPS-03]` |
-| Fiber integration / task runner | 🧪 Spike | beta5 `[ASYNC-01]` (verdict at beta8) + `queue` component (beta7) |
-| Mercure hub wrapper (real-time push) | 🧪 Spike | beta5 `[REACTIVE-01]` (verdict at beta8) |
+| Fiber integration / task runner | ✅ Shipped | beta5 `[ASYNC-01]`, a go at beta8 (2026-12-05, `[SPK-01]`, its throughput measured before the tag) + `queue` component (beta7) |
+| Mercure hub wrapper (real-time push) | 🔮 Post-v1 (1.1 candidate) | beta5 `[REACTIVE-01]`, a no-go at beta8 (2026-12-05, `[SPK-02]`): deprecated in beta8, removed in RC1; a hub-tested design in 1.1 (§2 below) |
 | OpenAPI attributes, auto-discovery, Swagger UI | 🚆 Scheduled | beta7 `[API-01]` |
 | Rate limiter (token bucket) | 🚆 Scheduled | beta7 `[NET-01]` |
 | OIDC / OAuth2 client | ✅ Shipped | RFC-021 (`auth/`) |
@@ -52,9 +52,15 @@ aliases: []
 - **Additional serialization formats / content negotiation** — XML, MessagePack, beyond the committed JSON.
     
 
-### 2. Spike rejects (placeholder — finalized by the beta8 verdicts `[SPK-01..03]`)
+### 2. Spike rejects (the beta8 verdicts `[SPK-01..03]`, 2026-12-05)
 
-- Whatever beta8 cuts among `[ASYNC-01]` (fiber deferral), `[REACTIVE-01]` (write-hook broadcasting), and `[AUTH-01]` (WebAuthn/passkeys) lands here, with its spike report attached as the starting point.
+The maintainer's verdicts of 2026-12-05 (`Roadmap_Beta8.md` AXE 1): `[ASYNC-01]` (fiber deferral) and `[AUTH-01]` (WebAuthn/passkeys) go, `[REACTIVE-01]` (write-hook broadcasting) no-go. Until then this section was a placeholder: "whatever beta8 cuts lands here, with its spike report attached as the starting point."
+
+- **Reactive broadcast, re-added in 1.1 as a hub-tested design** (`[REACTIVE-01]`, no-go for v1.0 on 2026-12-05).
+    - *Why:* a product call. The beta5 go bar was met (enqueue-only write hooks, igor clean), but no subscriber has ever been served: the template apps write the frames to STDOUT and to a log. A symbol added in 1.1 is free, while one removed after the tag waits for 2.0.
+    - *v1.0:* the surface is deprecated in beta8 (`#[Broadcast]`, `BroadcastBufferInterface`, `BroadcastTransportInterface`, `MutationRecord`, and waffle's `RequestBroadcastBuffer`, `SseBroadcastTransport` and `BroadcastFlushListener`; BC ledger D-127 to D-132) and removed in RC1 (`[RC-02]`), with the template demos and the broadcast docs. Until 1.1, SSE goes through explicit event dispatch.
+    - *Starting point:* the beta5 spike (`Roadmap_Beta5.md` `[REACTIVE-01]`, RFC-018), the code beta8 deprecates, and the ledger's go terms for its rows (D-127 to D-132: no `mixed` in `MutationRecord::$value`, `push()` out of the transport contract).
+    - *Acceptance for 1.1:* a hub-tested design, that is, frames that reach a real subscriber through a hub in an end-to-end test; new contracts symbols, landed contracts first; the full Definition of Done, igor 0 KO included.
     
 
 ### 3. New candidates (never in the v1 train)
@@ -91,9 +97,20 @@ Four INFO findings of the full-surface audit, moved to post-v1. Their reason and
 | Finding | Component | What | When it can land |
 |---|---|---|---|
 | `M-foundation-07` | `contracts` | Getter methods on validation contracts where an interface property hook fits | A contract shape change: a major (2.0), or a new interface beside the old one in a 1.x minor. |
-| `M-kernel-04` | `container` | `object\|string\|null` return types that never carry a string or null | Narrowing a public return type waits for a major unless the class is final; PSR-11 lets a factory return a string, and console's compiled container calls `memoise()`. |
+| `M-kernel-04` | `container` | `object\|string\|null` return types that never carry a string or null | Narrowing a public return type waits for a major unless the class is final; PSR-11 lets a factory return a string, and console's compiled container calls `memoise()`. *Amended 2026-12-05 (BC ledger §10.2, D-074):* `ContainerInterface::get()` returns `object` from beta8, and `Container::get()` refuses a factory result that is not an object, which brings this forward for `get()` alone; `memoise()` keeps `object\|string\|null` and stays here. |
 | `M-data-02` | `data` | Seven repositories repeat the same span/try/catch-Throwable/fail/finally wrapper 42 times | A refactor with no public change, in any 1.x release, once a shared form fits the coding rules (the beta8 fix-check found none). |
 | `M-data-04` | `data` | `JsonFileRepository` and `KeyValueRepository` exceed Mago's class thresholds | A refactor with no public change (split under the thresholds), in any 1.x release. |
+
+### 6. Decided at the beta8 freeze (the maintainer's interview of 2026-12-05)
+
+Left out of v1.0 by the `[FRZ-01]` and `[SPK-03]` decisions (BC ledger §10) and by one audit follow-up. Each is additive in a 1.x minor unless its row says otherwise: after 1.0, a frozen interface grows only through a new capability interface checked with `instanceof`, never through an added method (BC ledger §10.2, 8.7).
+
+| Item | Component | What | When it can land |
+|---|---|---|---|
+| WebAuthn Level 3 backup flags | `contracts`, `auth` | v1.0 does not model backup eligibility and backup state. `BC-POLICY.md` says so, and the docs and the verifier's docblock name the check this skips, "backup eligibility unchanged" (`Roadmap_Beta8.md` `[SPK-03]`). | 1.1 may add an optional interface on the stored credential, checked with `instanceof`. |
+| Pool statistics from data's pools | `data` | `PoolStatsInterface` (its `idle()` renamed `idleConnections()` before the tag) has no implementation among data's connection pools, so the tutorial stops promising non-zero pool gauges (BC ledger D-162, D-163). | 1.1: data's pools implement `PoolStatsInterface`. |
+| OAuth token refresh and userinfo | `contracts`, `auth` | No `refresh()` or `userinfo()` on `OauthClientInterface` in v1.0 (BC ledger D-010, §10.2). | A 1.x minor, through a new capability interface beside `OauthClientInterface`. |
+| The queue's Mago score | `queue` | Measured with Mago's default limits, which queue's `mago.toml` turns off: `RedisFailedMessageStore` scores 1.82 on the kan-defect metric (limit 1.6) since the pilot's `M-api-async-14` fix, and the `RedisStreamsQueue` constructor takes 7 parameters, its internal dispatcher's 6 (limit 5). | The store and the internal dispatcher: a refactor with no public change, in any 1.x release. The public `RedisStreamsQueue` constructor: fewer parameters wait for 2.0, or come through an added factory in a minor. |
 
 
 ## 📊 PRIORITY MATRIX (Impact vs Effort) — to re-rank after the beta8 verdicts

@@ -54,7 +54,7 @@ Inventory audit refreshed 2026-07-17 across the 26 live submodules (the beta5 ad
 | **Diátaxis documentation modernization** (full surface) | ⚠️ partial / uneven coverage | **beta6** `[DOC-01..03]` |
 | **Scientific K6 benchmarking** (worker vs PHP-FPM, RAM factor) | ❌ claim asserted, never measured | **beta6** `[BENCH-*]` |
 | **EcoShield-Gateway reverse-proxy POC** ($8\,\text{KiB}$ streaming) | ❌ absent | **beta6** `[GATE-01]` |
-| Async deferral / reactive broadcast / WebAuthn | beta5 research spikes | beta8 (confirm or cut) |
+| Async deferral / reactive broadcast / WebAuthn | beta5 research spikes; beta8 verdicts of 2026-12-05: deferral and WebAuthn go, reactive broadcast no-go | beta8 `[SPK-01..03]`; reactive broadcast moved to the non-goals (1.1) |
 | **Rate limiting / throttling** | ❌ absent (zero code) | **beta7** `[NET-01]` |
 | **Resilient HTTP client** (timeout policy, retry/backoff, circuit breaker) | ❌ `http-client` is a single `Client.php` | **beta7** `[NET-02/03]` |
 | **Background processing** (queue contracts + driver + worker) | ❌ absent; beta5 `[ASYNC-01]` explicitly disclaims this role | **beta7** `[QUEUE-*]` |
@@ -73,7 +73,7 @@ Inventory audit refreshed 2026-07-17 across the 26 live submodules (the beta5 ad
 - **Translation / i18n** — API errors ship in English; userland concern.
 - **Full ORM** (Doctrine-style unit-of-work) — `data/` repositories + mappers are the v1 answer.
 - **Mailer transport** — `MailerInterface` contract only (beta7 decision `[QUEUE-03]`); SMTP/API adapters are post-v1.
-- **WebSockets beyond Mercure/SSE** — covered only if `[REACTIVE-01]` spike is a go.
+- **Reactive broadcast and WebSockets** — `[REACTIVE-01]` is a no-go for v1.0 (`[SPK-02]`, decided 2026-12-05): its beta5 surface is deprecated in beta8 and removed in RC1, and a hub-tested design is a 1.1 candidate (`Roadmap_Post_v1.md` §2). Meanwhile SSE goes through explicit event dispatch; WebSockets stay post-v1. (Until 2026-12-05: "WebSockets beyond Mercure/SSE — covered only if `[REACTIVE-01]` spike is a go.")
 - **Admin / web UI of any kind.**
 
 ## 📊 v1.0 SUCCESS INDICATORS (revised)
@@ -88,6 +88,6 @@ Inventory audit refreshed 2026-07-17 across the 26 live submodules (the beta5 ad
 
 - **Contracts-first sequencing:** every new interface lands in `waffle-commons/contracts` before its consuming component; `mago guard` perimeter is non-negotiable.
 - **Branching:** one `pre-release/<version>` branch per component per release (all components ship together: composer constraints, README, CHANGELOG). Delete the previous release's branches once the new ones are cut.
-- **Release mechanics:** umbrella tag pushed → dispatch dry-run on the pushed tag → LIVE wave.
+- **Release mechanics:** umbrella tag pushed, which runs the dry run on the pushed tag → LIVE wave, dispatched on that tag with `dry_run=false` (D15, decided 2026-12-05; until `release-wave.yml` carries it, a tag push runs LIVE).
 - **Definition of done per component:** `composer mago && composer tests` green, $\geq 95\%$ coverage.
 - **New components planned:** `queue`, `openapi`, `serializer`, `testing` (beta7) — monorepo grows from 26 to 30 submodules; repo-creation overhead is budgeted in the beta7 window. Beta6 added the `ecoshield-gateway` app-level POC (a dogfooding application, not a contracts-perimeter library) — tracked as a plain directory until its own repository exists, and deliberately excluded from the release wave.

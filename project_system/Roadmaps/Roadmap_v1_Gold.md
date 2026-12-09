@@ -25,7 +25,7 @@ aliases: []
 
 - Tag `1.0.0` on the soaked RC SHA set (zero code delta from the certified RC — if there is a delta, you are not at Gold, you are at RC2).
     
-- Full wave: umbrella tag → dry-run → LIVE across every repo in the `RELEASE_INCLUDE` allow-list (27 with the four beta7 newcomers); verify Packagist stable channel for each.
+- Full wave: umbrella tag pushed (it runs the dry run) → LIVE by a `workflow_dispatch` with `dry_run=false` on that tag (D15, decided 2026-12-05), across every repo in the `RELEASE_INCLUDE` allow-list (27 with the four beta7 newcomers); verify Packagist stable channel for each.
     
 
 ### `[GOLD-02]` Support & Versioning Policy

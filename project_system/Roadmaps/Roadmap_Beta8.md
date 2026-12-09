@@ -12,7 +12,7 @@ aliases: []
 ---
 # 🧇 WAFFLE-COMMONS — ECOSYSTEM ROADMAP 0.1.0-beta8
 
-> **Status:** Current — kicked off on 2026-11-20: the release branches were cut that day and the day-0 decisions recorded (see *Kickoff state & carry-overs* below). The scope is the five axes plus seven carried items, partly set by the beta5 spike outcomes and the beta7 retrospective.
+> **Status:** Current — kicked off on 2026-11-20: the release branches were cut that day and the day-0 decisions recorded (see *Kickoff state & carry-overs* below). The scope is the five axes plus seven carried items, partly set by the beta5 spike outcomes and the beta7 retrospective. On 2026-12-05 the maintainer took every decision still waiting (the decisions interview, `Log_Beta8.md`): the tag date (D2), the three spike verdicts (AXE 1), the `[FRZ-01]` calls, the kickoff's open D10 to D15, and two delta runs for D8.
 > 
 > **Target Release:** **December 2026**: the tag is set to **Tuesday 29 December 2026** (decided 2026-12-05, D2 in the kickoff decisions below). Runtime-final is Tuesday 22 December, the 72 h soak runs from Wednesday 23 to Saturday 26, and the exit gate is checked on Sunday 27 and Monday 28. Before that: not before ~8 December (decided 2026-11-20; it was ~3 December), the date to be set at the audit's triage, with planning on a central case of about 21 December; and earlier, re-dated on 2026-10-21 from November 2026: beta7 tagged on 5 November and the freeze keeps its four weeks (see `Roadmap_v1_Master.md`). **The last feature release before v1**: the tag of beta8 *is* the feature freeze.
 > 
@@ -34,7 +34,7 @@ aliases: []
 
 ### Decisions at the kickoff (2026-11-20)
 
-The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays local (`project_system/Notes/beta8-kickoff/`, git-ignored) because it schedules unfixed findings; its decision numbers are given for reference. Still open, each before the step it gates: D10 (tests and tooling after the tag, by the triage), D11 (the spike verdicts' evidence), D12 (the `[FRZ-01]` calls, among them the `[X-RETRY-CEILING]` values), D13 (the RC1 SLOs, by the triage) and D15 (the wave's dry-run order).
+The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays local (`project_system/Notes/beta8-kickoff/`, git-ignored) because it schedules unfixed findings; its decision numbers are given for reference. Still open, each before the step it gates: D10 (tests and tooling after the tag, by the triage), D11 (the spike verdicts' evidence), D12 (the `[FRZ-01]` calls, among them the `[X-RETRY-CEILING]` values), D13 (the RC1 SLOs, by the triage) and D15 (the wave's dry-run order). **All five were decided on 2026-12-05:** D10 under `[X-DEMO-HYGIENE]`, D11 in AXE 1, D12 under `[FRZ-01]` and `[X-RETRY-CEILING]`, D13 under `[X-RC1-SLO]` and D15 under `[X-WAVE]`. The same interview set D2's date, split D8's delta run in two (`[AUD-01]`) and sized D14's database-path measurement (`[X-DB-PATH-GAP]`).
 
 - **The tag date (D2): Tuesday 29 December 2026, set on 2026-12-05.** At the kickoff: not before about 8 December 2026.
   - Why not 3 December (2026-11-20): the work needs about 50–110 five-hour agent windows (central ~72) against about 25–38 before 3 December. The 72 h soak had to start by 30 November to end before 3 December, and no machine exists for it. Exit gate #5 had no path before the tag (D1).
@@ -70,6 +70,7 @@ The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays
   - The first push follows the toolchain wave and carries only its commits (`queue` and `serializer` stay local), so draft PRs can prove the new CI.
   - Every later commit stays local until about two working days before the tag: a public branch would show every fix diff.
   - **2026-12-04, the maintainer: "push everything".** Every repository's commits up to that day were pushed (`Log_Beta8.md`, 2026-12-04). The gateway's branch is not included: it stays local until asked.
+  - **2026-12-05, the maintainer: one more push, before the soak.** Every framework repository, never the gateway, is pushed once the runtime code has landed and before the soak's test run (about Tuesday 22 December), on the maintainer's word then: the soak and benchmark VMs clone the framework from GitHub (`bench/VM-SETUP.md`). If SPK-01's measurement needs newer code earlier, that push is asked for separately.
   - The umbrella's `main` is frozen from the cut. The one exception is a newcomer-path fix after a failed fresh-install run, merged into the branch on request.
 - **The toolchain (D7):** `[X-TOOLCHAIN]` below. **The audit (D8, D9):** `[AUD-01]` below. **The carried items (D14):** the seven below.
 
@@ -81,14 +82,22 @@ Seven items the roadmap did not hold, from `Retro_Beta7.md` §6 and `Log_Beta7.m
   - `RetryPolicy` rejects a back-off cap and a retry budget above a documented ceiling, as it already does below its floor. Tests and RFC-024 are updated.
   - Also decide whether retrying an upstream 429 is intended (a report-only `[GATE-02]` observation).
   - Depends on `http-client`, contracts first if the policy contract changes, and `[FRZ-01]`. The ceiling values are the maintainer's (D12).
+  - *Decided 2026-12-05 (D12; BC ledger §8.1 and §10.2):*
+    - `RetryPolicy`: public `MAX_ATTEMPTS` = 10, `MAX_DELAY_MS` = 60 000 and `MAX_BUDGET_MS` = 120 000, enforced in its hooks, and base ≤ cap ≤ budget checked in the constructor. The shipped values fit (base 100 ms, cap 2 000 ms, budget 15 000 ms). http-client's `RetryingClient::MAX_BUDGET_MS` becomes redundant: deprecated, removed at RC1.
+    - Retrying an upstream 429 is intended: RFC-024 is to say so in a new decision 5, and the template apps' `app.yaml` comments follow, in French.
+    - `CircuitBreakerPolicy`: `MAX_HALF_OPEN_TRIALS` = 10, and its 3 600 s literals become the public `MAX_WINDOW_SECONDS` and `MAX_COOL_DOWN_SECONDS`; `minimumCalls` stays unbounded.
+    - A configuration above a ceiling, or out of order, then fails at boot.
 - **`[X-DB-PATH-GAP]` The database-path gap against Engine D** (`Retro_Beta7.md` §6; M).
   - A benchmark-gate record explains the gap the beta7 `[CARRY-02]` run showed: 0.3–0.4 ms at the median at 50–100 rps, p99 up to 0.8 ms. It is measured on the production image with run-unique series. The gap is then closed by an internal change or documented as a known gap.
   - Beta8 documents it. The diagnosis runs on host 2 only if a slot is free while STAB-01 and GATE-03 are not using it.
+  - *Decided 2026-12-05 (D14):* about 3–4 more hours on GATE-03's host-2 VM and generator G measure Engine A against Engine D (the same per-request work in Symfony) on production images. Beta8 publishes the gap as measured, its cause unknown: the item's second outcome, a documented known gap.
 - **`[X-TOOLCHAIN]` Toolchain decisions before the freeze** (`Retro_Beta7.md` §6, `[CARRY-05]`; decided 2026-11-20).
   - Predis `^3.7.1` in `cache` before the freeze, with the `breaking` label and an upgrade-guide line: apps that pin predis ^2 will conflict. It is the deferred major, not a security fix.
   - PHPUnit 12.5.45 for v1. `testing` requires `^12.5`; 13.4 waits for a 1.x minor that widens it to `^12.5 || ^13.4`, together with the test rewrites.
   - psalm 6.20.13. 6.21.0 came out on 2026-11-20, and its changelog touches monorepo autoloading.
+    - *Reopened 2026-12-05 (the maintainer):* psalm 6.21.4 replaces 6.20.13 in 28 repositories, the 25 libraries, component-template, skeleton and workspace (`^6.21`, locked at 6.21.4 where the lock is tracked), every gate green (umbrella `e5488a5`).
   - TruffleHog v3.100.0, with the action's `version:` input, in every workflow.
+    - *2026-12-04:* TruffleHog v3.100.1 (umbrella `2509153`), and Mago 1.61.0 in every repository with native fixes, on the maintainer's word (`Log_Beta8.md`, 2026-12-04).
   - igor-php: 0.11.0 is measured in Docker first. The maintainer then adopts it, or keeps 0.10.1 for beta8, from the figures; every pin moves together (`wfl ci:check` clean). Every `igor.json` gets `Psr\` back among its safe namespaces.
   - Dependabot: the rule above.
 - **`[X-PREREQ-INFRA]` Measurement machines and the 72 h harness** (found at the kickoff; a prerequisite of STAB-01, GATE-03 and RC-04; the maintainer provisions them).
@@ -96,11 +105,14 @@ Seven items the roadmap did not hold, from `Retro_Beta7.md` §6 and `Log_Beta7.m
   - Host 2: 12 dedicated vCPU, 32 GB RAM, 100 GB SSD. Generator G: 4 dedicated vCPU, 8 GB RAM, on host 2's private network.
   - All three: Linux x86_64, Docker Engine with compose v2, cgroup v2, one pinned k6 version, dedicated CPUs with SMT siblings kept in the same set, and synchronised clocks.
   - The 72 h tooling: result rotation, periodic analysis, alerting, and a shakedown run of several hours. A production image for the workspace. `MAX_REQUESTS` pinned and recorded.
+  - *Decided 2026-12-05:* the harness alerts the maintainer, who checks within 12 h, holidays included (the beta8 soak runs over Christmas); it never restarts the app, since a restart would hide a leak. The RC1 soak's VM stays up four weeks or more. The maintainer requests the VM quota on Monday 7 December.
 - **`[X-WAVE]` Beta8 release mechanics** (M).
   - The branches: cut on 2026-11-20 (above).
   - CHANGELOG headings `## [0.1.0-beta8] — 2026-12`. `Log_Beta8.md` is kept from the kickoff on, and `Retro_Beta8.md` follows.
   - `wfl pre-release --all` READY, the audit gate included.
   - The dry-run order (D15): a tag push always runs LIVE, so as wired, a dry run on the pushed tag cannot come before LIVE.
+    - *Decided 2026-12-05 (D15):* a tag push runs the wave's DRY run on that tag, and the LIVE wave runs only from a `workflow_dispatch` of `release-wave.yml` with `dry_run=false` on the pushed tag. It is one change to the workflow's `DRY_RUN` expression, first used on beta8; a stray tag push then publishes nothing. Until that change lands, a tag push still runs LIVE. AGENTS.md §5b and §6, `[RC-06]`, the master roadmap and `Roadmap_v1_Gold.md` follow.
+    - *Decided 2026-12-05:* the umbrella gets a `*.*.*` tag ruleset with no bypass. On release day the maintainer turns it off, the tag is pushed (its DRY run), the LIVE wave is dispatched, and the ruleset goes back on.
   - The umbrella tag only on the maintainer's request, with the cockpit's `releaseTag` set to `0.1.0-beta8`. Merge commits only.
 - **`[X-DEMO-HYGIENE]` Leftovers from the 2026-11-04 pre-tag audit and release day** (`Log_Beta7.md` §4; M in all; which may land after the tag is decided at the triage, D10).
   - Mago on the workspace entry points (`bin/waffle`, `public/index.php`, `config/preload.php`).
@@ -112,13 +124,18 @@ Seven items the roadmap did not hold, from `Retro_Beta7.md` §6 and `Log_Beta7.m
   - A created project's tests no longer print JSON log lines.
   - `data`'s codecov/patch: 93.81 % against a 94.76 % base.
   - Reproduce, then report upstream, the dev container's `zend_mm_heap` crash on a watcher reboot.
+  - *State 2026-12-05:* four are done on 2026-12-04: the created project's last message, the dev compose and the quiet test logs (skeleton, pinned at umbrella `4ebb7f8`), and `data`'s patch coverage, now 99.49 % (umbrella `280bf21`). Five are open.
+  - *Decided 2026-12-05 (D10):* the skeleton's preload fix (`config/preload.php` still selects by the `/waffle-commons/` substring) lands before runtime-final. The other open leftovers, and tests, CI, scripts and docs, may follow the tag. Bug and security fixes keep shipping after it, as the freeze allows.
 - **`[X-RC1-SLO]` The RC1 soak's SLOs** (S). The maintainer's numbers, recorded in `Roadmap_RC1.md` before the RC1 tag: p99 latency per route class, an error budget (the share of 5xx outside the injection windows), and zero criticals. They are proposed before any STAB-01 data exists, so that they stay a test and not a fit: by the triage, before the soak's shakedown (D13).
+  - *Decided 2026-12-05 (D13), before any STAB-01 data:* per 24 h window, served routes p99 < 30 ms and p95 < 15 ms, proxied routes p99 < 50 ms, zero 5xx made by the gateway outside the fault injections and the 60 s after each, and zero criticals; recorded in `Roadmap_RC1.md` `[RC-04]`. The error budget is therefore zero.
 
 ## 🔬 AXE 1: SPIKE RESOLUTION (BETA5 GO/NO-GO DEBT)
 
 _The three beta5 research spikes get their final verdict. "Go" means landing the production implementation here with full gates; "no-go" means a formal cut to the post-v1 backlog, documented in the master roadmap's non-goals._
 
 _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdict is a verdict on shipped code. A go keeps it under the full Definition of Done. A no-go deprecates it in `[FRZ-02]` before the tag and removes it in RC1 (`[RC-02]`), with a `Roadmap_Post_v1.md` §2 row and a master non-goal._
+
+_Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records): two go, one no-go. Work a verdict brings to runtime code or the template apps lands before runtime-final (Tuesday 22 December), since a change after it voids the soak; SPK-03's tests-only vectors may land until the tag._
 
 ### `[SPK-01]` `[ASYNC-01]` Fiber-Based Deferred Task Runner — verdict
 
@@ -127,12 +144,22 @@ _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdi
   - The verdict cites the beta5 spike report if it meets the benchmark-gate method, or re-measures.
   - A throughput budget is a throughput figure, so a re-measure runs on host 2, driven from G, and never on the laptop.
   - A go keeps `async` at its full Definition of Done: coverage floor 100.00 %, igor 0 KO.
+- **Verdict 2026-12-05 (the maintainer): go, measured.**
+  - Evidence (D11): a GATE-RESULT record from hourly VMs before runtime-final (Tuesday 22 December): a deferral route and a k6 scenario in the bench, on the workspace production image, which must exist first, with host 2 driven from generator G. With no figure by then, the verdict returns to the maintainer.
+  - "Throughput budget enforced" means the existing task count: `DEFAULT_BUDGET` = 64 and at most 8 drain rounds (`MAX_ROUNDS`), the bound on what `run()` drains that `BC-POLICY.md` is to state (its §8.3). No new limit in code: the measured cost per task and a sizing rule go into the async README and docs.
+  - The contract rows D-001 to D-005 change PHPDoc only (BC ledger §10.1).
     
 
 ### `[SPK-02]` `[REACTIVE-01]` Reactive Write-Hook Observers — verdict
 
 - Land (enqueue-only hooks + middleware flush, Igor-clean) or cut. If cut, SSE/Mercure remains available through explicit event dispatch.
 - *Kickoff state 2026-11-20:* a go must also settle `Reactive\MutationRecord::$value`, which contracts type as `mixed`, under `[FRZ-01]`.
+- **Verdict 2026-12-05 (the maintainer): no-go, re-added in 1.1.**
+  - Why: a product call. The written go bar is met (enqueue-only hooks, igor clean), but no subscriber has ever been served (the template apps write the frames to STDOUT and to a log), and a symbol added in 1.1 is free, while one removed after the tag waits for 2.0.
+  - `[FRZ-02]`: `@deprecated` on the four contract symbols (`#[Broadcast]`, `BroadcastBufferInterface`, `BroadcastTransportInterface`, `MutationRecord`; BC ledger D-127 to D-132) and on waffle's `RequestBroadcastBuffer`, `SseBroadcastTransport` and `BroadcastFlushListener`.
+  - Before runtime-final: the template demos leave with their wiring (skeleton's `OrderStatus` and `ReactiveDemoController`, workspace's `LiveOrder` and `BroadcastDemoController`), and so do the broadcast docs.
+  - `[RC-02]` deletes the surface, the S-A10-06 fix included. `MutationRecord::$value` keeps its native `mixed` through beta8 and leaves with the class, so v1.0 has none; the kickoff question above lapses.
+  - Until 1.1, SSE goes through explicit event dispatch. `Roadmap_Post_v1.md` §2 holds the 1.1 row (a hub-tested design), and the master roadmap's non-goals say so.
     
 
 ### `[SPK-03]` `[AUTH-01]` WebAuthn / Passkeys — verdict
@@ -141,6 +168,11 @@ _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdi
 - *Kickoff state 2026-11-20:* beta5 accepted a deviation: a self-signing fixture runs the full ceremony instead of the literal FIDO conformance vectors (`Roadmap_Beta5.md`).
   - The verdict either re-accepts that deviation in writing, or adds the literal vectors, which is test-only work.
   - It comes after `[AUD-01]` has covered `auth` and its findings are decided.
+- **Verdict 2026-12-05 (the maintainer): go.**
+  - Evidence (D11): the literal W3C test vectors, as tests, before the tag. If they are not in by the closing pass, a dated amendment here makes the beta5 fixture the go criterion. The audit's WebAuthn findings are settled: S-WA-01, -02, -04 and -05 and S-W1-03 fixed and fix-checked, S-WA-03 accepted on 2026-12-04.
+  - WebAuthn Level 3's backup flags are not modelled in v1.0. `BC-POLICY.md` says so, and the docs and the verifier's docblock name the check this skips, "backup eligibility unchanged". 1.1 may add an optional interface on the stored credential (`Roadmap_Post_v1.md` §6).
+  - Moved to contracts before the tag: `SignCountCompareAndSetInterface` and `WebAuthnRegistrationStoreInterface` (auth deletes its unreleased copies), `WebAuthnChallengeStoreInterface` (auth's becomes a deprecated empty `extends`, removed at RC1) and the ceremony header constant, `'X-Wfl-Webauthn-Ceremony'` (auth aliases it).
+  - The value interfaces keep their getter methods (M-foundation-07 stays post-v1). Both `toArray()` methods return `array<string, scalar|array|null>` with `@throws`. D-026 to D-040 as written, without any "call-only" wording (BC ledger §10.1).
     
 
 ## 🧊 AXE 2: API FREEZE (THE CENTRAL DELIVERABLE)
@@ -160,6 +192,10 @@ _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdi
         - Also in scope: whether to mark `@internal` the beta7 classes that no public signature exposes (`Log_Beta7.md` §4).
         - `BC-POLICY.md` does not exist yet. Zero TODO/FIXME already holds.
         - Fixes ripple to the consumers in the same wave: `wfl sync:contracts`, then each consumer's gates.
+    - *State 2026-12-05:*
+        - The review ran on 2026-12-04 over the 195 files: 265 rows, 169 of them decisions for the maintainer, merged with the `[FRZ-03]` inventory into `project_system/Logs/BC_Ledger_Beta8.md`.
+        - The maintainer decided every row on 2026-12-05 (D12): its §4 as written, plus its §10 answers. Among them: `ContainerInterface::get()` returns `object`; no `mixed` stays in contracts except where PSR-16 and PSR-6 declare it natively (the cache contracts extend them) and in the deprecated `MutationRecord::$value`, which leaves with its class at RC1; one exception root, `WaffleExceptionInterface`; the queue's `acknowledge()` and `release()` return `bool`; the `[X-RETRY-CEILING]` values. Ledger commit: umbrella `a49ee30`.
+        - The contracts wave started the same day: contracts first, then `wfl sync:contracts` and each consumer's gates. `BC-POLICY.md` takes the ledger's §8.10 statements, with §10.2's two edits.
         
 
 ### `[FRZ-02]` Deprecation Sweep
@@ -175,6 +211,7 @@ _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdi
     - *Kickoff state 2026-11-20:* no component's `src` carries a deprecation marker yet, and the two candidates above are still unmarked.
         - The forms: the native `#[\Deprecated(message, since: '0.1.0-beta8')]` on methods, constants, functions and enum cases; a `@deprecated` docblock on classes, interfaces, enums and properties, where the attribute is fatal.
         - Each one is listed in the CHANGELOG and `BC-POLICY.md`, and its callers move (`wfl xref <Symbol> --tests`).
+    - *Decided 2026-12-05:* beta8's deprecations are the BC ledger's §4.C rows plus those its §10 adds: `[SPK-02]`'s surface, waffle's and runtime's `ValidationException`, `bindArgumentNames()` and `RetryingClient::MAX_BUDGET_MS` among them. `[RC-02]` removes them all, its check searching both markers.
         
 
 ### `[FRZ-03]` Naming & Convention Consistency Pass
@@ -186,6 +223,7 @@ _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdi
     - Inconsistencies found after v1 are permanent — this is the last cheap moment.
 
     - *Kickoff state 2026-11-20:* the console baseline holds 24 command names, counted in the source that day: `cache:clear`, `container:compile`, `data:warmup`, `db:migrate`, `db:rollback`, `db:status`, `igor:audit`, `make:{command,controller,dto,entity,event-pair,http-client,middleware,migration,repository,voter}`, `openapi:generate`, `queue:work`, `route:compile`, `route:list`, `security:audit`, `security:compare-audit` and `serializer:compile`. The exception sweep checks that every thrown exception implements a contracts exception interface.
+    - *Decided 2026-12-05 (BC ledger §7, §10.5):* the 12 exception classes outside a contract interface implement a contracts marker under the one root. The names on the ledger's list are kept and documented, among them `igor:audit`, both header prefixes (`X-Waffle-`, `X-Wfl-`), `APP_ENV` and `APP_DEBUG`. The rate limiter's 429 and 503 bodies become problem+json, 401 responses carry `WWW-Authenticate`, and an unknown console command exits 64.
         
 
 ## 🧯 AXE 3: SOAK & STABILIZATION
@@ -459,6 +497,11 @@ _Kickoff note 2026-11-20: the three spikes' code shipped in beta5, so each verdi
         - **The full-surface run (D8):** `--only` 24 repositories plus the gateway, with the AG, WA and calibration units: 26 finders, 23 or more verifiers and one triager. It runs on the economy profile with the verifiers and the triager at high effort (`--profile economy --effort verifier=high,triager=high`). It starts after the toolchain wave, whose updates the evidence step reads.
         - **The delta run (D8):** `--run delta` then covers what changes after the full run starts. RC1's diff run starts at its own commits.
         - **The pilot (D9):** four refactor-only COULDs are to be re-signed by the maintainer as post-v1, each with its reason and residual risk, and each becomes a `Roadmap_Post_v1.md` row: `M-api-async-06` (L), `-07` (M), `-14` (S) and `-15` (S). `M-api-async-10` is kept as a whole. The new `wfl ci:check` rules count as the checks that fail on the parent commit for `S-B1-02`, `-07` and `-08`.
+    - *Decided 2026-12-05 (D8): two delta runs instead of one.*
+        - **Run 1** covers the fixes made since the full run (2026-11-21), and the pilot's `queue` and `serializer`. Initialised on 2026-12-05 as `delta-1` on umbrella `a49ee30`: 25 repositories (the 24 libraries other than `contracts`, plus `skeleton`), profile `balanced`, 21 finders (13 security units and 8 modernization groups). Its evidence step ran for all 25 that afternoon. Archive: `project_system/Audits/Beta8/delta-1/` (local, gitignored).
+        - **Run 2** covers what changes after run 1 (the `[FRZ-01]` wave, the naming pass, the gateway's 0.3.0 work) and starts once those have landed. It is decided and fixed by about Monday 21 December, before runtime-final.
+        - Exit gate #4 reads both, as it reads the pilot and the full run (`wfl audit:check 0.1.0-beta8 --gate`).
+    - *State 2026-12-05, before that day's waves:* of the full run's 177 findings, 153 are fixed and fix-checked, 7 accepted and 4 moved to post-v1 (`Roadmap_Post_v1.md` §5). 13 are open: six in the AI layer (S-AG-02 to -06 and -09), whose closing the maintainer decided that day, and seven in `contracts`, `waffle`, `security` and `console` that waited on the `[FRZ-01]` calls.
         
 
 ## 📚 AXE 5: DOCUMENTATION & ONBOARDING COMPLETION

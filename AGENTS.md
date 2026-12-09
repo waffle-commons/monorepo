@@ -141,8 +141,10 @@ FrankenPHP keeps services resident, so state that leaks across requests is a bug
   `## [0.1.0-beta6] — 2026-09`; in prose (roadmaps, release logs) it is the month and year only
   ("September 2026"). Never retro-date shipped releases: stamp the current one in this format.
 - **Release mechanics (umbrella wave):** one `pre-release/<version>` branch per component → umbrella
-  tag pushed to the remote → dispatch **dry-run on the pushed tag** (`ref:<tag>` must already exist) →
-  LIVE wave. Per-component steps live in `release-manager`; the orchestration lives in `release-wave`.
+  tag pushed to the remote, which runs the wave's **dry run** on that tag → the **LIVE** wave, a
+  `workflow_dispatch` of `release-wave.yml` with `dry_run=false` on the pushed tag (D15, decided
+  2026-12-05; until the workflow carries it, a tag push runs LIVE). Per-component steps live in
+  `release-manager`; the orchestration lives in `release-wave`.
 - **What each phase allows** (binding guards from `Roadmap_v1_Master.md`):
   - **beta7 (build), shipped in November 2026:** the `Roadmap_Beta7.md` items, full scope (decided
     2026-10-21: nothing cut, the stretch tier `[DXP-01]`, `[GATE-02]` included). The freeze stays what
@@ -173,11 +175,14 @@ operation, the agent carries it out without asking again; it never performs one 
   PR create/merge, release, workflow dispatch, repository or ruleset settings — each needs a
   request **for that operation**. "Make the changes" means edit files, nothing more. A command
   listed *for the human to run* is not permission to run it.
-- **Tags are live:** pushing a tag matching `N.N.N[-*]` fires the LIVE release wave to Packagist.
-  Never create or push one incidentally, not even to "test" the workflow. The agent runs a release
-  wave, umbrella tag included, only when the person asks for that release **and** has set the
-  `waffle-cockpit` option `releaseTag` to its version in their user settings; the person clears it
-  once the wave has shipped.
+- **Tags are live:** pushing a tag matching `N.N.N[-*]` starts the release wave. Since D15 (decided
+  2026-12-05), the push runs the wave's DRY run on that tag, and the LIVE wave to Packagist runs only
+  from a `workflow_dispatch` of `release-wave.yml` with `dry_run=false` on the pushed tag; until the
+  workflow carries D15, a tag push fires the LIVE wave. Never create or push one incidentally, not
+  even to "test" the workflow. The agent runs a release wave, umbrella tag and LIVE dispatch
+  included, only when the person asks for that release **and** has set the `waffle-cockpit` option
+  `releaseTag` to its version in their user settings; the person clears it once the wave has shipped.
+  The cockpit guard below refuses any other release-tag push.
 - **Released repos are artefacts:** once a wave ships, add nothing to a component's `main` unless that
   repo is named in the request. Report a sibling bug; don't fix it in passing.
 - **Merges to `main` are merge commits, never squash:** the release wave requires every pinned gitlink
