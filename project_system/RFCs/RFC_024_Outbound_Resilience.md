@@ -9,7 +9,7 @@ aliases: []
 
 # RFC-024: Outbound Resilience (Client Policies & Circuit Breaker)
 
-**Status:** Shipped in `0.1.0-beta7` — HTTP client resilience policies (`[NET-02]`) and the circuit breaker (`[NET-03]`). Inbound rate limiting (`[NET-01]`) stays in RFC-017 §3.1 and shares this RFC's state-storage family. **Components:** `waffle-commons/http-client` (policies, retries, breaker), `waffle-commons/contracts` (policy, breaker and state-storage contracts), and `waffle-commons/data`, which implements the shared state storage over its Redis pool (§5.1, decided 2026-10-17) **Author:** DevSecOps Lead **Tags:** http-client, resilience, timeouts, retry, backoff, circuit-breaker
+**Status:** Shipped in `0.1.0-beta7` — HTTP client resilience policies (`[NET-02]`) and the circuit breaker (`[NET-03]`). Inbound rate limiting (`[NET-01]`) stays in RFC-017 §3.1 and shares this RFC's state-storage family. Amended 2026-12-05 for the freeze (beta8 `[FRZ-01]`): the policy ceilings, decision 5 (§5). **Components:** `waffle-commons/http-client` (policies, retries, breaker), `waffle-commons/contracts` (policy, breaker and state-storage contracts), and `waffle-commons/data`, which implements the shared state storage over its Redis pool (§5.1, decided 2026-10-17) **Author:** DevSecOps Lead **Tags:** http-client, resilience, timeouts, retry, backoff, circuit-breaker
 
 **Reference RFCs:** RFC-003 (HTTP & Middleware Pipeline), RFC-005 (Logging & Observability), RFC-015 (Asynchronous Execution — concurrent fan-out), RFC-017 (Advanced Security & Edge Protection — rate limiting), RFC-021 (Universal Authentication Bridge — outbound credentials)
 
@@ -111,7 +111,7 @@ legacy upstream.
 - **Test the state machine with an injected clock**, never with `sleep()`; exercise the behaviour under
   load through fault injection (the `chaos-runner` agent).
 
-## 5. Open Questions (decided 2026-10-17)
+## 5. Open Questions (decided 2026-10-17; the fifth on 2026-12-05)
 
 1. **Where the Redis-backed state storage lives** — in `http-client`, through
    `RedisConnectionPoolInterface`, or in the component that already owns Redis — while keeping every
@@ -161,6 +161,28 @@ legacy upstream.
    total budget; when it does not, the client returns the 429 or 503 instead of waiting. **Why:** the cap
    bounds the client's own guesses, while `Retry-After` is the server's instruction; the total budget
    stays the hard bound.
+5. **The ceilings of the retry and breaker policies** (asked by the beta8 BC review: BC ledger §8.1,
+   D-044, D-112).
+
+   **Decision (2026-12-05, beta8 `[FRZ-01]`, BC ledger §10.2 point 8.1):**
+   - `RetryPolicy` publishes its ceilings as typed constants, enforced in its hooks: `MAX_ATTEMPTS` = 10
+     (the existing literal, made public), `MAX_DELAY_MS` = 60 000 for the base delay and the cap, and
+     `MAX_BUDGET_MS` = 120 000 (`TimeoutPolicy::MAX_TOTAL_MS`). Its constructor refuses a policy unless
+     base ≤ cap ≤ budget. No constructor parameter is added.
+   - http-client's `RetryingClient::MAX_BUDGET_MS` (one day) becomes redundant: deprecated in beta8,
+     removed in RC1.
+   - `CircuitBreakerPolicy` gains `MAX_HALF_OPEN_TRIALS` = 10 and makes its window and cool-down ceilings
+     public (`MAX_WINDOW_SECONDS` and `MAX_COOL_DOWN_SECONDS`, 3 600 s each). `minimumCalls` keeps a floor
+     and no ceiling.
+   - Retrying an upstream 429 is intended: 429 is one of `RetryPolicy::RETRYABLE_STATUSES`, and its
+     `Retry-After` is honoured within the remaining budget (decision 4, unchanged).
+   - A configuration above a ceiling, or out of order, fails at boot in the skeleton, the workspace and
+     the EcoShield gateway. The shipped values fit (100 ms, 2 000 ms and 15 000 ms; at most 10 minimum
+     calls and 2 trials), and the template apps' French `app.yaml` comments gain the ceilings.
+
+   **Why:** a ceiling added after 1.0 refuses input that v1 accepts, a breaking change, so the ceilings
+   land before the tag or never in 1.x. Publishing them as constants follows `TimeoutPolicy`, whose
+   `MAX_*` constants already bound the timeouts (§3.1).
 
 ## 6. Acceptance Criteria (`Roadmap_Beta7.md`)
 

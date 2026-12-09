@@ -9,7 +9,7 @@ aliases: []
 
 # RFC-015: Asynchronous Execution & Parallelism
 
-**Status:** Implemented in part — finish-request deferral and concurrent HTTP fan-out (`[ASYNC-01]`, `[ASYNC-02]`, `0.1.0-beta5`); background processing (`waffle-commons/queue`, `[QUEUE-01..03]`) in progress for `0.1.0-beta7` **Components:** `waffle-commons/async`, `waffle-commons/queue` **Author:** Core Architect **Tags:** fibers, frankenphp, mercure, async
+**Status:** Shipped in part. Finish-request deferral (`[ASYNC-01]`) and concurrent HTTP fan-out (`[ASYNC-02]`) shipped in `0.1.0-beta5`, and background processing (§3.2: `waffle-commons/queue`, `[QUEUE-01..03]`) in `0.1.0-beta7`. The deferral is a go for v1.0, decided 2026-12-05 (`[SPK-01]`): its throughput cost is measured before the beta8 tag, and its budget is the existing task count (by default 64 tasks a request in all, over at most 8 drain rounds). §3.3 (the Mercure hub wrapper) is not in v1.0: the reactive broadcast spike (`[REACTIVE-01]`) is a no-go, decided 2026-12-05 (`[SPK-02]`), and a hub-tested design is a 1.1 candidate (`Roadmap_Post_v1.md` §2). **Components:** `waffle-commons/async`, `waffle-commons/queue`, `waffle-commons/http-client` (the fan-out) **Author:** Core Architect **Tags:** fibers, frankenphp, mercure, async
 
 ## 1. Summary
 

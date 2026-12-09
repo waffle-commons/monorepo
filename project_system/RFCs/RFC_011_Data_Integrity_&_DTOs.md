@@ -9,7 +9,7 @@ aliases: []
 
 # RFC-011: Data Integrity & DTOs (PHP 8.5)
 
-**Status:** Planned for Beta 0 **Components:** `waffle-commons/waffle` (ArgumentResolver) **Author:** Architect & Security Team **Tags:** php-8.5, property-hooks, validation, dto
+**Status:** Shipped in `0.1.0-beta0`: `#[Dto]` controller parameters hydrate from the request body through `waffle`'s `ControllerArgumentResolver`, their property hooks validate, and a validation failure renders as an RFC 7807 422 (`error-handler`). Amended for beta8: §3.1 (corrected 2026-12-06, `[DOC-02]`) and §3.2 (decided 2026-12-05, `[FRZ-01]`). **Components:** `waffle-commons/waffle` (ArgumentResolver), `waffle-commons/utils` (`ValidationException`, since beta8) **Author:** Architect & Security Team **Tags:** php-8.5, property-hooks, validation, dto
 
 ## 1. Summary
 
@@ -38,9 +38,13 @@ readonly class UserRegistrationDTO {
 }
 ```
 
+*Corrected 2026-12-06 (beta8 `[DOC-02]`):* PHP 8.5 refuses a hooked property in a `readonly` class, so the sample above does not compile. The shipped DTOs are a `final class` whose `public private(set)` properties validate in their `set` hook (the skeleton's `HelloInput`, AGENTS.md §1). The hook still runs during construction, so an invalid instance never exists.
+
 ### 3.2 ArgumentResolver Integration
 
 The `ControllerArgumentResolver` will intercept JSON payloads from the PSR-7 request, attempt to hydrate the required DTO, and naturally trigger the Property Hooks. If a `ValidationException` is thrown, it is caught by the `ErrorHandlerMiddleware` to return an RFC 7807 HTTP 422 Unprocessable Entity response.
+
+*Amended 2026-12-05 (beta8 `[FRZ-01]`, BC ledger §10.2 point 8.5 and §10.5):* callers catch `Waffle\Commons\Contracts\Exception\Validation\ValidationExceptionInterface`, never a concrete class. utils' `Waffle\Commons\Utils\Exception\ValidationException` (final, code 422) is the class to throw, and gains an optional `?Throwable $previous`; `waffle`'s and `runtime`'s copies are deprecated in beta8 and removed in RC1, and their throw sites move to utils' class (`data` keeps its own). The 422 response's title becomes "Unprocessable Content", the RFC 9110 name.
 
 ## 4. Contributor Guidelines
 
