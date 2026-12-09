@@ -1,74 +1,71 @@
 ---
 name: reactive-broadcast
-description: "#[Broadcast] write-hooks -> request buffer -> finish-request SSE flush (RFC-018, shipped), no I/O in hooks"
+description: "Deprecated #[Broadcast] write-hook broadcast (REACTIVE-01): no-go 2026-12-05, removed at RC1; real-time push via explicit events until the 1.1 hub design"
 when_to_use: >-
-  Broadcasting a property change, real-time / SSE / Mercure push, #[Broadcast], reactive mutation,
-  RequestBroadcastBuffer, BroadcastFlushListener, REACTIVE-01.
+  #[Broadcast], RequestBroadcastBuffer, BroadcastFlushListener, SseBroadcastTransport, MutationRecord,
+  REACTIVE-01 or SPK-02; a request for real-time / SSE / Mercure push; a bug in the deprecated surface
+  before RC1; its removal at RC1 ([RC-02]).
 ---
 
 ## What I do
-I maintain the **shipped** real-time reactive-broadcast layer (REACTIVE-01, beta5) — a `#[Broadcast]`
-property attribute whose `set` write-hook records a mutation (NO I/O) into a request-scoped buffer
-that a finish-request listener drains and pushes over an SSE transport. See `[[worker-safety]]`
-(the buffer is the request-scoped state), `[[contracts-first]]`, `[[async-concurrency]]` (the broadcast
-flush is registered BEFORE the deferred-task flush on `TerminateEvent`).
+I hold the reactive broadcast surface that v1.0 drops: a `#[Broadcast]` property whose `set` hook records a
+`MutationRecord` into a request-scoped buffer, flushed over SSE after the response. It is deprecated since
+`0.1.0-beta8` and deleted in `1.0.0-RC1`. Until then I keep it as shipped, answer real-time requests with what
+v1.0 offers, and carry its removal. See `[[api-freeze]]` (deprecations), `[[rc-certification]]` (`[RC-02]`),
+`[[worker-safety]]`, `[[async-concurrency]]`.
 
-## When to use
-"broadcast a property change", "real-time / SSE / Mercure push", "#[Broadcast]", "reactive mutation",
-REACTIVE-01.
+## The verdict
+`[SPK-02]`, decided by the maintainer on 2026-12-05: **no-go**. A product call: the written go bar was met, but
+no subscriber was ever served, and a symbol added in 1.1 costs nothing while one removed after the tag waits for
+2.0. The record: `project_system/Logs/BC_Ledger_Beta8.md` (D-127 to D-132, §10), `Roadmap_Post_v1.md` §2 (a
+hub-tested design, a 1.1 candidate), the non-goals of `Roadmap_v1_Master.md`, and RFC-015 §3.3 (the Mercure hub
+wrapper, not in v1.0). The design began as `Roadmap_Beta5.md` `[REACTIVE-01]`.
 
-## Shipped surface (read these before touching anything)
-- **`contracts/src/Reactive/Attribute/Broadcast.php`** — `#[Attribute(TARGET_PROPERTY)]`,
-  `final readonly`, carries `string $channel`.
-- **`contracts/src/Reactive/MutationRecord.php`** — `final readonly` (`channel`, `entityClass`,
-  `property`, `mixed $value`); the immutable record of one mutation.
-- **`contracts/src/Reactive/BroadcastBufferInterface.php`** — `extends ResettableInterface`;
-  `record(MutationRecord)` (called from the hook, no I/O) + `drain(): list<MutationRecord>`.
-- **`contracts/src/Reactive/BroadcastTransportInterface.php`** — `push()` / `pushBatch()`; the sink
-  invoked by the flush, never from inside a write-hook.
-- **`waffle/src/Reactive/RequestBroadcastBuffer.php`** — the request-scoped accumulator.
-- **`waffle/src/Reactive/Sse/SseBroadcastTransport.php`** — the SSE transport.
-- **`waffle/src/Event/Listener/BroadcastFlushListener.php`** — the finish-request flush.
+## A request for real-time push
+Real-time push is a v1.0 non-goal, and the freeze admits no new capability. Give the deprecation's own answer:
+the application dispatches an explicit event through the PSR-14 dispatcher, and its listener does the push. The
+1.1 candidate covers anything more. The surface stays exactly as shipped, bug fixes only: the template demos and
+the three documentation pages left in beta8, and nothing new builds on it.
 
-## Invariants that MUST hold (regression guards)
-- **No I/O in the set-hook:** a `#[Broadcast]` property's `set` write-hook does ONLY
-  `$this->buffer?->record(new MutationRecord(...))` — never a network/disk call. The actual push
-  happens later, in the finish-request flush, out of the property-assignment hot path.
-- **Hooked DTO shape (PHP 8.5):** a broadcast-flagged DTO is a `final class` with
-  `public private(set)` hooked properties — **NOT `final readonly`** (hooked properties cannot be
-  `readonly` in PHP 8.5). Only unhooked value objects are `final readonly`.
-- **Attach the buffer AFTER construction:** wire the buffer onto the DTO *after* the constructor runs,
-  so the initial constructor assignment is NOT broadcast (`$this->buffer` is null during construction —
-  the null-safe `?->record(...)` makes the ctor value a no-op). Only subsequent mutations broadcast.
-- **Request-scoped buffer, DIRECT `ResettableInterface`:** `RequestBroadcastBuffer`
-  `implements BroadcastBufferInterface, ResettableInterface` **DIRECTLY** — the shallow `wfl igor` scan
-  needs the explicit clause even though `BroadcastBufferInterface` already extends it. `drain()`
-  snapshots-then-clears `$records`; `reset()` empties it. The kernel resets it between requests so
-  mutations never bleed across the worker loop.
-- **Flush on `TerminateEvent`:** `BroadcastFlushListener` drains the buffer and `pushBatch`es after the
-  response is emitted but before the kernel resets request-scoped services. Register it BEFORE the
-  diagnostics listener and BEFORE the deferred-task flush (`[[async-concurrency]]`) so the cheap,
-  latency-sensitive push runs first; the buffer also resets itself defensively so a skipped terminate
-  never leaks mutations.
-- **SSE injection defence:** `SseBroadcastTransport::frame()` interpolates the channel RAW into the
-  `event:` line, so it MUST sanitize the channel first — `sanitizeChannel()` strips every CR/LF and C0
-  control char (incl. NUL) via `preg_replace('/[\x00-\x1F\x7F]/', '', $channel)` so a channel cannot
-  terminate the line and smuggle a second `data:`/`event:` field (SSE field/event injection). The
-  payload is JSON-encoded (a value that cannot encode degrades to `{}`, never throws — the flush must
-  never break teardown), so only the channel needs guarding. The sink is an injected
-  `Closure(string): void` so the framing is unit-testable and an integrator can target FrankenPHP's
-  native SSE output or a hub fan-out; a Mercure client, if wanted, ships as its OWN wrapper component
-  (keeping the contracts perimeter dependency-free).
+## The deprecated surface, until `1.0.0-RC1`
+Each docblock reads "deprecated since 0.1.0-beta8 … removed in 1.0.0-RC1". The contract symbols carry
+`@deprecated` docblocks, since the native `#[\Deprecated]` is fatal on a class or an interface.
+- contracts: `contracts/src/Reactive/Attribute/Broadcast.php`, `contracts/src/Reactive/BroadcastBufferInterface.php`,
+  `contracts/src/Reactive/BroadcastTransportInterface.php`, `contracts/src/Reactive/MutationRecord.php`.
+  `MutationRecord::$value` keeps its native `mixed` through beta8 and leaves with the class, so v1.0 has none.
+- waffle: `waffle/src/Reactive/RequestBroadcastBuffer.php`, `waffle/src/Reactive/Sse/SseBroadcastTransport.php`,
+  `waffle/src/Event/Listener/BroadcastFlushListener.php`.
+- tests: `contracts/tests/src/Reactive/` (its `ReactiveDeprecationTest` checks each contract symbol's
+  deprecation text), `waffle/tests/src/Reactive/` (with the `BroadcastArticle` fixture) and
+  `waffle/tests/src/Event/Listener/BroadcastFlushListenerTest.php`.
 
-## Execution (in Docker)
-```bash
-docker exec -w /waffle-commons/contracts waffle-dev composer mago
-docker exec -w /waffle-commons/waffle   waffle-dev composer mago
-docker exec -w /waffle-commons/waffle   waffle-dev composer tests
-docker exec -w /waffle-commons/waffle   waffle-dev composer igor   # buffer = request-scoped → 0 KO
-```
-Definition of done unchanged: `composer mago` zero output, `composer tests` ≥95%, `wfl igor` 0 KO
-(`wfl dod` runs the full per-component gate).
+## Invariants while the code lives
+The regression guards for a bug fix before RC1:
+- **No I/O in the `set` hook:** it only calls `$this->buffer?->record(new MutationRecord(...))`; the push
+  happens in the finish-request flush.
+- **Hooked DTO shape:** a broadcast DTO is a `final class` with `public private(set)` hooked properties
+  (hooked properties cannot be `readonly`). The buffer is attached after construction, so the constructor's
+  assignment is not broadcast.
+- **Direct `ResettableInterface`:** `RequestBroadcastBuffer` declares
+  `implements BroadcastBufferInterface, ResettableInterface` itself, for igor's shallow scan; `drain()`
+  snapshots then clears, `reset()` empties.
+- **Contained teardown:** `BroadcastFlushListener` drains on `TerminateEvent`; a transport that throws is logged
+  and swallowed, as `DeferredTaskFlushListener` does, since the response is already sent.
+- **SSE framing:** `SseBroadcastTransport::frame()` passes the channel through `sanitizeChannel()`, which strips
+  every C0 control character and DEL (`preg_replace('/[\x00-\x1F\x7F]/', '', $channel)`) before the `event:`
+  line is written, so a channel cannot add a field. The payload is JSON-encoded; a value that cannot encode becomes `{}`.
 
-**Beta8 `[SPK-02]`** records the formal go / no-go on REACTIVE-01 (`[[api-freeze]]`). If cut, SSE stays
-available through explicit event dispatch.
+Gate each touched component with `wfl dod <component>`.
+
+## The removal at RC1 (`[RC-02]`)
+One change per repository, after the beta8 tag:
+1. contracts: delete `contracts/src/Reactive/` and `contracts/tests/src/Reactive/`; drop the Reactive rows and the
+   `MutationRecord::$value` line from `contracts/BC-POLICY.md`; a CHANGELOG `### Removed` entry.
+2. waffle: delete the three classes, their tests and the fixture; a CHANGELOG `### Removed` entry.
+3. documentation: the deprecation notes in `documentation/reference/index.md`, `documentation/reference/async.md`
+   and `documentation/README.md` say "removed in 1.0.0-RC1"; make them past tense.
+4. Search the tree for `Broadcast`, `MutationRecord` and `Reactive\`, the template apps, the Academy and the
+   gateway included: nothing is left, and each passes against the post-removal tree (`[RC-02]`'s criterion).
+5. Retire this skill in the same change: delete its directory, its row in `docs/reference/claude-skills.md` and
+   the `[[reactive-broadcast]]` link in `async-concurrency`. `wfl ai:check` flags this file's paths once they
+   are gone.

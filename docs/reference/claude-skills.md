@@ -72,7 +72,7 @@
 | **aot-compilation** | The compiled container + RouteTrie preheat; `WAFFLE_AOT=1` fast path and reflection fallback. | RFC-019 |
 | **async-concurrency** | Fiber finish-request deferral (`async`); concurrent HTTP-client fan-out. | RFC-015 |
 | **observability** | `TracerInterface`, the OTel bridge (`telemetry-otel`), Prometheus `/waffle-metrics` (`telemetry`). | RFC-005 |
-| **reactive-broadcast** | `#[Broadcast]` write-hooks → request buffer → finish-request SSE flush. | RFC-018 |
+| **reactive-broadcast** | The deprecated `#[Broadcast]` surface (no-go 2026-12-05): real-time push requests, a fix before RC1, its removal at RC1. | RFC-015 §3.3 |
 
 ### Beta7 — production surface (procedures staged ahead of the code)
 
