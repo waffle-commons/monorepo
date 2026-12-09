@@ -112,7 +112,9 @@ Seven items the roadmap did not hold, from `Retro_Beta7.md` §6 and `Log_Beta7.m
   - `wfl pre-release --all` READY, the audit gate included.
   - The dry-run order (D15): a tag push always runs LIVE, so as wired, a dry run on the pushed tag cannot come before LIVE.
     - *Decided 2026-12-05 (D15):* a tag push runs the wave's DRY run on that tag, and the LIVE wave runs only from a `workflow_dispatch` of `release-wave.yml` with `dry_run=false` on the pushed tag. It is one change to the workflow's `DRY_RUN` expression, first used on beta8; a stray tag push then publishes nothing. Until that change lands, a tag push still runs LIVE. AGENTS.md §5b and §6, `[RC-06]`, the master roadmap and `Roadmap_v1_Gold.md` follow.
+      - *Landed 2026-12-09:* umbrella `f900774` (local until the umbrella push), held by `wfl ci:check` (`63e93c2`); the release-wave skill follows the release-day order.
     - *Decided 2026-12-05:* the umbrella gets a `*.*.*` tag ruleset with no bypass. On release day the maintainer turns it off, the tag is pushed (its DRY run), the LIVE wave is dispatched, and the ruleset goes back on.
+      - *Done:* `release-tags-umbrella` created 2026-12-05; its template `umbrella-tags-ruleset.json`, which `wfl rulesets:check` expects on the umbrella, 2026-12-09 (`a16da45`).
   - The umbrella tag only on the maintainer's request, with the cockpit's `releaseTag` set to `0.1.0-beta8`. Merge commits only.
 - **`[X-DEMO-HYGIENE]` Leftovers from the 2026-11-04 pre-tag audit and release day** (`Log_Beta7.md` §4; M in all; which may land after the tag is decided at the triage, D10).
   - Mago on the workspace entry points (`bin/waffle`, `public/index.php`, `config/preload.php`).
