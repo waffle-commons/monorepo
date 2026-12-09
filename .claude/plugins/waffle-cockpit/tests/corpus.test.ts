@@ -6,6 +6,8 @@ const ctx = {
   root: '/r',
   home: '/h',
   secretFiles: ['/r/workspace/.env', '/r/skeleton/.env', '/r/workspace/config/jwt/private.pem'],
+  // What the hook finds on the host for a search's starting path outside the umbrella (0.7.8).
+  pathKindOf: (path: string) => (path === '/abs/AGENTS.md' ? ('file' as const) : undefined),
 }
 const at = (line: string, releaseTag = '') => verdictOf(line, 0, false, true, releaseTag, ctx)
 const allowed = (lines: string[], releaseTag = '') => {

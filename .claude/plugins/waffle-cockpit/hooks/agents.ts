@@ -63,3 +63,54 @@ export function auditWriteVerdictOf(type: string, path: string, root: string): s
 /** Why a Write by a subagent whose type the cockpit could not tell is refused. */
 export const UNKNOWN_AGENT_REFUSAL =
   'the cockpit could not tell which agent type makes this Write, so it cannot check the agent stays in its own files: refused (fail closed). Run it from the main loop, or respawn the agent.'
+
+/**
+ * The audit agents held to an allow-list of reading commands (decided 2026-12-05, AI-agents): beyond
+ * rg, grep, cat, head, tail, sed, jq, ls, find, wc and git log|show|diff|…, the `wfl` commands each may
+ * run, and whether it may run the gate checks in the dev container (the fix-check runner).
+ */
+const AGENT_COMMANDS: Readonly<Record<string, { wfl: readonly string[]; container: boolean }>> = {
+  'owasp-finder': { wfl: ['audit:status', 'xref'], container: false },
+  'modernization-finder': { wfl: ['audit:status', 'xref'], container: false },
+  'finding-verifier': { wfl: ['audit:status', 'audit:claims', 'xref'], container: true },
+  'audit-triager': { wfl: ['audit:status', 'audit:check', 'audit:assemble', 'xref'], container: false },
+}
+
+/** The allow-list an agent of this type runs its shell commands under, or undefined when it has none. */
+export function agentAllowListOf(type: string): { agent: string; wfl: readonly string[]; container: boolean } | undefined {
+  const agent = agentTypeOf(type)
+  const commands = AGENT_COMMANDS[agent]
+  return commands === undefined ? undefined : { agent, ...commands }
+}
+
+/** A release audit's run files a blind verifier never reads, relative to the umbrella: the finders' candidates, every verdict, the ledger and its reports, the issues. */
+const BLIND_FILES = [
+  under('candidates'),
+  under('verdicts'),
+  under('ledger\\.parts'),
+  new RegExp(String.raw`^${RUN}(ledger\.json|ledger\.md|consolidated\.md|roadmap-proposal\.md)$`),
+  new RegExp(String.raw`^${RUN}(candidates|verdicts|ledger\.parts)$`),
+  /^\.scratch\/release-audit-[^/]+(\/.*)?$/,
+]
+
+/** Whether an agent of this type verifies blind: the finding verifier, and an agent whose type the cockpit cannot tell (fail closed). */
+export const isBlindAgent = (type: string | undefined): boolean => type === undefined || agentTypeOf(type) === 'finding-verifier'
+
+/**
+ * Why an agent of this type may not read a path, or undefined. The finding verifier verifies blind: it
+ * never reads the finders' candidates, the other verdicts (an earlier round's included), the ledger or
+ * the issues. An agent whose type the cockpit cannot tell is held to the same (fail closed).
+ *
+ * @param type the agent type, as it was spawned; undefined when the cockpit cannot tell it
+ * @param path the path read, absolute or relative to the umbrella
+ * @param root the umbrella checkout
+ */
+export function blindReadVerdictOf(type: string | undefined, path: string, root: string): string | undefined {
+  if (!isBlindAgent(type)) return undefined
+  const agent = type === undefined ? undefined : agentTypeOf(type)
+  const inner = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path === root || path.startsWith('/') ? undefined : path
+  if (inner === undefined) return undefined
+  const isBlind = !isPlain(inner) ? /(^|\/)(candidates|verdicts|ledger|\.scratch)/.test(inner) : BLIND_FILES.some(file => file.test(inner))
+  if (!isBlind) return undefined
+  return `${agent ?? 'an agent whose type the cockpit cannot tell'} verifies blind: it never reads a release audit's candidates, the other verdicts, the ledger or the issues (\`${inner}\`). Re-read the code itself.`
+}

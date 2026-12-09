@@ -200,7 +200,9 @@ describe('secret reads: glued redirections, more stores, before the first scan (
     for (const line of ['grep -r KEY /r/workspace', 'grep -r KEY .', 'grep -r KEY /']) {
       expect(early(line)).toContain('secret')
     }
-    expect(early('grep -r KEY /tmp/elsewhere')).toBeUndefined()
+    // Since 0.7.8 (decided 2026-12-05) a recursive search over a folder outside the umbrella is refused, scan or not.
+    expect(early('grep -r KEY /tmp/elsewhere')).toContain('outside the umbrella')
+    expect(early('grep KEY /tmp/elsewhere/a.txt')).toBeUndefined()
   })
 })
 

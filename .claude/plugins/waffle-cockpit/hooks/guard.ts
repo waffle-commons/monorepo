@@ -206,6 +206,29 @@ export type GuardContext = {
   umbrellaBranch?: string
   /** Where a folder a command names (`git -C <path>`, as written, made absolute) really is, through symlinks and `..`; undefined when unknown. */
   realPathOf?: (path: string) => string | undefined
+  /**
+   * What an absolute path outside the umbrella is on the host, links followed (`outsidePathsOf` lists
+   * the ones a command names): undefined when it does not exist or was not looked up. A recursive search
+   * may take a file out there, never a folder.
+   */
+  pathKindOf?: (path: string) => 'file' | 'dir' | 'other' | undefined
+  /**
+   * The commands a read-only agent may run, for an agent the cockpit holds to an allow-list (the audit
+   * agents, `agents.ts`): every simple command it runs must be one of them. Undefined: no allow-list.
+   */
+  allowList?: AgentAllowList
+  /** Why an agent may not read a path, absolute (a blind verifier's run files), or undefined. Undefined: no read scope. */
+  readScope?: (path: string) => string | undefined
+}
+
+/** The commands an agent held to an allow-list may run beyond the read-only ones every such agent has. */
+export interface AgentAllowList {
+  /** The agent type, for the refusal. */
+  agent: string
+  /** The `wfl` commands it may run (`audit:status`, …). */
+  wfl: readonly string[]
+  /** Whether it may run the gate checks in the dev container (`composer tests|linter|analyzer|guard|igor`, `vendor/bin/phpunit`). */
+  container: boolean
 }
 
 /** How deep the guard is in a command line, where it runs, and what it knows. */
@@ -619,6 +642,12 @@ function substitutionsIn(text: string, commands: string[][]): void {
  */
 export const SECRET_EXPANSION = '\u{E008}'
 
+/**
+ * Heads a command the tokenizer adds for an unquoted zsh `(…)` it cannot expand exactly (glob
+ * qualifiers, a group with a quote or an expansion in it): the guard refuses the line.
+ */
+export const UNREAD_GROUP = '\u{E00A}'
+
 /** Adds the `SECRET_EXPANSION` command for a variable whose name says it holds a secret. */
 function secretExpansionOf(name: string, commands: string[][]): void {
   if (SECRET_VARIABLE.test(name)) commands.push([SECRET_EXPANSION, name])
@@ -751,10 +780,24 @@ function tokenize(line: string, commands: string[][]): void {
       i = newline === -1 ? line.length : newline - 1
     } else if (c === ' ' || c === '\t') {
       endWord()
-    } else if (c === '(' && zshGroupAt(line, i, word, hasWord, words) !== undefined) {
-      // zsh reads an unquoted `(a|b)` inside a word, or as an argument, as a glob group: the words it may stand for.
+    } else if (c === '(' && hasWord && word === '=') {
+      // zsh's `=(…)` runs the command and passes the name of a file that holds its output, as `<(…)` does.
       const close = closingParenOf(line, i + 1)
-      add(zshGroupAt(line, i, word, hasWord, words) ?? '')
+      tokenize(line.slice(i + 1, close), commands)
+      word = ''
+      add(PROCESS_INPUT)
+      i = close
+    } else if (c === '(' && isGlobParenAt(line, i, word, hasWord, words)) {
+      // zsh reads an unquoted `(…)` inside a word, or opening an argument, as a glob group (`(a|b)`: the
+      // words it may stand for) or, at the word's end, as glob qualifiers (`(.)`, `(N)`, `(:s/…/…/)`,
+      // `(e:…:)`), which keep the word only when a file of that name exists, rewrite it, or run code.
+      // The guard expands a group it reads exactly; anything else refuses the line (fail closed).
+      const close = closingParenOf(line, i + 1)
+      const group = zshGroupAt(line, i)
+      if (group === undefined) {
+        commands.push([UNREAD_GROUP, line.slice(i, close + 1)])
+        add(DYNAMIC)
+      } else add(group)
       i = close
     } else if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(' || c === ')') {
       endCommand()
@@ -767,19 +810,31 @@ function tokenize(line: string, commands: string[][]): void {
 }
 
 /** The words before which a `(` opens a subshell or a condition, never a glob group. */
-const GROUP_KEYWORDS = /^(if|then|else|elif|while|until|do|!|time|\{|in|case|coproc|function)$/
+const GROUP_KEYWORDS = /^(if|then|else|elif|while|until|do|!|time|\{|in|case|coproc|function|\[\[)$/
+
+/**
+ * Whether an unquoted `(` at `line[i]` is zsh glob syntax: inside a word or opening an argument. It is
+ * not when it opens a subshell (a command's first word, or after a keyword), a function's `()`, or an
+ * array (`name=(…)`, `name+=(…)`).
+ */
+function isGlobParenAt(line: string, i: number, word: string, hasWord: boolean, words: string[]): boolean {
+  if (line[i + 1] === ')') return false
+  if (hasWord) return !/^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(word)
+  return words.length > 0 && !GROUP_KEYWORDS.test(words[words.length - 1] ?? '')
+}
 
 /**
  * The brace form (`{a,b}`, each alternative at least twice) of the zsh glob group `(a|b)` that opens at
- * `line[i]` inside a word or as an argument (zsh matches it as `a` or `b`), or undefined when the `(`
- * opens a subshell, a function, an array or a group the guard does not read as one: empty, or holding
- * a space, a quote, an expansion or an operator.
+ * `line[i]` inside a word or as an argument (zsh matches it as `a` or `b`), or undefined when the guard
+ * does not read it exactly: unclosed, holding a space, a quote, an expansion, an operator or an extended
+ * glob operator (`#`, `^`, `~`), or glob qualifiers, which a trailing `(…)` holding no `|` and no `(`
+ * is (zsh's BARE_GLOB_QUAL).
  */
-function zshGroupAt(line: string, i: number, word: string, hasWord: boolean, words: string[]): string | undefined {
-  if (hasWord ? word.endsWith('=') : words.length === 0 || GROUP_KEYWORDS.test(words[words.length - 1] ?? '')) return undefined
+function zshGroupAt(line: string, i: number): string | undefined {
   const close = closingParenOf(line, i + 1)
   const content = line.slice(i + 1, close)
-  if (close >= line.length || content === '' || !/^[^\s;&<>'"`$\\]*$/.test(content)) return undefined
+  if (close >= line.length || content === '' || !/^[^\s;&<>'"`$\\#^~]*$/.test(content)) return undefined
+  if (/^($|[\s;&|<>)])/.test(line.slice(close + 1)) && !/[|(]/.test(content)) return undefined
   const groupOf = (text: string): string => {
     const alternatives: string[] = []
     let current = ''
@@ -1447,7 +1502,7 @@ function shellScriptOf(args: string[]): string | undefined {
 }
 
 /** What a `docker [options] [container] exec [options] <container> <command…>` runs, or undefined. */
-function dockerExecOf(args: string[]): { container: string; command: string[]; workdir: string | undefined; isPrivileged: boolean; env: string[] } | undefined {
+function dockerExecOf(args: string[]): { container: string; command: string[]; workdir: string | undefined; isPrivileged: boolean; env: string[]; user: string | undefined } | undefined {
   let i = 0
   while (i < args.length && (args[i] ?? '').startsWith('-')) i += DOCKER_OPTION_WITH_VALUE.has(args[i] ?? '') ? 2 : 1
   if (args[i] === 'container') i++
@@ -1455,6 +1510,7 @@ function dockerExecOf(args: string[]): { container: string; command: string[]; w
   i++
   let workdir: string | undefined
   let isPrivileged = false
+  let user: string | undefined
   const env: string[] = []
   while (i < args.length && (args[i] ?? '').startsWith('-')) {
     const a = args[i] ?? ''
@@ -1463,11 +1519,16 @@ function dockerExecOf(args: string[]): { container: string; command: string[]; w
     else if (a === '--env-file' || a.startsWith('--env-file=')) env.push(a)
     else if (/^-[A-Za-z]*e/.test(a) && !a.startsWith('--')) env.push(a)
     if (a === '--privileged' || (a.startsWith('--privileged=') && a !== '--privileged=false')) isPrivileged = true
-    if (a === '-w' || a === '--workdir') workdir = args[i + 1]
+    // A cluster that ends in an option with a value takes the next word as it does (`-itu root`, `-itw /x`).
+    const isValued = DOCKER_EXEC_OPTION_WITH_VALUE.has(a) || (!a.startsWith('--') && /^-[A-Za-z]*[euw]$/.test(a))
+    // `-u root`, `-uroot`, `--user root`, `--user=root`, or `u` in a cluster (`-itu root`).
+    if (a === '--user' || (!a.startsWith('--') && /^-[A-Za-z]*u$/.test(a))) user = `${a} ${args[i + 1] ?? ''}`
+    else if (a.startsWith('--user=') || (/^-[A-Za-z]*u/.test(a) && !a.startsWith('--'))) user = a
+    if (a === '--workdir' || (!a.startsWith('--') && /^-[A-Za-z]*w$/.test(a))) workdir = args[i + 1]
     else if (a.startsWith('--workdir=')) workdir = a.slice('--workdir='.length)
-    i += DOCKER_EXEC_OPTION_WITH_VALUE.has(a) ? 2 : 1
+    i += isValued ? 2 : 1
   }
-  return { container: args[i] ?? '', command: args.slice(i + 1), workdir, isPrivileged, env }
+  return { container: args[i] ?? '', command: args.slice(i + 1), workdir, isPrivileged, env, user }
 }
 
 /** A `docker` command's subcommand past its options (`container cp` is `cp`, `compose …` is `compose`), or undefined for `exec`. */
@@ -1589,9 +1650,14 @@ function environmentDumpOf(words: string[], ctx: Ctx): string | undefined {
   if (name === 'set' && cmd.length === 1) return refuse('set')
   if (name === 'ps' && args.some(a => a === '-E' || /^[^-]*e/.test(a))) return refuse(cmd.join(' '))
   if (/^php[\d.]*$/.test(name) && args.some(a => a === '-i' || a === '--info')) return refuse(`${name} -i`)
+  // jq's `env` and `$ENV` (yq's `env()`, `strenv()`, `envsubst`) are the environment; `.env` and `"env"` are a key.
+  if (JSON_QUERIES.has(name) && args.some(a => /(^|[\s|(;,[{:])(\$ENV|env|strenv|envsubst)\b/.test(a))) return refuse(`${name} env`)
   if (INLINE_CODE.test(name) && args.some(a => INLINE_FLAGS.has(a) || /^-[A-Za-z]*[ceEpr]$/.test(a)) && args.some(a => ENV_READS.test(a))) return refuse(`${name} …`)
   return undefined
 }
+
+/** The JSON query tools whose language reads the environment. */
+const JSON_QUERIES = new Set(['jq', 'gojq', 'jaq', 'yq'])
 
 /** What marks inline code as reading the environment: `getenv`, `$_ENV`, `$_SERVER`, `phpinfo`, `os.environ`, `process.env`, `ENV[…]`, `%ENV`. */
 const ENV_READS = /\bgetenv\b|\$_ENV\b|\$_SERVER\b|\bphpinfo\b|\benviron\b|process\.env\b|\bENV\s*[[.]|%ENV\b|\$ENV\s*\{|System\.getenv/
@@ -1625,13 +1691,195 @@ function dockerEnvVerdictOf(env: string[]): string | undefined {
 }
 
 /** Why a `docker exec` is refused for its container or its privileges, or undefined. */
-function dockerVerdictOf(exec: { container: string; isPrivileged: boolean; env: string[] }): string | undefined {
+function dockerVerdictOf(exec: { container: string; isPrivileged: boolean; env: string[]; user: string | undefined }): string | undefined {
   const env = dockerEnvVerdictOf(exec.env)
   if (env !== undefined) return env
   if (!DEV_CONTAINERS.has(exec.container) && !GATEWAY_CONTAINER.test(exec.container)) {
     return `\`docker exec ${exec.container}\`: Claude runs commands only in the containers this repository's compose files define (waffle-dev, waffle-redis, waffle-postgres, … in workspace/, skeleton/, bench/ and contributions/ecoshield-gateway/): the allow rules cannot pin the container name. Ask the person.`
   }
   if (exec.isPrivileged) return '`docker exec --privileged` lifts the container\'s confinement: Claude never runs one. Ask the person.'
+  if (exec.user !== undefined) return `\`docker exec ${shown(exec.user)}\` runs the command as another user (root can write what the dev user cannot): Claude runs it as the container's own user. Ask the person.`
+  return undefined
+}
+
+/** The `php` options that take a value, attached (`-dx=1`, `--define=x=1`) or as the next word: every one the CLI knows. */
+const PHP_CLI_VALUED = new Set([
+  '-c', '-d', '-f', '-r', '-B', '-R', '-F', '-E', '-S', '-t', '-z', '--php-ini', '--define', '--file', '--run', '--process-begin',
+  '--process-code', '--process-file', '--process-end', '--server', '--docroot', '--zend-extension', '--rf', '--rc', '--re', '--rz', '--ri',
+])
+
+/** The `php` options after which it prints and runs no code (version, modules, lint, reflection info). */
+const PHP_PRINTS = new Set(['-v', '--version', '-m', '--modules', '-h', '--help', '--ini', '-l', '--syntax-check', '--rf', '--rc', '--re', '--rz', '--ri'])
+
+/** The `php` options that change nothing the guard reads. */
+const PHP_NEUTRAL = new Set(['-n', '--no-php-ini', '-e', '--profile-info', '-H', '--hide-args', '-q', '--no-header'])
+
+/** The `php` options that run code: a script is the operand or `-f`. */
+const PHP_CODE = new Set(['-r', '--run', '-B', '--process-begin', '-R', '--process-code', '-E', '--process-end'])
+
+/** The ini settings a `php -d` (or `phpunit -d`) may set in the dev container: none loads code or a library. */
+const PHP_INI_SAFE = /^(memory_limit|display_errors|display_startup_errors|error_reporting|max_execution_time|zend\.assertions|xdebug\.mode|pcov\.enabled|pcov\.directory|opcache\.(enable|enable_cli|jit|jit_buffer_size)|html_errors|log_errors)(=[^\u{E000}-\u{E00F}]*)?$/u
+
+/** What a `php` command line runs: its inline code, its script and the script's arguments, its ini settings; `bad` names an option the guard refuses. */
+function phpRunOf(args: string[]): { code: string[]; script: string | undefined; scriptArgs: string[]; ini: string[]; prints: boolean; bad: string | undefined } {
+  const out = { code: [] as string[], script: undefined as string | undefined, scriptArgs: [] as string[], ini: [] as string[], prints: false, bad: undefined as string | undefined }
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    if (a === '--') {
+      // After inline code, `--` passes arguments to it; alone, the code comes from standard input.
+      if (out.code.length === 0 && !out.prints) out.bad = '--'
+      return out
+    }
+    if (!a.startsWith('-') || a === '-') {
+      if (a === '-') out.bad = '-'
+      else {
+        out.script = a
+        out.scriptArgs = args.slice(i + 1)
+      }
+      return out
+    }
+    const isLong = a.startsWith('--')
+    const name = isLong ? a.replace(/=.*$/s, '') : a.slice(0, 2)
+    const attached = isLong ? (a.includes('=') ? a.slice(a.indexOf('=') + 1) : undefined) : a.length > 2 ? a.slice(2) : undefined
+    if (!PHP_CLI_VALUED.has(name) && attached !== undefined) {
+      out.bad = a
+      return out
+    }
+    const value = PHP_CLI_VALUED.has(name) ? (attached ?? args[++i] ?? '') : ''
+    if (PHP_CODE.has(name)) out.code.push(value)
+    else if (name === '-d' || name === '--define') out.ini.push(value)
+    else if (name === '-f' || name === '--file') {
+      out.script = value
+      out.scriptArgs = args.slice(i + 1)
+      return out
+    } else if (PHP_PRINTS.has(name)) out.prints = true
+    else if (!PHP_NEUTRAL.has(name)) {
+      // -a (interactive), -c (an ini file), -S/-t (a web server), -z (an extension), -F (a file per line),
+      // -i (phpinfo: the environment), -s/-w (a file's source), and any option the guard does not know.
+      out.bad = a
+      return out
+    }
+  }
+  return out
+}
+
+/** The functions inline PHP may call in the dev container: each reads or prints, and none takes a callable, runs a program or reads a file. */
+const PHP_READ_CALLS = new Set([
+  'var_dump', 'print_r', 'var_export', 'json_encode', 'json_decode', 'serialize', 'extension_loaded', 'function_exists', 'class_exists', 'interface_exists',
+  'enum_exists', 'trait_exists', 'method_exists', 'property_exists', 'defined', 'constant', 'phpversion', 'php_ini_loaded_file', 'php_ini_scanned_files',
+  'ini_get', 'ini_get_all', 'get_cfg_var', 'get_loaded_extensions', 'get_extension_funcs', 'version_compare', 'zend_version', 'php_sapi_name', 'php_uname',
+  'count', 'array_keys', 'array_values', 'array_key_exists', 'in_array', 'implode', 'explode', 'sort', 'ksort', 'array_sum', 'max', 'min', 'round', 'intdiv',
+  'strlen', 'str_repeat', 'str_pad', 'strtolower', 'strtoupper', 'str_contains', 'str_starts_with', 'str_ends_with', 'trim', 'sprintf', 'printf', 'number_format',
+  'date', 'time', 'microtime', 'hrtime', 'memory_get_usage', 'memory_get_peak_usage', 'gc_status', 'opcache_get_status', 'opcache_get_configuration',
+  'getmypid', 'sys_get_temp_dir', 'is_callable', 'class_implements', 'get_class_methods', 'iterator_to_array', 'mb_strlen', 'random_int', 'bin2hex',
+  'random_bytes', 'hash', 'md5', 'sha1', 'crc32', 'password_hash', 'password_verify', 'array_flip', 'array_unique', 'array_slice', 'range', 'is_array',
+  'is_string', 'is_int', 'gettype', 'get_debug_type', 'floor', 'ceil', 'abs', 'pi', 'pow', 'sqrt',
+  // Language constructs and control words written with parentheses.
+  'echo', 'print', 'isset', 'empty', 'array', 'list', 'exit', 'die', 'if', 'elseif', 'while', 'for', 'foreach', 'switch', 'match', 'return', 'and', 'or', 'not',
+])
+
+/**
+ * Why inline PHP is refused in the dev container, or undefined: it may call only functions that read or
+ * print (`PHP_READ_CALLS`), with no variable (a variable function, `$$`), no backtick, no method or static
+ * call, no `new`, no call through a string or an expression (`'system'(…)`, `(…)(…)`), and no `include`,
+ * `require` or `eval`. Anything else may run, decode or write what the guard cannot read (fail closed).
+ */
+function phpCodeVerdictOf(code: string): string | undefined {
+  if (/\$|`|->|::|\bnew\b|\b(include|include_once|require|require_once|eval|goto|declare|__halt_compiler|function|fn)\b/i.test(code)) {
+    return 'runs inline code with a variable, a backtick, a method call, `new`, a closure, `include`/`require` or `eval`'
+  }
+  if (/[)'"\]]\s*\(/.test(code)) return 'runs inline code that calls through a string or an expression'
+  for (const m of code.matchAll(/([A-Za-z_\\][A-Za-z0-9_\\]*)\s*\(/g)) {
+    const name = (m[1] ?? '').replace(/^\\/, '').toLowerCase()
+    if (!PHP_READ_CALLS.has(name)) return `runs inline code that calls \`${name}()\`, which the guard does not read as only reading or printing`
+  }
+  return undefined
+}
+
+/**
+ * Why a `php` or `phpunit` command in the dev container is refused, or undefined. The container mounts
+ * the umbrella read-write (all of it but `.git` and `.claude`), and the host runs some of those files
+ * (`scripts/hooks/`, `bin/wfl`): PHP there runs the components' own tools and scripts, inline code that
+ * only reads, and PHPUnit with its reports under the component's `var/`.
+ */
+function containerPhpVerdictOf(words: string[], ctx: Ctx): string | undefined {
+  if (!ctx.isInContainer) return undefined
+  const cmd = commandWordsOf(words)
+  const name = basenameOf(cmd[0] ?? '')
+  if (name === 'phpunit') return phpunitVerdictOf(cmd.slice(1), ctx)
+  if (!/^php(\d[\d.]*)?$/.test(name) && name !== 'phpdbg') return undefined
+  const run = phpRunOf(cmd.slice(1))
+  const refuse = (why: string) => `\`${shown(cmd.slice(0, 3).join(' '))}\` ${why}: in the dev container PHP runs the components' own tools and scripts, never code the guard cannot read (fail closed). Run a composer script (\`composer tests\`), or the tool under \`vendor/bin/\`.`
+  if (run.bad !== undefined) return refuse(`passes \`${shown(run.bad)}\`, which loads code or settings, serves files, dumps the environment, or reads code from standard input`)
+  const ini = run.ini.find(v => !PHP_INI_SAFE.test(v))
+  if (ini !== undefined) return refuse(`sets \`-d ${shown(ini)}\`, an ini setting that can load or run code`)
+  for (const code of run.code) {
+    const why = phpCodeVerdictOf(code)
+    if (why !== undefined) return refuse(why)
+  }
+  if (run.script === undefined) return run.code.length > 0 || run.prints ? undefined : refuse('reads its code from standard input')
+  if (run.prints) return undefined
+  const path = isDynamic(run.script) ? undefined : absoluteOf(run.script, ctx)
+  // The image's own composer (`php /usr/bin/composer tests`) is composer, which its rules read; a composer.phar in the mount is a file like any other.
+  if (path === '/usr/bin/composer' || path === '/usr/local/bin/composer') return undefined
+  const root = ctx.guard.root
+  if (path === undefined || root === undefined || !holds(root, path) || !/\/(vendor\/bin|vendor\/[^/]+\/[^/]+\/bin|bin)\/[^/]+$/.test(path)) {
+    return refuse(`runs \`${shown(run.script)}\`, a file that is no component's tool (\`vendor/bin/…\`, \`bin/…\`)`)
+  }
+  return basenameOf(path) === 'phpunit' ? phpunitVerdictOf(run.scriptArgs, ctx) : undefined
+}
+
+/** The PHPUnit options that write a report or a cache to the file or folder they name. */
+const PHPUNIT_WRITES = new Set([
+  '--log-junit', '--log-teamcity', '--log-events-text', '--log-events-verbose-text', '--log-otr', '--testdox-html', '--testdox-text', '--coverage-clover',
+  '--coverage-cobertura', '--coverage-crap4j', '--coverage-html', '--coverage-php', '--coverage-xml', '--coverage-openclover', '--coverage-text',
+  '--generate-baseline', '--cache-directory', '--cache-result-file', '--coverage-cache',
+])
+
+/** The PHPUnit options that take a value the guard only skips (a filter, a group, a suite, a read). */
+const PHPUNIT_VALUED = new Set([
+  '--filter', '--exclude-filter', '--group', '--exclude-group', '--covers', '--uses', '--requires-php-extension', '--testsuite', '--exclude-testsuite',
+  '--test-suffix', '--extension', '--order-by', '--random-order-seed', '--columns', '--use-baseline', '--coverage-filter', '--colors',
+])
+
+/**
+ * Why a PHPUnit run in the dev container is refused, or undefined: its reports and caches land under
+ * the component's `var/`, its configuration and bootstrap are the component's own, and the tests it runs
+ * are in the component (`ctx.cwd`, the `docker exec -w` folder). `--migrate-configuration`,
+ * `--generate-configuration` and `--include-path` are refused.
+ */
+function phpunitVerdictOf(args: string[], ctx: Ctx): string | undefined {
+  const base = ctx.cwd
+  const refuse = (why: string) => `\`phpunit\` ${why}: PHPUnit in the dev container writes its reports under the component's \`var/\` and runs the component's own configuration and tests (fail closed). Run \`composer tests\`.`
+  const inComponent = (word: string) => {
+    const path = isDynamic(word) || base === undefined ? undefined : absoluteOf(word, ctx)
+    return path !== undefined && holds(base ?? '/', path) && !holds(`${base}/var`, path) ? path : undefined
+  }
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? ''
+    const isLong = a.startsWith('--')
+    const name = isLong ? a.replace(/=.*$/s, '') : a
+    const inline = isLong && a.includes('=') ? a.slice(a.indexOf('=') + 1) : undefined
+    if (name === '--migrate-configuration' || name === '--generate-configuration' || name === '--include-path') return refuse(`\`${name}\` writes a configuration or changes where PHP finds the files it includes`)
+    if (PHPUNIT_WRITES.has(name)) {
+      if (name === '--coverage-text' && inline === undefined) continue
+      const target = inline ?? args[++i] ?? ''
+      const path = isDynamic(target) || base === undefined ? undefined : absoluteOf(target, ctx)
+      if (path === undefined || !holds(`${base}/var`, path) || path === `${base}/var`) return refuse(`\`${name}\` writes \`${shown(target)}\`, which is not under the component's \`var/\``)
+    } else if (name === '-c' || name === '--configuration' || name === '--bootstrap') {
+      const value = inline ?? args[++i] ?? ''
+      const path = inComponent(value)
+      const isOwn = name === '--bootstrap' ? /\/(tests\/bootstrap\.php|vendor\/autoload\.php)$/.test(path ?? '') : /\/phpunit(\.dist)?\.xml(\.dist)?$/.test(path ?? '')
+      if (!isOwn) return refuse(`\`${name} ${shown(value)}\` loads a file that is not the component's own \`phpunit.xml\` or bootstrap`)
+    } else if (name === '-d' || /^-d./.test(a)) {
+      const value = a === '-d' ? (args[++i] ?? '') : a.slice(2)
+      if (!PHP_INI_SAFE.test(value)) return refuse(`\`-d ${shown(value)}\` sets an ini setting that can load or run code`)
+    } else if (PHPUNIT_VALUED.has(name)) {
+      if (inline === undefined) i++
+    } else if (!a.startsWith('-') && inComponent(a) === undefined) {
+      return refuse(`runs \`${shown(a)}\`, which is not a test in the component`)
+    }
+  }
   return undefined
 }
 
@@ -1884,6 +2132,10 @@ function readerExecVerdictOf(name: string, args: string[]): string | undefined {
 type GrepShape = {
   operands: string[]
   isRecursive: boolean
+  /** Whether it reads files it finds by walking folders, not only the files git tracks: `git grep` only with `--no-index` or `--untracked`. */
+  walksFiles: boolean
+  /** The indexes in its arguments of the patterns it searches for: text, never a path. */
+  patternAt: number[]
   /** Whether it reads hidden files (a dot in the path), and files the ignore rules skip; grep reads both. */
   readsHidden: boolean
   readsIgnored: boolean
@@ -1914,6 +2166,7 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
   const globs: string[] = []
   const patternFiles: string[] = []
   const patterns: string[] = []
+  const patternAt: number[] = []
   const excludes: string[] = []
   const excludeDirs: string[] = []
   let hasPattern = false
@@ -1933,7 +2186,10 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
       const name = a.replace(/=.*$/s, '')
       const value = a.includes('=') ? a.slice(a.indexOf('=') + 1) : GREP_LONG_VALUED.has(name) ? (args[++i] ?? '') : ''
       if (name === '--regexp' || name === '--file') hasPattern = true
-      if (name === '--regexp') patterns.push(value)
+      if (name === '--regexp') {
+        patterns.push(value)
+        patternAt.push(i)
+      }
       if (name === '--file') patternFiles.push(value)
       if (name === '--exclude' && family === 'grep') excludes.push(value)
       if (name === '--exclude-dir' && family === 'grep') excludeDirs.push(value)
@@ -1959,7 +2215,10 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
         if (valued.includes(c)) {
           const value = j + 1 < a.length ? a.slice(j + 1) : (args[++i] ?? '')
           if (c === 'e' || c === 'f') hasPattern = true
-          if (c === 'e') patterns.push(value)
+          if (c === 'e') {
+            patterns.push(value)
+            patternAt.push(i)
+          }
           if (c === 'f') patternFiles.push(value)
           if (c === 'd' && family === 'grep' && value === 'recurse') isRecursive = true
           if (c === 'g' && family === 'rg') globs.push(value)
@@ -1972,6 +2231,7 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
     if (!hasPattern) {
       hasPattern = true
       patterns.push(a)
+      patternAt.push(i)
     } else operands.push(a)
   }
   const positive = globs.filter(g => !g.startsWith('!'))
@@ -1983,13 +2243,71 @@ function grepShapeOf(family: string, args: string[]): GrepShape {
   const readsHidden = family === 'grep' || (family === 'git' ? gitAll : family === 'ag' ? unrestricted >= 1 || hidden : unrestricted >= 2 || hidden)
   const readsIgnored =
     family === 'grep' || (family === 'git' ? gitAll : family === 'ag' ? unrestricted >= 1 || noIgnore : unrestricted >= 1 || noIgnore || positive.length > 0)
-  return { operands, isRecursive, readsHidden, readsIgnored, globs: positive, patternFiles, patterns, excludes, excludeDirs }
+  const walksFiles = family === 'git' ? noIndex || hidden : isRecursive
+  return { operands, isRecursive, walksFiles, patternAt, readsHidden, readsIgnored, globs: positive, patternFiles, patterns, excludes, excludeDirs }
 }
+
+/**
+ * The first folder a file-walking search starts from (its operands, else the folder it runs in) that
+ * lies outside the umbrella, as written, or undefined. Out there it may take a file (`pathKindOf`),
+ * never a folder: a folder, a path that does not exist, a glob, a symlink that leaves the umbrella
+ * (`realPathOf`) or a word the guard cannot resolve is refused (fail closed).
+ */
+function outsideFolderOf(operands: string[], ctx: Ctx): string | undefined {
+  const root = ctx.guard.root
+  if (root === undefined) return undefined
+  const roots = operands.length === 0 ? [ctx.cwd ?? DYNAMIC] : operands
+  for (const word of roots) {
+    if (word === '-' || word === PROCESS_INPUT) continue
+    if (/[\u{E000}\u{E002}\u{E007}]/u.test(word)) return word
+    // A component name from the umbrella's own list is one folder name.
+    const plain = word.replaceAll(COMPONENT_VALUE, 'component')
+    const cut = plain.search(/[*?[]/)
+    if (cut !== -1 && /(^|\/)\.\.(\/|$)/.test(plain.slice(cut))) return word
+    const path = absoluteOf(cut === -1 ? plain : plain.slice(0, cut) || '.', ctx)
+    if (path === undefined) return word
+    const real = ctx.guard.realPathOf?.(path) ?? path
+    if (holds(root, path) && holds(root, real)) continue
+    if (cut === -1 && holds(root, path) === false && ctx.guard.pathKindOf?.(path) === 'file') continue
+    return word
+  }
+  return undefined
+}
+
+/**
+ * Why a file-walking search by a blind agent (one with a `readScope`) reaches a release audit's run
+ * files, or undefined: a search inside `project_system/Audits/` or `.scratch/`, or one that reads
+ * git-ignored files (those folders are) from a folder that holds them.
+ */
+function blindFolderOf(shape: GrepShape, ctx: Ctx): string | undefined {
+  const scope = ctx.guard.readScope
+  const root = ctx.guard.root
+  if (scope === undefined || root === undefined) return undefined
+  const roots = shape.operands.length === 0 ? [ctx.cwd ?? root] : shape.operands.map(w => absoluteOf(w, ctx) ?? root)
+  for (const folder of roots) {
+    const own = scope(folder)
+    if (own !== undefined) return own
+    const area = BLIND_AREAS.map(a => `${root}/${a}`).find(a => holds(a, folder) || (shape.readsIgnored && holds(folder, a)))
+    if (area !== undefined) {
+      return `a search over \`${folder}\` reaches \`${area}\`, which holds release-audit run files (candidates, verdicts, ledgers, issues) this blind agent never reads: search the code itself (its \`src/\` and \`tests/\`), without reading git-ignored files.`
+    }
+  }
+  return undefined
+}
+
+/** The umbrella folders that hold a release audit's run files, all git-ignored. */
+const BLIND_AREAS = ['project_system/Audits', '.scratch']
 
 /** Why a recursive grep-family read reaches a secret file, or undefined; the refusal names the safe spelling. */
 function recursiveSecretOf(name: string, args: string[], ctx: Ctx): string | undefined {
   const family = grepFamilyOf(name)
   const shape = grepShapeOf(family, args)
+  const outside = shape.walksFiles ? outsideFolderOf(shape.operands, ctx) : undefined
+  if (outside !== undefined) {
+    return `a recursive \`${name}\` over \`${outside}\`, outside the umbrella (or a folder the guard cannot resolve), reads every file it walks, secrets included: credential stores there (\`~/.config/gh/hosts.yml\`, \`~/.aws/credentials\`) are neither hidden nor git-ignored, so the guard cannot vet the read (fail closed). Search one file by name, or search inside the umbrella.`
+  }
+  const blind = shape.walksFiles ? blindFolderOf(shape, ctx) : undefined
+  if (blind !== undefined) return blind
   if (!shape.isRecursive || (!shape.readsHidden && !shape.readsIgnored)) return undefined
   const matches = (glob: string, text: string) => globRegexOf(glob, true).test(text)
   const isNamed = (file: string) => (shape.globs.length === 0 || shape.globs.some(g => matches(g, file))) && !shape.excludes.some(g => matches(g, file))
@@ -2306,8 +2624,12 @@ function redirectionsOf(words: string[]): { operator: string; target: string }[]
   return out
 }
 
-/** Whether a redirection writes its target: `>`, `>>`, `>|`, `&>`, `<>`, and `>&` to a file rather than a descriptor. */
-const writesTarget = (r: { operator: string; target: string }) => /[>]|<>/.test(r.operator) && !(/>&$/.test(r.operator) && /^(\d+|-)$/.test(r.target))
+/**
+ * Whether a redirection writes its target: `>`, `>>`, `>|`, `&>`, `<>`, and `>&` to a file rather than
+ * a descriptor. A device (`2>/dev/null`, `>/dev/stderr`) is no file: a redirection there writes none.
+ */
+const writesTarget = (r: { operator: string; target: string }) =>
+  /[>]|<>/.test(r.operator) && !(/>&$/.test(r.operator) && /^(\d+|-)$/.test(r.target)) && !DEVICE.test(r.target)
 
 /** Whether a redirection reads its target as a file: `<`, `<>`, never a heredoc, a here-string or `<&`. */
 const readsTarget = (r: { operator: string; target: string }) => /^\d*(<|<>)$/.test(r.operator)
@@ -2440,6 +2762,59 @@ function searchPatternsOf(words: string[]): string[] {
   return GREPS.has(name) ? grepShapeOf(grepFamilyOf(name), cmd.slice(1)).patterns : []
 }
 
+/** The options whose value filters file names, by command: text, never a path to read. */
+const FILTER_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
+  find: new Set(['-name', '-iname', '-path', '-ipath', '-wholename', '-iwholename', '-regex', '-iregex', '-lname', '-ilname']),
+  grep: new Set(['--include', '--exclude', '--exclude-dir']),
+  rg: new Set(['-g', '--glob', '--iglob']),
+  ag: new Set(['-G', '--file-search-regex', '--ignore', '--ignore-dir']),
+  git: new Set(['-S', '-G', '--grep', '--author', '--committer']),
+}
+
+/** The `git` subcommands that search history (`-S`, `-G`, `--grep`): their filters are text. */
+const GIT_HISTORY = new Set(['log', 'show', 'whatchanged', 'shortlog', 'rev-list'])
+
+/**
+ * The words that filter file names (`find -name`, `rg -g`, `grep --exclude-dir`) or search history
+ * (`git log -S|-G|--grep`): text, never a path to read. A file-name filter counts only where the command
+ * starts away from the pane's token folder: under the home folder a filter that names it would list the
+ * token, whose file name is the token.
+ */
+function filterPatternsOf(words: string[], ctx: Ctx): string[] {
+  const cmd = commandWordsOf(words)
+  const name = basenameOf(cmd[0] ?? '')
+  const args = cmd.slice(1)
+  const family = name === 'find' ? 'find' : name === 'git' ? (GIT_HISTORY.has(gitSubOf(args) ?? '') ? 'git' : undefined) : GREPS.has(name) ? grepFamilyOf(name) : undefined
+  const options = family === undefined ? undefined : FILTER_OPTIONS[family]
+  if (family === undefined || options === undefined) return []
+  if (family !== 'git' && !startsAwayFromToken(family, args, ctx)) return []
+  const out: string[] = []
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k] ?? ''
+    if (options.has(a)) out.push(args[++k] ?? '')
+    else if ([...options].some(o => o.startsWith('--') && a.startsWith(`${o}=`)) || (family === 'git' && /^-[SG]./.test(a))) out.push(a)
+  }
+  return out
+}
+
+/** Whether every folder a `find` or a file-walking search starts from lies away from the pane's token folder (neither it nor a folder above it). */
+function startsAwayFromToken(family: string, args: string[], ctx: Ctx): boolean {
+  const home = ctx.guard.home
+  if (home === undefined) return false
+  const token = `${home}/${SIGN_TOKEN_DIR}`
+  let starts: string[]
+  if (family === 'find') {
+    const first = args.findIndex(a => /^[-(!]/.test(a) && !['-H', '-L', '-P'].includes(a))
+    starts = args.slice(0, first === -1 ? args.length : first).filter(a => !['-H', '-L', '-P'].includes(a))
+  } else starts = grepShapeOf(family, args).operands
+  if (starts.length === 0) starts = ['.']
+  return starts.every(w => {
+    const path = isDynamic(w) || isGlob(w) ? undefined : absoluteOf(w, ctx)
+    const real = path === undefined ? undefined : (ctx.guard.realPathOf?.(path) ?? path)
+    return real !== undefined && !holds(real, token) && !holds(token, real)
+  })
+}
+
 /** The grep family a command's options follow. */
 const grepFamilyOf = (name: string) => (name === 'git' ? 'git' : name === 'rg' || name === 'ugrep' ? 'rg' : name === 'ag' || name === 'ack' ? 'ag' : 'grep')
 
@@ -2450,8 +2825,9 @@ function auditVerdictOf(words: string[], ctx: Ctx): string | undefined {
     return "`WFL_AUDIT_SIGNER` marks the cockpit's own /audit pane, the maintainer's way to record a decision: Claude never sets it."
   }
   if (reachesSignScript(words)) return SIGN_REFUSAL
-  // Setting the pane's variables, or naming its folder, is refused; a search for their names is not.
-  const patterns = new Set(searchPatternsOf(words))
+  // Setting the pane's variables, or naming its folder, is refused; a search for their names is not,
+  // nor a file-name filter (`find -name`, `rg -g`, `--exclude-dir`) where the search cannot reach the folder.
+  const patterns = new Set([...searchPatternsOf(words), ...filterPatternsOf(words, ctx)])
   if (words.some(w => /^WFL_AUDIT_SIGN\w*=/.test(w) || (!patterns.has(w) && (TOKEN_SPELLING.test(w) || globReachesToken(w, ctx))))) return TOKEN_REFUSAL
   const code = words.findIndex(w => INLINE_CODE.test(basenameOf(w)))
   if (code !== -1) {
@@ -2518,10 +2894,13 @@ function gitSecretOf(args: string[], ctx: Ctx): string | undefined {
     }
   }
   if (!GIT_READERS.has(sub)) return undefined
-  const rest = args.slice(args.indexOf(sub) + 1)
-  const secret = rest.find(isSecretPath)
+  const at = args.indexOf(sub)
+  const rest = args.slice(at + 1)
+  // A `git grep` pattern is text, never a path: `git grep -n .env -- '*.md'` searches for the word.
+  const patternAt = new Set(sub === 'grep' ? grepShapeOf('git', rest).patternAt : [])
+  const secret = rest.find((a, k) => !patternAt.has(k) && isSecretPath(a))
   if (secret !== undefined) return secretRefusal(secret)
-  return sub === 'grep' ? recursiveSecretOf('git', rest, ctx) : undefined
+  return sub === 'grep' ? recursiveSecretOf('git', rest, { ...ctx, cwd: gitFolderOf(args.slice(0, at), ctx) }) : undefined
 }
 
 /** The commands `find -exec`, `-execdir`, `-ok` and `-okdir` run, with `{}` as a word the guard cannot read. */
@@ -2874,9 +3253,14 @@ function composerVerdictOf(words: string[], args: string[], ctx: Ctx): string | 
   if (script === undefined) return undefined
   if (isDynamic(script)) return unknown(script)
   if (ctx.guard.writeScope !== undefined && FORMATTING_SCRIPTS.has(script)) return CONFINED_FORMAT
+  // Composer appends the words after `--` to each command the script runs (`composer tests -- --filter X`).
+  const extra = end > i && end < args.length ? args.slice(end + 1) : []
   const table = folder === undefined ? undefined : ctx.guard.composerScripts?.(folder)
-  if (table === undefined || !Object.hasOwn(table, script)) return DOCUMENTED_SCRIPTS.has(script) ? undefined : unknown(script)
-  return composerScriptVerdictOf(script, table, { ...ctx, cwd: folder }, new Set())
+  if (table === undefined || !Object.hasOwn(table, script)) {
+    if (!DOCUMENTED_SCRIPTS.has(script)) return unknown(script)
+    return extra.length === 0 ? undefined : `\`composer ${shown(script)} -- ${shown(extra.join(' '))}\` hands arguments to a script whose commands the guard cannot read here (no readable \`composer.json\`): run it without them (fail closed).`
+  }
+  return composerScriptVerdictOf(script, table, { ...ctx, cwd: folder }, new Set(), extra)
 }
 
 /** The `composer` commands that rewrite `composer.json`, the lock file or `vendor/`: a confined agent runs none. */
@@ -2899,6 +3283,157 @@ function composerConfigVerdictOf(rest: string[]): string | undefined {
   return `\`composer config ${shown(rest.join(' '))}\` writes Composer's configuration (a script, a repository, a plugin, a folder): a script written there runs behind the next \`composer <name>\`. It reads only (\`composer config --list\`, \`composer config <key>\`); change \`composer.json\` with the Edit tool, or ask the person.`
 }
 
+/** The commands every agent held to an allow-list may run: each reads or prints, and writes only through a redirection its write scope checks. */
+const READ_ONLY_COMMANDS = new Set([
+  'rg', 'grep', 'egrep', 'fgrep', 'cat', 'head', 'tail', 'wc', 'ls', 'nl', 'cut', 'tr', 'sort', 'uniq', 'diff', 'cmp', 'comm', 'jq', 'sed', 'find',
+  'stat', 'basename', 'dirname', 'realpath', 'readlink', 'pwd', 'echo', 'printf', 'true', 'false', 'test', '[', '[[', ']]', 'date', 'column', 'tree', 'file', 'du', 'for',
+])
+
+/**
+ * The words, by command, that make a reading command run a program or write a file, or read files no
+ * word names (a folder walked by `diff -r`, names piped to `--files0-from`, a jq module): the read scope
+ * of a blind agent checks only the files its words name.
+ */
+const READ_ONLY_REFUSED: Readonly<Record<string, RegExp>> = {
+  sed: /^(-[^-]*i|--in-place)/,
+  find: /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/,
+  sort: /^(-[^-]*o|--output|--compress-program|--files0-from)/,
+  wc: /^--files0-from/,
+  du: /^--files0-from/,
+  diff: /^(-[^-]*r|--recursive)/,
+  jq: /^(-L|--library-path)|(^|[^\w.])(import|include)\b/,
+  tree: /^-o$/,
+  file: /^(-[^-]*C|--compile)/,
+  rg: /^--pre/,
+}
+
+/** The git subcommands an agent held to an allow-list may run: each reads. */
+const READ_ONLY_GIT = new Set(['log', 'show', 'diff', 'status', 'grep', 'blame', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'describe', 'merge-base', 'shortlog', 'name-rev', 'rev-list', 'for-each-ref', 'show-ref', 'whatchanged'])
+
+/** The git words that run a program, write a file, change git's configuration for one command, or read the working tree's folders outside git (`--no-index`). */
+const READ_ONLY_GIT_REFUSED = /^(-c|--config-env|--exec-path|--git-dir|--work-tree|--output|--ext-diff|-O|--open-files-in-pager|--upload-pack|--no-index)(=|$)|^-O./
+
+/** The composer scripts an agent with the container entry may run there: the gate checks that only read (and PHPUnit, whose reports land in `var/`). */
+const READ_ONLY_SCRIPTS = new Set(['tests', 'phpunit', 'linter', 'analyzer', 'guard', 'igor'])
+
+/**
+ * Why a command is refused for an agent held to an allow-list (`GuardContext.allowList`), or undefined:
+ * every simple command it runs must be a reading one (`READ_ONLY_COMMANDS` without the words that make one
+ * write or run a program, `git log|show|diff|…`, its own `wfl` commands), or, for an agent with the
+ * container entry, `docker exec -w /waffle-commons/<component> waffle-dev` running a gate check. Wrappers,
+ * shells, interpreters and variables set for a command are refused (fail closed).
+ */
+function allowListVerdictOf(words: string[], ctx: Ctx): string | undefined {
+  const allow = ctx.guard.allowList
+  if (allow === undefined) return undefined
+  const plain = withoutRedirections(words)
+  let i = 0
+  while (i < plain.length && RESERVED.has(plain[i] ?? '')) i++
+  if (i >= plain.length) return undefined
+  const refuse = (what: string) =>
+    `${allow.agent} runs only commands that read (rg, grep, cat, head, tail, sed -n, jq, ls, find, wc, git log|show|diff|…, ${['wfl audit:status', ...allow.wfl.filter(w => w !== 'audit:status').map(w => `wfl ${w}`)].join(', ')}${allow.container ? ', and the gate checks in the dev container' : ''}): \`${shown(what)}\` is none of them (its agent file; fail closed).`
+  while (i < plain.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(plain[i] ?? '')) {
+    if (!(ctx.isInContainer && /^XDEBUG_MODE=/.test(plain[i] ?? ''))) return refuse(plain[i] ?? '')
+    i++
+  }
+  const cmd = plain.slice(i)
+  const head = cmd[0] ?? ''
+  const args = cmd.slice(1)
+  const name = basenameOf(head)
+  if (isDynamic(head)) return refuse(head)
+  const readVerdict = () => {
+    const refused = READ_ONLY_REFUSED[name]
+    const bad = refused === undefined ? undefined : args.find(a => refused.test(a))
+    return bad === undefined ? undefined : refuse(`${name} ${bad}`)
+  }
+  if (ctx.isInContainer) {
+    // In the container every such agent reads (`docker exec waffle-dev cat …`); only the container entry runs the gate checks.
+    if (!head.includes('/') && READ_ONLY_COMMANDS.has(name)) return readVerdict()
+    if (!allow.container) return refuse(cmd.join(' '))
+    const isTool = (tool: string) => head === tool || head === `vendor/bin/${tool}` || (ctx.cwd !== undefined && absoluteOf(head, ctx) === `${ctx.cwd}/vendor/bin/${tool}`)
+    if (name === 'composer' && head === 'composer') {
+      const sub = args.find(a => !a.startsWith('-'))
+      const script = sub === 'run-script' || sub === 'run' ? args.slice(args.indexOf(sub) + 1).find(a => !a.startsWith('-')) : sub
+      return script !== undefined && READ_ONLY_SCRIPTS.has(script) && args.every(a => !/^(-d|--working-dir)/.test(a)) ? undefined : refuse(cmd.join(' '))
+    }
+    if (isTool('phpunit') || (head === 'php' && /(^|\/)vendor\/bin\/phpunit$/.test(args.find(a => !a.startsWith('-')) ?? ''))) return undefined
+    if (isTool('mago')) return ['lint', 'analyze', 'guard'].includes(args.find(a => !a.startsWith('-')) ?? '') && !args.includes('--fix') ? undefined : refuse(cmd.join(' '))
+    if (isTool('igor-php')) return args.every(a => a === '.' || /^--(format|no-ansi|ansi)(=|$)/.test(a)) ? undefined : refuse(cmd.join(' '))
+    return refuse(cmd.join(' '))
+  }
+  if (name === 'wfl' && (head === 'wfl' || (ctx.guard.root !== undefined && absoluteOf(head, ctx) === `${ctx.guard.root}/bin/wfl`))) {
+    return allow.wfl.includes(args[0] ?? '') ? undefined : refuse(`wfl ${args[0] ?? ''}`)
+  }
+  if (name === 'git' && head === 'git') {
+    if (args.some(a => READ_ONLY_GIT_REFUSED.test(a))) return refuse(cmd.join(' '))
+    return READ_ONLY_GIT.has(gitSubOf(args) ?? '') ? undefined : refuse(`git ${gitSubOf(args) ?? ''}`)
+  }
+  if (name === 'docker' && head === 'docker') {
+    // Only `docker exec [-i] [-t] [-w /waffle-commons[/<component>]] waffle-dev …`: the command it runs there is read on its own.
+    let k = 1
+    let workdir = '/waffle-commons'
+    while (args[0] === 'exec' && k < args.length && (args[k] ?? '').startsWith('-')) {
+      const option = args[k] ?? ''
+      if (option === '-w' || option === '--workdir') {
+        workdir = args[k + 1] ?? ''
+        k += 2
+      } else if (option.startsWith('--workdir=')) {
+        workdir = option.slice('--workdir='.length)
+        k++
+      } else if (/^(-(i|t|it|ti)|--interactive|--tty)$/.test(option)) k++
+      else return refuse(cmd.slice(0, k + 2).join(' '))
+    }
+    const isDev = args[0] === 'exec' && args[k] === 'waffle-dev' && /^\/waffle-commons(\/[a-z][a-z0-9-]*)?$/.test(workdir)
+    return isDev ? undefined : refuse(cmd.slice(0, k + 2).join(' '))
+  }
+  if (head.includes('/') || !READ_ONLY_COMMANDS.has(name)) return refuse(head)
+  return readVerdict()
+}
+
+/**
+ * Why a command reads a file a blind agent may not (`GuardContext.readScope`), or undefined: a word that
+ * names one, or a glob or an expansion that may reach one (fail closed). A file-walking search is read by
+ * `blindFolderOf`.
+ */
+function readScopeVerdictOf(words: string[], ctx: Ctx): string | undefined {
+  const scope = ctx.guard.readScope
+  const root = ctx.guard.root
+  if (scope === undefined || root === undefined) return undefined
+  const areas = BLIND_AREAS.map(a => `${root}/${a}`)
+  // A sed script's `r`/`R` reads a file its words do not name as one.
+  const cmd = commandWordsOf(words)
+  const name = basenameOf(cmd[0] ?? '')
+  const sedReads = name === 'sed' || name === 'gsed' ? (sedScriptsOf(cmd.slice(1)) ?? []).flatMap(script => sedEffectsOf(script).reads) : []
+  for (const read of sedReads) {
+    const path = absoluteOf(read, ctx)
+    const refusal = path === undefined ? `\`${shown(read)}\`: a sed script reads a file the guard cannot resolve (fail closed).` : scope(path)
+    if (refusal !== undefined) return refusal
+  }
+  for (let k = 0; k < words.length; k++) {
+    const raw = words[k] ?? ''
+    if (raw.startsWith(REDIRECT)) {
+      // A redirection's target is written, not read (`> verdicts/x.md`): the write scope checks it.
+      if (writesTarget({ operator: raw.slice(REDIRECT.length).replace(/^\d+/, ''), target: words[k + 1] ?? '' })) k++
+      continue
+    }
+    const word = raw.replace(/^--?[A-Za-z][\w-]*=/, '')
+    if (word === '' || word.startsWith('-')) continue
+    const cut = word.search(/[\u{E000}-\u{E00F}*?[]/u)
+    const path = absoluteOf(cut === -1 ? word : word.slice(0, cut) || '.', ctx)
+    if (path === undefined) continue
+    if (cut !== -1) {
+      // A glob or an expansion reaches the run files from inside an area, or from above one when it descends.
+      const rest = word.slice(cut)
+      const reaches = areas.some(area => holds(area, path) || (holds(path, area) && (rest.includes('/') || isUnknown(rest))))
+      if (reaches) return `\`${shown(raw)}\` may name a release audit's run file this blind agent never reads (candidates, verdicts, ledgers, issues): name the file, outside those folders.`
+      continue
+    }
+    const refusal = scope(path)
+    if (refusal !== undefined) return refusal
+  }
+  return undefined
+}
+
 /** The PHP callables a composer script may name: Composer's own, which run no command. */
 const COMPOSER_CALLABLES = new Set(['Composer\\Config::disableProcessTimeout'])
 
@@ -2908,23 +3443,25 @@ const COMPOSER_CALLABLES = new Set(['Composer\\Config::disableProcessTimeout'])
  * (a cycle fails closed), `@php …` and `@composer …` the command, a line a command in the container;
  * `@putenv` and a PHP callable other than Composer's own fail closed.
  */
-function composerScriptVerdictOf(script: string, table: Readonly<Record<string, readonly string[] | null>>, ctx: Ctx, seen: Set<string>): string | undefined {
+function composerScriptVerdictOf(script: string, table: Readonly<Record<string, readonly string[] | null>>, ctx: Ctx, seen: Set<string>, extra: string[] = []): string | undefined {
   const refuse = (why: string) => `\`composer ${shown(script)}\` ${why}: the guard runs a script only when it reads what it runs (fail closed). Run the commands directly.`
   if (seen.has(script)) return refuse('names itself through another script')
   if (seen.size > 32) return TOO_DEEP
+  if (extra.some(isDynamic)) return refuse('hands it arguments the guard cannot read')
   const body = Object.hasOwn(table, script) ? table[script] : undefined
   if (body === undefined) return refuse('names a script `composer.json` does not declare')
   if (body === null) return refuse("has a body that is not the git-tracked one (changed, untracked, or not a list of command lines)")
   const next = new Set([...seen, script])
+  const tail = extra.length === 0 ? '' : ` ${extra.map(quoted).join(' ')}`
   for (const entry of body) {
     const line = entry.trim()
     let verdict: string | undefined
-    if (/^@php(\s|$)/.test(line)) verdict = verdictOfLine(`php${line.slice(4)}`, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
-    else if (/^@composer(\s|$)/.test(line)) verdict = verdictOfLine(`composer${line.slice(9)}`, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
+    if (/^@php(\s|$)/.test(line)) verdict = verdictOfLine(`php${line.slice(4)}${tail}`, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
+    else if (/^@composer(\s|$)/.test(line)) verdict = verdictOfLine(`composer${line.slice(9)}${tail}`, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
     else if (/^@putenv(\s|$)/.test(line)) verdict = refuse(`sets a variable (\`${shown(line)}\`) for the commands after it`)
-    else if (line.startsWith('@')) verdict = composerScriptVerdictOf(line.slice(1).split(/\s/)[0] ?? '', table, ctx, next)
+    else if (line.startsWith('@')) verdict = composerScriptVerdictOf(line.slice(1).split(/\s/)[0] ?? '', table, ctx, next, extra)
     else if (/^\\?[A-Za-z_][\w\\]*::\w+$/.test(line)) verdict = COMPOSER_CALLABLES.has(line.replace(/^\\/, '')) ? undefined : refuse(`calls PHP code (\`${shown(line)}\`)`)
-    else verdict = ctx.depth > 3 ? TOO_DEEP : verdictOfLine(line, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
+    else verdict = ctx.depth > 3 ? TOO_DEEP : verdictOfLine(`${line}${tail}`, { ...ctx, depth: ctx.depth + 1, isInContainer: true })
     if (verdict !== undefined) return verdict
   }
   return undefined
@@ -3006,6 +3543,31 @@ export function gitFoldersOf(command: string, root: string): string[] {
     if (word !== '' && !word.startsWith('~')) folders.add(word.startsWith('/') ? word : `${root}/${word}`)
   }
   return [...folders]
+}
+
+/**
+ * The folders and files the file-walking searches of a command line start from (`rg x a b`, `grep -r x`,
+ * `git grep --no-index x`), absolute and normalized: the hook looks each up on the host (`pathKindOf`, and
+ * where it really is, `realPathOf`) before the verdict. At most 32.
+ */
+export function searchRootsOf(command: string, root: string, home: string | undefined): string[] {
+  if (!/\b(rg|grep|egrep|fgrep|ggrep|zgrep|ag|ack|ugrep)\b/.test(command)) return []
+  const ctx: Ctx = { depth: 0, isInContainer: false, isStrict: true, releaseTag: '', guard: { root, home }, cwd: root, via: undefined }
+  const out = new Set<string>()
+  // Read as the verdict reads it: a variable set earlier on the line (`G=/abs; rg x $G/a.md`) resolved.
+  for (const words of simpleCommandsOf(resolvedAssignments(withoutHeredocBodies(command)))) {
+    const cmd = commandWordsOf(words)
+    const name = basenameOf(cmd[0] ?? '')
+    const args = cmd.slice(1)
+    const sub = name === 'git' ? gitSubOf(args) : undefined
+    const shape = GREPS.has(name) ? grepShapeOf(grepFamilyOf(name), args) : sub === 'grep' ? grepShapeOf('git', args.slice(args.indexOf('grep') + 1)) : undefined
+    if (shape === undefined || !shape.walksFiles) continue
+    for (const word of shape.operands) {
+      const path = isDynamic(word) || isGlob(word) ? undefined : absoluteOf(word, ctx)
+      if (path !== undefined) out.add(path)
+    }
+  }
+  return [...out].slice(0, 32)
 }
 
 /** Why a confined agent's formatter is refused. */
@@ -3505,6 +4067,16 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
   if (words[0] === SECRET_EXPANSION) {
     return `\`$${words[1] ?? ''}\` expands a variable whose name says it holds a secret: Claude never reads one, whatever the command does with it. Ask the person for the one value needed.`
   }
+
+  if (words[0] === UNREAD_GROUP) {
+    return `\`${words[1] ?? '('}\`: zsh reads an unquoted \`(\` inside a word or opening an argument as a glob group or as glob qualifiers, which keep the word only when a file of that name exists (\`(.)\`, \`(N)\`), rewrite it (\`(:s/a/b/)\`) or run code (\`(e:…:)\`). The guard cannot read this one exactly, so it refuses the line (fail closed). Quote the parentheses, or spell the word plainly.`
+  }
+
+  const allowed = allowListVerdictOf(words, ctx) ?? readScopeVerdictOf(words, ctx)
+  if (allowed !== undefined) return allowed
+
+  const php = containerPhpVerdictOf(words, ctx)
+  if (php !== undefined) return php
 
   const configVariable = gitConfigVariableOf(words)
   if (configVariable !== undefined) return gitConfigRefusal(shown(configVariable), ctx.releaseTag)

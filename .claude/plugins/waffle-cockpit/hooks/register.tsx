@@ -34,8 +34,21 @@ import {
   withGreen,
   withRecords,
 } from './evidence'
-import { AUDIT_AGENTS, agentTypeOf, auditWriteVerdictOf, UNKNOWN_AGENT_REFUSAL } from './agents'
-import { composerFoldersOf, composerScriptTableOf, gitFoldersOf, isGhConfigPath, isGitConfigPath, isGitHookPath, isGitRefPath, isSecretPath, isSignTokenPath, SIGN_TOKEN_DIR, verdictOf } from './guard'
+import { AUDIT_AGENTS, agentAllowListOf, agentTypeOf, auditWriteVerdictOf, blindReadVerdictOf, isBlindAgent, UNKNOWN_AGENT_REFUSAL } from './agents'
+import {
+  composerFoldersOf,
+  composerScriptTableOf,
+  gitFoldersOf,
+  isGhConfigPath,
+  isGitConfigPath,
+  isGitHookPath,
+  isGitRefPath,
+  isSecretPath,
+  isSignTokenPath,
+  searchRootsOf,
+  SIGN_TOKEN_DIR,
+  verdictOf,
+} from './guard'
 import type { GuardContext } from './guard'
 import {
   backgrounded,
@@ -96,6 +109,7 @@ const TOOL_DOD = `mcp__${PLUGIN}__dod`
 const TOOL_XREF = `mcp__${PLUGIN}__xref`
 const TOOL_GAPS = `mcp__${PLUGIN}__coverage_gaps`
 const TOOL_HISTORY = `mcp__${PLUGIN}__dod_history`
+const TOOL_PROBE = `mcp__${PLUGIN}__guard_probe`
 
 const status = atom({ plugin: 'waffle-cockpit', key: 'status' } as const, null)
 const session = atom({ plugin: 'waffle-cockpit', key: 'session' } as const, null)
@@ -256,6 +270,52 @@ async function realPathsFor($: EngineInterface, command: string, root: string): 
     }),
   )
   return path => table.get(path)
+}
+
+/**
+ * What each folder or file a command's file-walking searches start from is on the host, and where it
+ * really is (links followed): a search may take a file outside the umbrella, never a folder, and a
+ * link that leaves the umbrella counts as outside. A path not looked up, or not there, is unknown.
+ */
+async function searchPathsFor($: EngineInterface, command: string, root: string, home: string | undefined): Promise<{ kindOf: (path: string) => 'file' | 'dir' | 'other' | undefined; realOf: (path: string) => string | undefined }> {
+  const kinds = new Map<string, 'file' | 'dir' | 'other'>()
+  const reals = new Map<string, string>()
+  await Promise.all(
+    searchRootsOf(command, root, home).map(async path => {
+      const stat = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
+      if (stat === undefined || stat.realPath === undefined) return
+      kinds.set(path, stat.kind)
+      reals.set(path, stat.realPath.replace(/\/+$/, '') || '/')
+    }),
+  )
+  return { kindOf: path => kinds.get(path), realOf: path => reals.get(path) }
+}
+
+/** The guard context a subagent of this type runs its shell under: its write scope, its allow-list, its read scope; none on the main loop. */
+function agentContextOf(agentId: string | undefined, type: string | undefined, root: string): Pick<GuardContext, 'writeScope' | 'allowList' | 'readScope'> {
+  if (agentId === undefined) return {}
+  // An agent whose type cannot be told writes nowhere, reads as a blind verifier does, and runs only reading commands (fail closed).
+  const writeScope = type === undefined ? () => UNKNOWN_AGENT_REFUSAL : AUDIT_AGENTS.has(agentTypeOf(type)) ? (path: string) => auditWriteVerdictOf(type, path, root) : undefined
+  const allowList = type === undefined ? { agent: 'an agent whose type the cockpit cannot tell', wfl: ['audit:status'], container: false } : agentAllowListOf(type)
+  return { writeScope, allowList, readScope: isBlindAgent(type) ? (path: string) => blindReadVerdictOf(type, path, root) : undefined }
+}
+
+/** The verdict the Bash guard gives a command from the main loop (`agentId` undefined) or from a subagent of a type: refusal text, or undefined to let it through. */
+async function bashVerdictOf($: EngineInterface, command: string, root: string, agentId: string | undefined, type: string | undefined): Promise<string | undefined> {
+  const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
+  const composerScripts = await composerScriptsFor($, command, root).catch(() => () => undefined)
+  const umbrellaBranch = await umbrellaBranchOf($, command, root).catch(ignoreFailure)
+  const gitReal = await realPathsFor($, command, root).catch(() => () => undefined)
+  const search = await searchPathsFor($, command, root, context.home).catch(() => ({ kindOf: () => undefined, realOf: () => undefined }))
+  const realPathOf = (path: string) => gitReal(path) ?? search.realOf(path)
+  return verdictOf(command, 0, false, local.options.guard === 'strict', local.options.releaseTag, {
+    ...context,
+    ...agentContextOf(agentId, type, root),
+    composerScripts,
+    umbrellaBranch,
+    realPathOf,
+    pathKindOf: search.kindOf,
+  })
 }
 
 const GIT_CONFIG_REFUSAL =
@@ -867,6 +927,19 @@ async function registerTools($: EngineInterface): Promise<void> {
     description: 'The last wfl dod verdict per component (pass/fail, age, coverage, failed gates), kept across sessions, and which components were edited since their last green run.',
     inputSchema: { type: 'object', properties: {} },
   })
+  await $.tool.register({
+    name: 'guard_probe',
+    description:
+      "Ask the cockpit's guard what it would do with a Bash command, or with a path the Read tool would open, WITHOUT running anything: as the main loop, or as a subagent of a given type (finding-verifier, owasp-finder, modernization-finder, audit-triager, general-purpose, …). Returns allowed or refused, with the reason. Use it to test a guard rule or a fix empirically.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'The Bash command line to judge.' },
+        path: { type: 'string', description: 'Instead of a command: an absolute path the Read tool would open.' },
+        agent: { type: 'string', description: 'The subagent type to judge it for; omit for the main loop.' },
+      },
+    },
+  })
 }
 
 /**
@@ -949,19 +1022,15 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const root = await rootOf($)
-    const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
     if (root !== undefined) {
-      // A subagent the cockpit confines writes through the shell only where its Write may; one whose type cannot be told, nowhere.
+      // A subagent the cockpit confines writes through the shell only where its Write may, runs only its
+      // allow-list, and (the blind verifier) reads none of the audit's run files; one whose type cannot be told, the strictest.
       const type = e.agentId === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
-      const writeScope =
-        e.agentId === undefined ? undefined : type === undefined ? () => UNKNOWN_AGENT_REFUSAL : AUDIT_AGENTS.has(agentTypeOf(type)) ? (path: string) => auditWriteVerdictOf(type, path, root) : undefined
-      const composerScripts = await composerScriptsFor($, e.command, root).catch(() => () => undefined)
-      const umbrellaBranch = await umbrellaBranchOf($, e.command, root).catch(ignoreFailure)
-      const realPathOf = await realPathsFor($, e.command, root).catch(() => () => undefined)
-      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag, { ...context, writeScope, composerScripts, umbrellaBranch, realPathOf })
+      const verdict = await bashVerdictOf($, e.command, root, e.agentId, type)
       if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
     } else if (local.options.secretScan) {
       // Outside the umbrella only the secret-file rule applies.
+      const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
       const verdict = verdictOf(e.command, 0, true, false, '', context)
       if (verdict !== undefined && /holds secrets|^guard error/.test(verdict)) return { deny: `${PLUGIN}: ${verdict}` }
     }
@@ -1022,6 +1091,18 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     if (isSignTokenPath(e.file_path)) return { deny: `${PLUGIN}: ${SIGN_TOKEN_REFUSAL}` }
+    // The finding verifier verifies blind: never the candidates, the other verdicts, the ledger or the issues.
+    const agentId = e.agentId
+    const root = agentId === undefined ? undefined : await rootOf($)
+    if (agentId !== undefined && root !== undefined) {
+      const type = await agentTypeOfLoop($, agentId).catch(ignoreFailure)
+      if (isBlindAgent(type)) {
+        // Where the path really leads, so a link into the run files counts as one.
+        const real = await $.fs.stat(e.file_path, { resolve: true }).then(stat => stat.realPath, () => undefined)
+        const blind = blindReadVerdictOf(type, e.file_path, root) ?? (real === undefined ? undefined : blindReadVerdictOf(type, real, root))
+        if (blind !== undefined) return { deny: `${PLUGIN}: ${blind}` }
+      }
+    }
     if (local.options.secretScan && isSecretPath(e.file_path)) {
       return { deny: `${PLUGIN}: ${e.file_path} holds secrets and is not read into the conversation. Ask the person for the one value needed, or read the committed .env.example.` }
     }
@@ -1093,6 +1174,25 @@ export const register: Register = (on, options) => {
       gaps => gaps.code === 0,
     )
     return { result: out.output.trim() || `wfl coverage:gaps ${component} printed nothing or failed (is waffle-dev running?)` }
+  })
+
+  on('tool.call', { tool: TOOL_PROBE }, async ($, e) => {
+    const root = await rootOf($)
+    if (root === undefined) return { result: 'The guard judges commands only inside the waffle-commons umbrella.' }
+    const command = fieldOf(e, 'command')
+    const path = fieldOf(e, 'path')
+    const agent = fieldOf(e, 'agent')
+    const type = typeof agent === 'string' && agent.trim() !== '' ? agent.trim() : undefined
+    const as = type ?? 'main loop'
+    const answer = (tool: string, verdict: string | undefined) => ({ result: JSON.stringify({ tool, as, verdict: verdict === undefined ? 'allowed' : 'refused', reason: verdict }, null, 2) })
+    if (typeof path === 'string' && path !== '') {
+      if (isSignTokenPath(path)) return answer('Read', SIGN_TOKEN_REFUSAL)
+      const blind = type === undefined ? undefined : blindReadVerdictOf(type, path, root)
+      if (blind !== undefined) return answer('Read', blind)
+      return answer('Read', local.options.secretScan && isSecretPath(path) ? `${path} holds secrets and is not read into the conversation.` : undefined)
+    }
+    if (typeof command !== 'string' || command.trim() === '') return { result: 'Give a command (or a path) to judge.' }
+    return answer('Bash', await bashVerdictOf($, command, root, type === undefined ? undefined : 'guard-probe', type))
   })
 
   on('tool.call', { tool: TOOL_HISTORY }, async $ => {
