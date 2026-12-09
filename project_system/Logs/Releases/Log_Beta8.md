@@ -727,6 +727,36 @@ As recommended, on the maintainer's standing word of 2026-12-09: local commits, 
 - **Still to do before the gate:** the SPK-01 run on host 2 + G; cockpit 0.7.8 and its combined fix-check (it edits
   the controls that constrain the agent: on the maintainer's approval); the maintainer's delta-1 decisions.
 
+### 2026-12-09 (night) — the push, cockpit 0.7.8, the combined fix-check, cockpit 0.7.9
+
+On the maintainer's word for the push and for cockpit 0.7.8 with one combined fix-check; the rest as recommended, on
+the standing word of 2026-12-09: local commits after the push.
+
+- **The push:** the umbrella (`43ce286..fcc7ba7`) and the `pre-release/0.1.0-beta8` branch of each framework
+  repository, 30 repositories in all; not the gateway, no tag. The CI runs of the pushed heads (`wfl ci:runs`): 7
+  green, 19 red, 8 without a run. The red ones fail on lock skew: their `composer.lock` pins `contracts` and `utils`
+  at a dev-main from before beta8. The fix is a lock refresh of the consumers once `contracts` and `utils` land.
+- **Cockpit 0.7.8** (umbrella `814ab7a`, `d65205f`): the 2026-12-05 decisions AI-guard, AI-agents and AI-guardfp.
+- **The combined fix-check** (one blind finding verifier on `umbrella@814ab7a`, about 250k tokens and 13 minutes):
+  S-AG-04 and S-AG-06 hold, recorded with `wfl audit:fixed`; S-AG-03, S-AG-05 and S-AG-09 fail. The routes are in the
+  run's verdicts (local), kept under dated names beside the 2026-11-22 round.
+- **Cockpit 0.7.9** (umbrella `ca6a5f4`, `c600644`), the three failures' follow-up, tests first (299 tests, 18 new;
+  `tsc`, `claude plugin validate` and `wfl ai:check` clean): letter case counts for nothing, as on the volume; the
+  home folder's dot-entries and `~/Library`'s app-data folders are credential areas no tool reads (the verdict: a
+  list of stores cannot be complete), but for this project's Claude folder and the public ssh files; more spellings of
+  a sed write; PHPUnit's options read as PHPUnit 12.5 reads them; the Grep tool and a Monitor's command meet the
+  guard; the soak analyst gets an allow-list; the audit agents and the soak analyst call only their tools and spawn
+  none. S-AG-03, -05 and -09 stay open in the ledger until a fix-check holds them. The choices, the residuals and the
+  routes are in a local note (`project_system/Notes/beta8-kickoff/cockpit-0.7.9-2026-12-09.md`).
+- **For the maintainer:**
+  - confirm or veto two choices beyond the 12-05 decisions: the credential areas (no tool reads `~/.gitconfig`,
+    `~/.zshrc` or `~/.claude/settings.json` any more), and the tool allow-list of the confined agents. An agent whose
+    type the cockpit cannot tell keeps its tools: the engine's own forks (memory, an artifact's comment, a Slack
+    thread) are such agents;
+  - one re-check of S-AG-03, -05 and -09 on `umbrella@ca6a5f4` (one blind verifier, about 250k tokens);
+  - `/reload-plugins`, then `wfl ai:settings --write`, recreate `waffle-dev` and commit the settings (AI-settings);
+  - the delta-1 decisions; the push of the local commits since `fcc7ba7`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
