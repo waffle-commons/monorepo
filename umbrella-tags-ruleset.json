@@ -1,0 +1,31 @@
+{
+  "id": 28821335,
+  "name": "release-tags-umbrella",
+  "target": "tag",
+  "source_type": "Repository",
+  "source": "waffle-commons/monorepo",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "exclude": [],
+      "include": [
+        "refs/tags/*.*.*"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "type": "creation"
+    },
+    {
+      "type": "update"
+    },
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    }
+  ],
+  "bypass_actors": []
+}
