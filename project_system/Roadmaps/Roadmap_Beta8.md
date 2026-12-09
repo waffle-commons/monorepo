@@ -196,6 +196,7 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
         - The review ran on 2026-12-04 over the 195 files: 265 rows, 169 of them decisions for the maintainer, merged with the `[FRZ-03]` inventory into `project_system/Logs/BC_Ledger_Beta8.md`.
         - The maintainer decided every row on 2026-12-05 (D12): its §4 as written, plus its §10 answers. Among them: `ContainerInterface::get()` returns `object`; no `mixed` stays in contracts except where PSR-16 and PSR-6 declare it natively (the cache contracts extend them) and in the deprecated `MutationRecord::$value`, which leaves with its class at RC1; one exception root, `WaffleExceptionInterface`; the queue's `acknowledge()` and `release()` return `bool`; the `[X-RETRY-CEILING]` values. Ledger commit: umbrella `a49ee30`.
         - The contracts wave started the same day: contracts first, then `wfl sync:contracts` and each consumer's gates. `BC-POLICY.md` takes the ledger's §8.10 statements, with §10.2's two edits.
+    - *State 2026-12-09:* contracts is done and committed (contracts `5e6f05f`, the wave; `00db518`, `contracts/BC-POLICY.md`), its gate green (100 % coverage, igor 0 KO). The wave's BC verification raised 32 contract-text calls, which the maintainer took that day as recommended (BC ledger §10.6). The consumers follow, one component at a time, before runtime-final; until they have, the workspace cannot boot against the new contracts.
         
 
 ### `[FRZ-02]` Deprecation Sweep

@@ -1564,3 +1564,53 @@ gates.
 - **BC-POLICY.**
   - A 1.x minor may raise the PHP floor or require a new extension, when announced.
   - RC-02's removal check searches both deprecation markers.
+
+### 10.6 Amendments, 2026-12-09 (the contracts wave's close-out)
+
+The contracts wave implemented §4 and §10 on 2026-12-05. Its BC verification raised contract-text
+questions, and so did its workers; the maintainer took all 32 on 2026-12-09, each as recommended
+(register: `project_system/Notes/beta8-kickoff/c1-closeout-decisions-2026-12-09.md`). Text a worker
+added beyond its decided row is kept when it matches the shipped code and closes an ambiguity.
+
+- **Ratified wording (A1–A15):** D-043's template bound narrowed at the first array level, with its two
+  obligations (an unencodable value is returned and its entry deleted; a callback's exception propagates
+  and the entry stays); D-099 names the event an attribute declares and covers a class-level
+  `#[AsEventListener]` (the method it names, else `__invoke()`); D-107's `emit()` also throws when the
+  body cannot be read; D-139's `@throws ValidationExceptionInterface` for a blank script path; D-023's
+  loopback-http exception and issuer check; D-007's salt-less HKDF with 32 bytes of output; the WebAuthn
+  extras of D-030, D-033 and D-036; `DataMapperInterface::identify()` aligned with D-095; D-088's
+  saturation `@throws` on the narrowed pools; the HttpClient and Serializer docblock edits; the four §9
+  cache nits; the three CONFIRM docs-only CSRF corrections; D-154's `ReflectionException` scope (an
+  abstract class, an interface or an enum raises `Error`); `KernelInterface::configure()` throws
+  `ContainerExceptionInterface` for a container that cannot lock (D-076); `ATTR_CONTROLLER` written as
+  the literal `'_controller'`.
+- **B1, D-050/059/060:** exit 64 answers a command name not found at dispatch; a
+  `CommandNotFoundExceptionInterface` escaping a command's own `execute()` is that command's failure
+  (1). Console moves `find()` out of the try around `execute()`.
+- **B2, D-061:** `withArgumentNames()` never modifies the instance; console's deprecated in-place
+  `bindArgumentNames()` is the one exception until RC1. A later call replaces the earlier binding,
+  surplus positional values stay out of `getArguments()`, and arguments an input was built with by name
+  are kept.
+- **B3 (no row before; next to D-041):** `CacheExceptionInterface` also extends
+  `Psr\Cache\CacheException`, and `InvalidCacheKeyExceptionInterface` also extends
+  `Psr\Cache\InvalidArgumentException`, as PSR-6 requires for an invalid key.
+- **B4, D-139:** the precondition is a readable script the implementation runs with its interpreter, in
+  argv form, never through a shell command string; 127 and 124 as decided, any other non-zero code is the
+  script's or its interpreter's. ProcessAuditRunner is unchanged.
+- **B5:** `AuthenticationChallengeExceptionInterface` (`challenge(): string`) extends
+  `AuthExceptionInterface`, as written.
+- **B6:** `SignCountCompareAndSetInterface::compareAndSetSignCount()` is forward-only, like
+  `updateSignCount()` (0 over a stored 0 excepted).
+- **B7, D-075:** `@param object|class-string $concrete` stays; waffle's `ContainerFactory` and
+  security's `SecureContainer::set()` narrow their arguments.
+- **B8:** security's `SecureContainer` refusal implements both `SecurityExceptionInterface` and
+  `ContainerExceptionInterface`; `ContainerInterface::get()` is unchanged.
+- **B9, D-143:** `issue()` throws `InvalidArgumentException` for a negative TTL (security implements it
+  before runtime-final).
+- **B10–B17:** `refresh()`'s parameter renamed `$binding` stays; the 401 and 405 header rules belong in
+  error-handler's docs; event-dispatcher's `InvalidListenerException` and openapi's
+  `InvalidAttributeException` implement the root marker; `waffle.body_error` is documented in http's
+  reference and BC-POLICY §7; `ConstantTest` pins the frozen values and only the markers of the internal
+  and deprecated ones; a test of a deprecated symbol carries a `@deprecated` docblock (one convention,
+  found by RC-02's search); security's two `serialize()` implementations take `#[\Deprecated]`; the
+  "non-empty" preconditions stay in prose.
