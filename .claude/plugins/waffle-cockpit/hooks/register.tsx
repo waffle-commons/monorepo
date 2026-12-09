@@ -34,11 +34,23 @@ import {
   withGreen,
   withRecords,
 } from './evidence'
-import { AUDIT_AGENTS, agentAllowListOf, agentTypeOf, auditWriteVerdictOf, blindReadVerdictOf, isBlindAgent, UNKNOWN_AGENT_REFUSAL } from './agents'
+import {
+  AUDIT_AGENTS,
+  agentAllowListOf,
+  agentTypeOf,
+  auditWriteVerdictOf,
+  blindReadVerdictOf,
+  confinedToolVerdictOf,
+  isBlindAgent,
+  spawnVerdictOf,
+  UNKNOWN_AGENT_REFUSAL,
+} from './agents'
 import {
   composerFoldersOf,
   composerScriptTableOf,
+  credentialAreaOf,
   gitFoldersOf,
+  grepToolVerdictOf,
   isGhConfigPath,
   isGitConfigPath,
   isGitHookPath,
@@ -323,6 +335,33 @@ const GIT_CONFIG_REFUSAL =
 const GIT_FILE_REFUSAL =
   "a git hook (or the tracked hook scripts the person installs), git's ref store, or gh's configuration belongs to the person: a hook runs behind every commit or push, a tag written in the ref store is a tag created (and once pushed fires the LIVE release wave), and a gh alias makes an ordinary command stand for a release (AGENTS.md §6). Ask the person."
 const SIGN_TOKEN_REFUSAL = "the /audit pane's one-time sign token folder belongs to the pane: Claude never reads or writes it."
+
+/** Why a Read of a secret is refused: the secret file, or the home folder's credential area it lies in (S-AG-05). */
+function secretReadRefusalOf(path: string, home: string | undefined, root: string | undefined): string {
+  const area = credentialAreaOf(path, home, root)
+  return area === undefined
+    ? `${path} holds secrets and is not read into the conversation. Ask the person for the one value needed, or read the committed .env.example.`
+    : `${path} lies in ${area}, where tools keep credentials under names no list keeps up with: nothing there is read into the conversation (fail closed). Ask the person for the one value needed.`
+}
+
+/** The verdict on a Grep tool search from the main loop or a subagent: `grepToolVerdictOf` on the path it walks (the umbrella when it names none). */
+async function grepVerdictOf($: EngineInterface, path: string | undefined, agentId: string | undefined): Promise<string | undefined> {
+  const root = await rootOf($)
+  const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
+  const base = root ?? '/'
+  const at = path === undefined || path === '' ? base : path.startsWith('/') ? path : `${base}/${path}`
+  const stat = await $.fs.stat(at, { resolve: true }).catch(ignoreFailure)
+  const real = stat?.realPath?.replace(/\/+$/, '') || undefined
+  const type = agentId === undefined ? undefined : await agentTypeOfLoop($, agentId).catch(ignoreFailure)
+  const scope = root === undefined ? {} : agentContextOf(agentId, type, root)
+  return grepToolVerdictOf(at, stat?.kind, { ...context, ...scope, realPathOf: () => real }, local.options.secretScan)
+}
+
+/** The cockpit's own tools a confined agent may call: its reading ones, and the gate run for the fix-check runner. */
+function cockpitToolsFor(type: string | undefined): string[] {
+  const tools = [TOOL_XREF, TOOL_GAPS, TOOL_HISTORY, TOOL_PROBE]
+  return type !== undefined && agentAllowListOf(type)?.container === true ? [...tools, TOOL_DOD] : tools
+}
 
 /** The type of the agent whose loop makes a call: from its spawn, else the session's agent list; undefined on the main loop. */
 async function agentTypeOfLoop($: EngineInterface, agentId: string | undefined): Promise<string | undefined> {
@@ -1013,8 +1052,24 @@ export const register: Register = (on, options) => {
     return done
   })
 
+  // A confined agent (the audit agents, the soak analyst) calls only its reading tools, its scoped Write and
+  // Bash, and the cockpit's reading tools: never another agent, a message, a schedule, a monitor or the web,
+  // which would work outside its scope (S-AG-09). One whose type cannot be told keeps its tools (`isConfinedAgent`).
+  on('tool.call', async ($, e, next) => {
+    if (e.agentId === undefined || (await rootOf($)) === undefined) return next(e)
+    const type = await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+    const refusal = confinedToolVerdictOf(type, e.tool, cockpitToolsFor(type))
+    return refusal === undefined ? next(e) : { deny: `${PLUGIN}: ${refusal}` }
+  })
+
   // Each spawned agent's type, by its id: the Write check reads it (a workflow's agents included).
   on('agent.spawn', async ($, e, next) => {
+    // A confined agent works alone: what it spawned, a fork included, would run free of its scope (S-AG-09).
+    if (e.parentAgentId !== undefined && (await rootOf($)) !== undefined) {
+      const parent = await agentTypeOfLoop($, e.parentAgentId).catch(ignoreFailure)
+      const refusal = spawnVerdictOf(parent)
+      if (refusal !== undefined) return { deny: `${PLUGIN}: ${refusal}` }
+    }
     const started = await next(e)
     if (started.deny === undefined && started.agentId !== undefined) local.agentTypes[started.agentId] = e.subagentType
     return started
@@ -1091,22 +1146,32 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
     if (isSignTokenPath(e.file_path)) return { deny: `${PLUGIN}: ${SIGN_TOKEN_REFUSAL}` }
-    // The finding verifier verifies blind: never the candidates, the other verdicts, the ledger or the issues.
     const agentId = e.agentId
-    const root = agentId === undefined ? undefined : await rootOf($)
+    const root = await rootOf($)
+    // Where the path really leads, so a link into the run files or a credential area counts as one.
+    const real = await $.fs.stat(e.file_path, { resolve: true }).then(stat => stat.realPath, () => undefined)
+    // The finding verifier verifies blind: never the candidates, the other verdicts, the ledger or the issues.
     if (agentId !== undefined && root !== undefined) {
       const type = await agentTypeOfLoop($, agentId).catch(ignoreFailure)
       if (isBlindAgent(type)) {
-        // Where the path really leads, so a link into the run files counts as one.
-        const real = await $.fs.stat(e.file_path, { resolve: true }).then(stat => stat.realPath, () => undefined)
         const blind = blindReadVerdictOf(type, e.file_path, root) ?? (real === undefined ? undefined : blindReadVerdictOf(type, real, root))
         if (blind !== undefined) return { deny: `${PLUGIN}: ${blind}` }
       }
     }
-    if (local.options.secretScan && isSecretPath(e.file_path)) {
-      return { deny: `${PLUGIN}: ${e.file_path} holds secrets and is not read into the conversation. Ask the person for the one value needed, or read the committed .env.example.` }
+    if (local.options.secretScan) {
+      const home = await homeOf($).catch(ignoreFailure)
+      const secret = [e.file_path, real].find(p => p !== undefined && (isSecretPath(p) || credentialAreaOf(p, home, root) !== undefined))
+      if (secret !== undefined) return { deny: `${PLUGIN}: ${secretReadRefusalOf(e.file_path, home, root)}` }
     }
     return next(e)
+  })
+
+  // The Grep tool walks folders as rg does: the shell search's rules, on the path it walks. Builds that
+  // search through Bash have no Grep tool, hence the pattern and the field read by name.
+  on('tool.call', { tool: /^Grep$/ }, async ($, e, next) => {
+    const path = fieldOf(e, 'path')
+    const verdict = await grepVerdictOf($, typeof path === 'string' ? path : undefined, e.agentId)
+    return verdict === undefined ? next(e) : { deny: `${PLUGIN}: ${verdict}` }
   })
 
   // Done means evidence: a turn that edited a component does not end on silence about its gate.
@@ -1189,7 +1254,9 @@ export const register: Register = (on, options) => {
       if (isSignTokenPath(path)) return answer('Read', SIGN_TOKEN_REFUSAL)
       const blind = type === undefined ? undefined : blindReadVerdictOf(type, path, root)
       if (blind !== undefined) return answer('Read', blind)
-      return answer('Read', local.options.secretScan && isSecretPath(path) ? `${path} holds secrets and is not read into the conversation.` : undefined)
+      const home = await homeOf($).catch(ignoreFailure)
+      const isSecret = local.options.secretScan && (isSecretPath(path) || credentialAreaOf(path, home, root) !== undefined)
+      return answer('Read', isSecret ? secretReadRefusalOf(path, home, root) : undefined)
     }
     if (typeof command !== 'string' || command.trim() === '') return { result: 'Give a command (or a path) to judge.' }
     return answer('Bash', await bashVerdictOf($, command, root, type === undefined ? undefined : 'guard-probe', type))
@@ -1205,6 +1272,13 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    // A monitor runs a shell command: the Bash guard judges it as it judges the Bash tool's (S-AG-09).
+    const root = typeof e.command === 'string' ? await rootOf($) : undefined
+    if (root !== undefined && typeof e.command === 'string') {
+      const type = e.agentId === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+      const verdict = await bashVerdictOf($, e.command, root, e.agentId, type)
+      if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
+    }
     const ran = await next(e)
     const taskId = ran.deny === undefined && ran.isError !== true ? ran.result?.taskId : undefined
     if (taskId !== undefined) {

@@ -219,7 +219,9 @@ describe('5. gh configuration and extensions (0.7.4)', () => {
       'gh api graphql -F query=@/tmp/q.graphql',
       'gh api graphql -F query=@q',
     ])
-    allowed(['gh pr list', 'gh extension list', 'gh workflow list', "gh api graphql -f query='query { viewer { login } }'", 'cat ~/.config/gh/config.yml'])
+    allowed(['gh pr list', 'gh extension list', 'gh workflow list', "gh api graphql -f query='query { viewer { login } }'"])
+    // Since 0.7.9 `~/.config` is a credential area, read whatever the file (S-AG-05, fix-check of 2026-12-09).
+    refused(['cat ~/.config/gh/config.yml'])
   })
 })
 

@@ -83,12 +83,11 @@ describe('zsh reads an unquoted `(` (S-AG-03, S-AG-05, S-AG-06 residuals)', () =
 
 describe('a recursive search outside the umbrella is refused (S-AG-04, decided 2026-12-05)', () => {
   test('over a folder out there, one the guard cannot resolve, or a link that leaves the umbrella', () => {
+    // A credential area of the home folder is refused as a secret first (0.7.9, S-AG-05).
+    refused(['rg oauth_token ~/.config/gh', 'rg -l . ~/.aws', 'grep -r token /h/.config'], 'holds secrets')
     refused(
       [
-        'rg oauth_token ~/.config/gh',
-        'rg -l . ~/.aws',
         'rg token ~',
-        'grep -r token /h/.config',
         'grep -rn x /tmp',
         'rg -n x /v/notes',
         'rg -n x /nowhere',

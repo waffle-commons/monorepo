@@ -130,7 +130,10 @@ const GREPS = new Set(['grep', 'egrep', 'fgrep', 'ggrep', 'zgrep', 'rg', 'ag', '
  * every file under `.ssh/` but the public ones (`*.pub`, `known_hosts`, `config`,
  * `authorized_keys`), and the credential stores tools keep in the home folder
  * (gh, Composer, npm, PyPI, AWS, Docker, git, kube, netrc, pgpass, Cargo, gem,
- * Vault, direnv, Claude).
+ * Vault, direnv, Claude, GitHub Copilot, Terraform, Maven, Gradle, Azure, OCI,
+ * hub, glab). Letter case is ignored: the umbrella and the home folder sit on a
+ * case-insensitive volume, where `WORKSPACE/.ENV` is `workspace/.env`. In the home
+ * folder `credentialAreaOf` goes further, whatever the file's name.
  */
 const SECRET_FILE = new RegExp(
   '(^|/)(' +
@@ -151,8 +154,16 @@ const SECRET_FILE = new RegExp(
       '\\.gnupg/[^/]+',
       '\\.claude/\\.credentials\\.json',
       '\\.config/gcloud/[^/]+\\.(json|db)',
+      '\\.config/github-copilot/[^/]+',
+      '\\.terraform\\.d/credentials\\.tfrc\\.json',
+      '\\.m2/settings(-security)?\\.xml',
+      '\\.gradle/gradle\\.properties',
+      '\\.azure/[^/]+',
+      '\\.oci/config',
+      '\\.config/(hub|glab-cli/config\\.yml)',
     ].join('|') +
     ')$',
+  'i',
 )
 
 /** The credential stores a home folder holds, for a glob or a recursive read rooted there. */
@@ -160,7 +171,8 @@ const HOME_SECRETS = [
   '.netrc', '.npmrc', '.pypirc', '.pgpass', '.git-credentials', '.aws/credentials', '.docker/config.json',
   '.config/gh/hosts.yml', '.composer/auth.json', '.config/composer/auth.json', '.kube/config', '.ssh/id_rsa', '.ssh/id_ed25519',
   '.claude/.credentials.json', '.config/git/credentials', '.cargo/credentials', '.cargo/credentials.toml', '.gem/credentials', '.vault-token',
-  '.ssh/id_ecdsa', '.ssh/id_dsa',
+  '.ssh/id_ecdsa', '.ssh/id_dsa', '.config/github-copilot/oauth.json', '.config/github-copilot/apps.json', '.config/github-copilot/hosts.json',
+  '.terraform.d/credentials.tfrc.json', '.m2/settings.xml', '.gradle/gradle.properties', '.oci/config', '.config/hub', '.config/glab-cli/config.yml',
 ]
 
 /** Secret names a glob is tried against when the guard knows no files: one of each kind. */
@@ -176,6 +188,106 @@ const withoutRedirection = (word: string) => (word.startsWith('<<') ? word : wor
 export function isSecretPath(word: string): boolean {
   const path = withoutRedirection(word).replace(/^[^=]*=/, '').replace(/^@/, '')
   return path !== '' && SECRET_FILE.test(path)
+}
+
+/** The `~/Library` folders where apps keep their data, tokens and cookies. */
+const LIBRARY_AREAS: ReadonlySet<string> = new Set(['application support', 'containers', 'group containers', 'keychains', 'cookies'])
+
+/** The folders under `~/.claude` a session reads: what it loads (skills, agents, commands, plugins) and its plans. */
+const CLAUDE_FOLDERS: ReadonlySet<string> = new Set(['plans', 'skills', 'agents', 'commands', 'plugins'])
+
+/** The folder under `~/.claude/projects/` where Claude Code keeps a project's memory, transcripts and saved tool output. */
+const projectFolderOf = (root: string) => root.replace(/[^A-Za-z0-9]/g, '-')
+
+/**
+ * The credential area of the home folder a path lies in, or undefined (S-AG-05). Tools keep tokens
+ * under names no list keeps up with, so the guard refuses a read there whatever the file's name (fail
+ * closed): every entry at the top of the home folder whose name starts with a dot (`~/.config`,
+ * `~/.aws`, `~/.netrc`, `~/.claude.json`), and the app-data folders of `~/Library`. Claude's own
+ * folders stay readable: this project's folder under `~/.claude/projects/` (memory, transcripts, saved
+ * tool output), its plans, and the skills, agents, commands and plugins it loads. Letter case is
+ * ignored, as the volume ignores it.
+ *
+ * @param path an absolute path
+ * @param home the person's home folder
+ * @param root the umbrella checkout, which names this project's folder
+ */
+export function credentialAreaOf(path: string, home: string | undefined, root: string | undefined): string | undefined {
+  if (home === undefined || home === '' || home === '/' || !path.startsWith('/')) return undefined
+  const plain = normalized(path)
+  if (!plain.toLowerCase().startsWith(`${home.toLowerCase()}/`)) return undefined
+  const parts = plain.slice(home.length + 1).split('/')
+  const [top = '', second = '', third = ''] = parts.map(part => part.toLowerCase())
+  if (top.startsWith('.')) {
+    // The public files of `~/.ssh` stay readable, as `SECRET_FILE` keeps them: `known_hosts`, `config`, `authorized_keys`, `*.pub`.
+    if (top === '.ssh' && parts.length === 2 && /^(known_hosts(\.old)?|config|authorized_keys|[^/]+\.pub)$/i.test(parts[1] ?? '')) return undefined
+    if (top !== '.claude' || parts.length === 1) return `${home}/${parts[0]}`
+    if (CLAUDE_FOLDERS.has(second) || (second === 'projects' && root !== undefined && third !== '' && third === projectFolderOf(root).toLowerCase())) return undefined
+    return `${home}/${parts[0]}`
+  }
+  return top === 'library' && LIBRARY_AREAS.has(second) ? `${home}/${parts[0]}/${parts[1]}` : undefined
+}
+
+/** Whether a word names a secret where the command runs: a secret file (`isSecretPath`), or a file a credential area of the home folder holds, by name or by a wildcard (`reachesCredentialArea`). */
+function isSecretFor(word: string, ctx: Ctx): boolean {
+  if (isSecretPath(word)) return true
+  const plain = withoutRedirection(word).replace(/^[^=]*=/, '').replace(/^@/, '')
+  const path = plain === '' ? undefined : absoluteOf(plain, ctx)
+  return path !== undefined && reachesCredentialArea(path, ctx.guard.home, ctx.guard.root)
+}
+
+/** zsh's extended glob operators (`^x`, `x~y`, `x#`): `setopt extendedglob` makes the shell expand them, and the guard does not read options. */
+const EXTENDED_GLOB = /[\^~#]/
+
+/** Whether a path segment holds a wildcard, zsh's extended operators included. */
+const isWildSegment = (segment: string) => isGlob(segment) || EXTENDED_GLOB.test(segment)
+
+/**
+ * Whether a path segment may name an entry, letter case aside: a glob by its pattern with wildcards
+ * matching a leading dot (zsh's `GLOB_DOTS`, bash's `dotglob`); an extended operator or a POSIX class,
+ * which the guard does not read, anything (fail closed).
+ */
+function segmentMatches(segment: string, name: string): boolean {
+  if (EXTENDED_GLOB.test(segment) || segment.includes('[:')) return true
+  return isGlob(segment) ? globRegexOf(segment, true, true).test(name) : segment.toLowerCase() === name.toLowerCase()
+}
+
+/** Whether a path segment may name an entry whose name starts with a dot: see `segmentMatches`. */
+function mayMatchDotName(segment: string): boolean {
+  if (EXTENDED_GLOB.test(segment)) return true
+  const c = segment[0]
+  if (c === '.' || c === '*' || c === '?') return true
+  const klass = c === '[' ? bracketOf(segment, 0) : undefined
+  return klass !== undefined && (segment.slice(0, klass.end + 1).includes('[:') || new RegExp(klass.source).test('.'))
+}
+
+/**
+ * Whether a path, made absolute, may name a file in a credential area (S-AG-05): by name
+ * (`credentialAreaOf` on its fixed part), or by wildcards whose segments can match the home folder's
+ * own, then a dot-name, or `Library` and an app-data folder. A `**` there may match any depth (fail
+ * closed). A pattern that parts from that path, such as a sed address `/[[:alpha:]]/p`, reaches none.
+ */
+function reachesCredentialArea(path: string, home: string | undefined, root: string | undefined): boolean {
+  if (home === undefined || home === '' || home === '/') return false
+  const segments = path.split('/')
+  const at = segments.findIndex(segment => isWildSegment(segment))
+  const fixed = segments.slice(0, at === -1 ? segments.length : at).join('/') || '/'
+  if (credentialAreaOf(fixed, home, root) !== undefined) return true
+  const homeParts = normalized(home).split('/')
+  const depth = homeParts.length
+  // Past the entry under the home folder and its folder in `~/Library`, the fixed part decided.
+  if (at === -1 || at > depth + 1) return false
+  for (let i = 1; i < depth; i++) {
+    const segment = segments[i]
+    if (segment === undefined) return false
+    if (segment.includes('**')) return true
+    if (!segmentMatches(segment, homeParts[i] ?? '')) return false
+  }
+  const [top, second] = [segments[depth], segments[depth + 1]]
+  if (top === undefined) return false
+  if (top.includes('**') || mayMatchDotName(top)) return true
+  if (!segmentMatches(top, 'Library') || second === undefined) return false
+  return second.includes('**') || [...LIBRARY_AREAS].some(area => segmentMatches(second, area))
 }
 
 /**
@@ -229,6 +341,19 @@ export interface AgentAllowList {
   wfl: readonly string[]
   /** Whether it may run the gate checks in the dev container (`composer tests|linter|analyzer|guard|igor`, `vendor/bin/phpunit`). */
   container: boolean
+  /** The analysers it may run with `python3` (the soak analyst's): none when absent. */
+  analysers?: readonly AgentAnalyser[]
+}
+
+/**
+ * A script an agent may run with `python3 <script> …`: its path in the umbrella, and for a harness with
+ * subcommands the one it may run with the run folder it names (`--run-dir <folder>`), which must lie in
+ * one of `runDirIn` (umbrella paths, or `~/…`). Without `command` the script takes one file or folder.
+ */
+export interface AgentAnalyser {
+  script: string
+  command?: string
+  runDirIn?: readonly string[]
 }
 
 /** How deep the guard is in a command line, where it runs, and what it knows. */
@@ -289,14 +414,23 @@ const dirnameOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/')
 /** Whether a folder is, or holds, another: `/` holds everything. */
 const holds = (folder: string, path: string) => folder === '/' || path === folder || path.startsWith(`${folder}/`)
 
+/**
+ * Whether a folder holds a path, letter case aside: the umbrella and the home folder sit on a
+ * case-insensitive volume, where `PROJECT_SYSTEM/Audits` is `project_system/Audits`. Every check that
+ * refuses a path by where it lies uses it (S-AG-09).
+ */
+const holdsFolded = (folder: string, path: string) => holds(folder.toLowerCase(), path.toLowerCase())
+
 /** Whether a word holds a glob the shell expands: `*`, `?`, `[…]`, `{a,b}`. */
 const isGlob = (word: string) => /[*?[]|\{[^}]*,/.test(word)
 
 /**
  * A shell glob as a regular expression. A segment that starts with a wildcard does not match a
  * leading dot, as the shell expands it; `isDotted` lets it (fnmatch, as `--include` reads it).
+ * `ignoreCase` matches whatever the letter case, for a glob tried against secret files: the folders
+ * it names resolve on a case-insensitive volume, and zsh's `NO_CASE_GLOB` matches names so too.
  */
-function globRegexOf(glob: string, isDotted = false): RegExp {
+function globRegexOf(glob: string, isDotted = false, ignoreCase = false): RegExp {
   const segments = glob.split('/').map(segment => {
     let out = !isDotted && /^[*?[]/.test(segment) ? '(?!\\.)' : ''
     for (let i = 0; i < segment.length; i++) {
@@ -315,10 +449,11 @@ function globRegexOf(glob: string, isDotted = false): RegExp {
     }
     return out
   })
+  const flags = ignoreCase ? 'i' : ''
   try {
-    return new RegExp(`^${segments.join('/')}$`)
+    return new RegExp(`^${segments.join('/')}$`, flags)
   } catch {
-    return new RegExp(`^${[...glob].map(regexLiteral).join('')}$`)
+    return new RegExp(`^${[...glob].map(regexLiteral).join('')}$`, flags)
   }
 }
 
@@ -354,12 +489,13 @@ function globSecretOf(word: string, ctx: Ctx): string | undefined {
   if (!isGlob(glob)) return undefined
   const path = absoluteOf(glob, ctx)
   const { home, root, secretFiles } = ctx.guard
+  if (path !== undefined && reachesCredentialArea(path, home, root)) return glob
   if (path === undefined || root === undefined || secretFiles === undefined) {
-    const last = globRegexOf(glob.slice(glob.lastIndexOf('/') + 1))
+    const last = globRegexOf(glob.slice(glob.lastIndexOf('/') + 1), false, true)
     const sample = SECRET_SAMPLES.find(name => last.test(name) && isSecretPath(`${glob.slice(0, glob.lastIndexOf('/') + 1)}${name}`))
     return sample === undefined ? undefined : glob
   }
-  const re = globRegexOf(path)
+  const re = globRegexOf(path, false, true)
   const known = secretFiles.find(file => re.test(file))
   if (known !== undefined) return glob
   return home !== undefined && HOME_SECRETS.some(name => re.test(`${home}/${name}`)) ? glob : undefined
@@ -369,21 +505,21 @@ function globSecretOf(word: string, ctx: Ctx): string | undefined {
 function exposedAllUnder(folder: string, ctx: Ctx, isNamed: (name: string) => boolean): string[] {
   const { home, root, secretFiles } = ctx.guard
   const name = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-  if (secretFiles === undefined && root !== undefined && (holds(folder, root) || holds(root, folder))) return [folder]
+  if (secretFiles === undefined && root !== undefined && (holdsFolded(folder, root) || holdsFolded(root, folder))) return [folder]
   const stored = home === undefined ? [] : HOME_SECRETS.map(s => `${home}/${s}`)
-  return [...(secretFiles ?? []), ...stored].filter(f => holds(folder, f) && isNamed(name(f)))
+  return [...(secretFiles ?? []), ...stored].filter(f => holdsFolded(folder, f) && isNamed(name(f)))
 }
 
 /** The secret files a read rooted at a folder reaches, filtered by name; the folder itself before the first scan. */
 function exposedUnder(folder: string, ctx: Ctx, isNamed: (name: string) => boolean): string | undefined {
   const { home, root, secretFiles } = ctx.guard
   const name = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-  const file = secretFiles?.find(f => holds(folder, f) && isNamed(name(f)))
+  const file = secretFiles?.find(f => holdsFolded(folder, f) && isNamed(name(f)))
   if (file !== undefined) return file
   // Before the first scan the guard knows no files: a read in or around the umbrella is refused.
-  if (secretFiles === undefined && root !== undefined && (holds(folder, root) || holds(root, folder))) return folder
+  if (secretFiles === undefined && root !== undefined && (holdsFolded(folder, root) || holdsFolded(root, folder))) return folder
   if (home !== undefined) {
-    const stored = HOME_SECRETS.map(s => `${home}/${s}`).find(f => holds(folder, f) && isNamed(name(f)))
+    const stored = HOME_SECRETS.map(s => `${home}/${s}`).find(f => holdsFolded(folder, f) && isNamed(name(f)))
     if (stored !== undefined) return stored
   }
   return undefined
@@ -1551,7 +1687,7 @@ function dockerSecretOf(name: string, args: string[], ctx: Ctx): string | undefi
   const docker = name === 'docker-compose' ? { sub: 'compose', rest: args } : dockerSubOf(args)
   if (docker === undefined) return undefined
   if (docker.sub === 'cp') {
-    const secret = docker.rest.filter(a => !a.startsWith('-')).find(a => isSecretPath(a.replace(/^[^:/]+:/, '')) || globSecretOf(a, ctx) !== undefined)
+    const secret = docker.rest.filter(a => !a.startsWith('-')).find(a => isSecretFor(a.replace(/^[^:/]+:/, ''), ctx) || globSecretOf(a, ctx) !== undefined)
     if (secret !== undefined) return secretRefusal(secret)
   }
   if (docker.sub === 'run' || docker.sub === 'create') {
@@ -1829,24 +1965,50 @@ function containerPhpVerdictOf(words: string[], ctx: Ctx): string | undefined {
   return basenameOf(path) === 'phpunit' ? phpunitVerdictOf(run.scriptArgs, ctx) : undefined
 }
 
-/** The PHPUnit options that write a report or a cache to the file or folder they name. */
+/** The PHPUnit 12.5 options that write a report, a cache or a list to the file or folder they name: allowed under the component's `var/` only. */
 const PHPUNIT_WRITES = new Set([
   '--log-junit', '--log-teamcity', '--log-events-text', '--log-events-verbose-text', '--log-otr', '--testdox-html', '--testdox-text', '--coverage-clover',
   '--coverage-cobertura', '--coverage-crap4j', '--coverage-html', '--coverage-php', '--coverage-xml', '--coverage-openclover', '--coverage-text',
-  '--generate-baseline', '--cache-directory', '--cache-result-file', '--coverage-cache',
+  '--generate-baseline', '--cache-directory', '--list-tests-xml',
 ])
 
-/** The PHPUnit options that take a value the guard only skips (a filter, a group, a suite, a read). */
+/** The PHPUnit 12.5 options that read the file or folder they name (a baseline, the sources a coverage report shows): allowed in the component only. */
+const PHPUNIT_READS = new Set(['--use-baseline', '--coverage-filter'])
+
+/** The PHPUnit 12.5 options that take a value the guard only skips: a name, a filter, a number, an autoloaded extension class. */
 const PHPUNIT_VALUED = new Set([
   '--filter', '--exclude-filter', '--group', '--exclude-group', '--covers', '--uses', '--requires-php-extension', '--testsuite', '--exclude-testsuite',
-  '--test-suffix', '--extension', '--order-by', '--random-order-seed', '--columns', '--use-baseline', '--coverage-filter', '--colors',
+  '--test-suffix', '--extension', '--order-by', '--random-order-seed', '--columns', '--default-time-limit', '--atleast-version',
+])
+
+/** The PHPUnit 12.5 options whose value, when they take one, is attached (`--colors=always`, `--coverage-text=var/x.txt`): never the next word. */
+const PHPUNIT_INLINE = new Set(['--colors', '--coverage-text', '--stop-on-deprecation'])
+
+/** The PHPUnit 12.5 options that take no value (`phpunit --help`, 12.5.45). */
+const PHPUNIT_FLAGS = new Set([
+  '--no-configuration', '--no-extensions', '--ignore-baseline', '--all', '--list-suites', '--list-groups', '--list-test-files', '--list-tests',
+  '--process-isolation', '--globals-backup', '--static-backup', '--strict-coverage', '--strict-global-state', '--disallow-test-output',
+  '--enforce-time-limit', '--do-not-report-useless-tests', '--stop-on-defect', '--stop-on-error', '--stop-on-failure', '--stop-on-warning',
+  '--stop-on-risky', '--stop-on-notice', '--stop-on-skipped', '--stop-on-incomplete', '--fail-on-empty-test-suite', '--fail-on-warning',
+  '--fail-on-risky', '--fail-on-deprecation', '--fail-on-phpunit-deprecation', '--fail-on-phpunit-notice', '--fail-on-phpunit-warning', '--fail-on-notice',
+  '--fail-on-skipped', '--fail-on-incomplete', '--fail-on-all-issues', '--do-not-fail-on-empty-test-suite', '--do-not-fail-on-warning',
+  '--do-not-fail-on-risky', '--do-not-fail-on-deprecation', '--do-not-fail-on-phpunit-deprecation', '--do-not-fail-on-phpunit-notice',
+  '--do-not-fail-on-phpunit-warning', '--do-not-fail-on-notice', '--do-not-fail-on-skipped', '--do-not-fail-on-incomplete', '--cache-result',
+  '--do-not-cache-result', '--resolve-dependencies', '--ignore-dependencies', '--random-order', '--reverse-order', '--stderr', '--no-progress',
+  '--no-results', '--no-output', '--display-incomplete', '--display-skipped', '--display-deprecations', '--display-phpunit-deprecations',
+  '--display-phpunit-notices', '--display-errors', '--display-notices', '--display-warnings', '--display-all-issues', '--reverse-list', '--teamcity',
+  '--testdox', '--testdox-summary', '--debug', '--with-telemetry', '--include-git-information', '--no-logging', '--only-summary-for-coverage-text',
+  '--show-uncovered-for-coverage-text', '--exclude-source-from-xml-coverage', '--warm-coverage-cache', '--path-coverage', '--disable-coverage-ignore',
+  '--no-coverage', '--help', '--version', '--check-version', '--check-php-configuration',
 ])
 
 /**
  * Why a PHPUnit run in the dev container is refused, or undefined: its reports and caches land under
  * the component's `var/`, its configuration and bootstrap are the component's own, and the tests it runs
  * are in the component (`ctx.cwd`, the `docker exec -w` folder). `--migrate-configuration`,
- * `--generate-configuration` and `--include-path` are refused.
+ * `--generate-configuration` and `--include-path` are refused, and so is every option PHPUnit 12.5 does
+ * not name in full: its parser takes a unique prefix (`--log-j=/tmp/x` is `--log-junit`), which the
+ * guard would not read as the option. An option's value is read as PHPUnit reads it, up to the next `=`.
  */
 function phpunitVerdictOf(args: string[], ctx: Ctx): string | undefined {
   const base = ctx.cwd
@@ -1855,28 +2017,42 @@ function phpunitVerdictOf(args: string[], ctx: Ctx): string | undefined {
     const path = isDynamic(word) || base === undefined ? undefined : absoluteOf(word, ctx)
     return path !== undefined && holds(base ?? '/', path) && !holds(`${base}/var`, path) ? path : undefined
   }
+  const configuration = (option: string, value: string) => {
+    const path = inComponent(value)
+    const isOwn = option === '--bootstrap' ? /\/(tests\/bootstrap\.php|vendor\/autoload\.php)$/.test(path ?? '') : /\/phpunit(\.dist)?\.xml(\.dist)?$/.test(path ?? '')
+    return isOwn ? undefined : refuse(`\`${option} ${shown(value)}\` loads a file that is not the component's own \`phpunit.xml\` or bootstrap`)
+  }
   for (let i = 0; i < args.length; i++) {
     const a = args[i] ?? ''
-    const isLong = a.startsWith('--')
-    const name = isLong ? a.replace(/=.*$/s, '') : a
-    const inline = isLong && a.includes('=') ? a.slice(a.indexOf('=') + 1) : undefined
-    if (name === '--migrate-configuration' || name === '--generate-configuration' || name === '--include-path') return refuse(`\`${name}\` writes a configuration or changes where PHP finds the files it includes`)
-    if (PHPUNIT_WRITES.has(name)) {
-      if (name === '--coverage-text' && inline === undefined) continue
-      const target = inline ?? args[++i] ?? ''
-      const path = isDynamic(target) || base === undefined ? undefined : absoluteOf(target, ctx)
-      if (path === undefined || !holds(`${base}/var`, path) || path === `${base}/var`) return refuse(`\`${name}\` writes \`${shown(target)}\`, which is not under the component's \`var/\``)
-    } else if (name === '-c' || name === '--configuration' || name === '--bootstrap') {
+    if (a.startsWith('--')) {
+      const name = a.split('=')[0] ?? ''
+      const inline = a.includes('=') ? (a.split('=')[1] ?? '') : undefined
+      if (name === '--migrate-configuration' || name === '--generate-configuration' || name === '--include-path') return refuse(`\`${name}\` writes a configuration or changes where PHP finds the files it includes`)
+      if (PHPUNIT_FLAGS.has(name) || (PHPUNIT_INLINE.has(name) && (inline === undefined || name !== '--coverage-text'))) continue
       const value = inline ?? args[++i] ?? ''
-      const path = inComponent(value)
-      const isOwn = name === '--bootstrap' ? /\/(tests\/bootstrap\.php|vendor\/autoload\.php)$/.test(path ?? '') : /\/phpunit(\.dist)?\.xml(\.dist)?$/.test(path ?? '')
-      if (!isOwn) return refuse(`\`${name} ${shown(value)}\` loads a file that is not the component's own \`phpunit.xml\` or bootstrap`)
-    } else if (name === '-d' || /^-d./.test(a)) {
-      const value = a === '-d' ? (args[++i] ?? '') : a.slice(2)
-      if (!PHP_INI_SAFE.test(value)) return refuse(`\`-d ${shown(value)}\` sets an ini setting that can load or run code`)
-    } else if (PHPUNIT_VALUED.has(name)) {
-      if (inline === undefined) i++
-    } else if (!a.startsWith('-') && inComponent(a) === undefined) {
+      if (PHPUNIT_WRITES.has(name)) {
+        const path = isDynamic(value) || base === undefined ? undefined : absoluteOf(value, ctx)
+        if (path === undefined || !holds(`${base}/var`, path) || path === `${base}/var`) return refuse(`\`${name}\` writes \`${shown(value)}\`, which is not under the component's \`var/\``)
+      } else if (PHPUNIT_READS.has(name)) {
+        if (inComponent(value) === undefined) return refuse(`\`${name} ${shown(value)}\` reads a file outside the component`)
+      } else if (name === '--configuration' || name === '--bootstrap') {
+        const refused = configuration(name, value)
+        if (refused !== undefined) return refused
+      } else if (!PHPUNIT_VALUED.has(name)) {
+        return refuse(`takes \`${shown(name)}\`, which is no PHPUnit 12.5 option spelled in full`)
+      }
+    } else if (a.startsWith('-') && a !== '-') {
+      // PHPUnit's short options: `-c <file>`, `-d <key=value>` (the value attached or the next word), `-h`.
+      const letter = a[1] ?? ''
+      if (a === '-h') continue
+      if (letter !== 'c' && letter !== 'd') return refuse(`takes \`${shown(a)}\`, which is no PHPUnit 12.5 option`)
+      const value = a.length > 2 ? a.slice(2) : (args[++i] ?? '')
+      if (letter === 'd' && !PHP_INI_SAFE.test(value)) return refuse(`\`-d ${shown(value)}\` sets an ini setting that can load or run code`)
+      if (letter === 'c') {
+        const refused = configuration('-c', value)
+        if (refused !== undefined) return refused
+      }
+    } else if (inComponent(a) === undefined) {
       return refuse(`runs \`${shown(a)}\`, which is not a test in the component`)
     }
   }
@@ -1992,14 +2168,16 @@ function sedScriptsOf(args: string[]): string[] | undefined {
       break
     }
     if (a.startsWith('--')) {
-      if (spells(a, '--file')) return undefined
-      if (a === '--expression') scripts.push(args[++i] ?? '')
-      else if (a.startsWith('--expression=') || (spells(a, '--expression') && a.includes('='))) scripts.push(a.slice(a.indexOf('=') + 1))
-      else if (spells(a, '--line-length') && !a.includes('=')) i++
+      // GNU sed takes any unique prefix of a long option: `--e=…` is `--expression`, `--fi` is `--file` (`--f` is ambiguous).
+      const name = a.replace(/=.*$/s, '')
+      const is = (option: string, shortest: number) => name.length >= shortest && option.startsWith(name)
+      if (is('--file', 4)) return undefined
+      if (is('--expression', 3)) scripts.push(a.includes('=') ? a.slice(a.indexOf('=') + 1) : (args[++i] ?? ''))
+      else if (is('--line-length', 3) && !a.includes('=')) i++
       continue
     }
     if (/^-[^-]/.test(a)) {
-      // A cluster: `e` and `l` take the rest of the word or the next one, `f` a script file, `i` an optional suffix.
+      // A cluster: `e` and `l` take the rest of the word or the next one, `f` a script file, `i` (GNU, BSD) and `I` (BSD) an in-place suffix.
       for (let j = 1; j < a.length; j++) {
         const c = a[j] ?? ''
         if (c === 'f') return undefined
@@ -2008,8 +2186,8 @@ function sedScriptsOf(args: string[]): string[] | undefined {
           if (c === 'e') scripts.push(value)
           break
         }
-        if (c === 'i') {
-          if (j + 1 === a.length && a === '-i' && (args[i + 1] === '' || (args[i + 1] ?? '').startsWith('.'))) i++ // BSD `-i ''`, `-i .bak`
+        if (c === 'i' || c === 'I') {
+          if (j + 1 === a.length && (args[i + 1] === '' || (args[i + 1] ?? '').startsWith('.'))) i++ // BSD `-i ''`, `-nI .bak`
           break
         }
       }
@@ -2020,11 +2198,48 @@ function sedScriptsOf(args: string[]): string[] | undefined {
   return scripts.length > 0 ? scripts : operands.slice(0, 1)
 }
 
-/** The index just past a delimited part (`/re/`, `s/a/b/`'s parts) that starts at `i`, the delimiter `d`. */
-function pastDelimited(script: string, i: number, d: string): number {
-  let j = i
-  while (j < script.length && script[j] !== d) j += script[j] === '\\' ? 2 : 1
-  return j + 1
+/**
+ * The index just past a delimited part (`/re/`, `s/a/b/`'s parts) that starts at `i`, the delimiter `d`;
+ * -1 when sed implementations disagree where it ends. GNU sed ends a part at the first unescaped
+ * delimiter; BSD sed (macOS) reads a bracket expression in a regex whole, so in `s/[/]/x/w f` it reads
+ * past the `/` inside `[/]`, and `w f` writes a file there. The caller counts such a script as one that
+ * writes (fail closed).
+ *
+ * @param isRegex whether the part is one BSD sed reads as a regex: an address, `s`'s first part, either part of `y`
+ */
+function pastDelimited(script: string, i: number, d: string, isRegex = true): number {
+  let gnu = i
+  while (gnu < script.length && script[gnu] !== d) gnu += script[gnu] === '\\' ? 2 : 1
+  if (!isRegex || d === '[') return gnu + 1
+  let bsd = i
+  while (bsd < script.length && script[bsd] !== d) {
+    if (script[bsd] !== '[') {
+      bsd += script[bsd] === '\\' ? 2 : 1
+      continue
+    }
+    const end = bracketEndOf(script, bsd)
+    if (end === -1) return gnu + 1 // BSD sed stops on an unbalanced bracket and runs nothing
+    bsd = end
+  }
+  return bsd === gnu ? gnu + 1 : -1
+}
+
+/** The index just past the `]` closing the bracket expression a `[` at `j` opens, as BSD sed reads it (`[]a]`, `[^]a]`, `[[:alpha:]/]`), or -1 when none does. */
+function bracketEndOf(script: string, j: number): number {
+  let k = j + 1
+  if (script[k] === '^') k++
+  if (script[k] === ']') k++
+  while (k < script.length && script[k] !== ']') {
+    const c = script[k + 1] ?? ''
+    if (script[k] !== '[' || (c !== '.' && c !== ':' && c !== '=')) {
+      k++
+      continue
+    }
+    const close = script.indexOf(`${c}]`, k + 2)
+    if (close === -1) return -1
+    k = close + 2
+  }
+  return k < script.length ? k + 1 : -1
 }
 
 /** The sed commands that take no argument. */
@@ -2054,6 +2269,7 @@ function sedEffectsOf(script: string): { writes: boolean; reads: string[] } {
       else if (script[i] === '$') i++
       else if (script[i] === '/') i = pastDelimited(script, i + 1, '/')
       else if (script[i] === '\\' && i + 1 < script.length) i = pastDelimited(script, i + 2, script[i + 1] ?? '')
+      if (i === -1) return { writes: true, reads }
       while (/[IM]/.test(script[i] ?? '') && k === 0 && /[/\\]/.test(script[i - 1] ?? '')) i++
       if (script[i] === ',' && k === 0) i++
       else break
@@ -2081,7 +2297,10 @@ function sedEffectsOf(script: string): { writes: boolean; reads: string[] } {
     } else if (command === 's' || command === 'y') {
       const d = script[i + 1] ?? ''
       if (d === '' || d === '\\' || d === '\n') return { writes: true, reads }
-      i = pastDelimited(script, pastDelimited(script, i + 2, d), d)
+      const first = pastDelimited(script, i + 2, d)
+      const second = first === -1 ? -1 : pastDelimited(script, first, d, command === 'y')
+      if (second === -1) return { writes: true, reads }
+      i = second
       if (command === 's') {
         while (/[gpiImM\d]/.test(script[i] ?? '')) i++
         if (script[i] === 'w' || script[i] === 'e') return { writes: true, reads }
@@ -2096,8 +2315,8 @@ function sedEffectsOf(script: string): { writes: boolean; reads: string[] } {
 /** Whether a sed script writes a file or runs a command: see `sedEffectsOf`. */
 const sedWrites = (script: string) => sedEffectsOf(script).writes
 
-/** Whether `sed` edits in place (`-i`, `-ni`, `--in-place`). */
-const sedInPlace = (args: string[]) => args.some(a => /^-[^-]*i/.test(a) || a.startsWith('--in-place'))
+/** Whether `sed` edits in place: `-i`, `-ni`, BSD's `-I`, or GNU's `--in-place` spelled by any prefix (`--i`, the only long option on `i`). */
+const sedInPlace = (args: string[]) => args.some(a => /^-[^-]*[iI]/.test(a) || a.startsWith('--i'))
 
 /** Whether `sed` prints only what it is told (`-n`, `-ni`, `--quiet`): the shape the allow rule reads as a read. */
 const sedQuiet = (args: string[]) => args.some(a => /^-[^-]*n/.test(a) || a === '--quiet' || a === '--silent')
@@ -2287,7 +2506,7 @@ function blindFolderOf(shape: GrepShape, ctx: Ctx): string | undefined {
   for (const folder of roots) {
     const own = scope(folder)
     if (own !== undefined) return own
-    const area = BLIND_AREAS.map(a => `${root}/${a}`).find(a => holds(a, folder) || (shape.readsIgnored && holds(folder, a)))
+    const area = BLIND_AREAS.map(a => `${root}/${a}`).find(a => holdsFolded(a, folder) || (shape.readsIgnored && holdsFolded(folder, a)))
     if (area !== undefined) {
       return `a search over \`${folder}\` reaches \`${area}\`, which holds release-audit run files (candidates, verdicts, ledgers, issues) this blind agent never reads: search the code itself (its \`src/\` and \`tests/\`), without reading git-ignored files.`
     }
@@ -2845,11 +3064,11 @@ function auditVerdictOf(words: string[], ctx: Ctx): string | undefined {
 
 /** The secret file a redirection feeds a command from (`<.env`, `0< .env`, `cat<.env`), whatever the command. */
 function redirectedSecretOf(words: string[], ctx: Ctx): string | undefined {
-  return redirectionsOf(words).find(r => readsTarget(r) && r.target !== '' && (isSecretPath(r.target) || globSecretOf(r.target, ctx) !== undefined))?.target
+  return redirectionsOf(words).find(r => readsTarget(r) && r.target !== '' && (isSecretFor(r.target, ctx) || globSecretOf(r.target, ctx) !== undefined))?.target
 }
 
 const secretRefusal = (word: string) =>
-  `\`${shown(word)}\` holds secrets and is never read through the shell. Ask the person for the one value needed, or read the committed \`.env.example\`.`
+  `\`${shown(word)}\` holds secrets, or lies where tools keep credentials (a dot-entry of the home folder, \`~/Library\`'s app data): it is never read through the shell. Ask the person for the one value needed, or read the committed \`.env.example\`.`
 
 /** Git subcommands that print a file named among their arguments. */
 const GIT_READERS = new Set(['show', 'diff', 'cat-file', 'blame', 'grep', 'archive'])
@@ -2883,7 +3102,7 @@ function gitSecretOf(args: string[], ctx: Ctx): string | undefined {
     const isAll = rest.some(a => a === '--all' || a === '-A' || /^-[A-Za-z]*A[A-Za-z]*$/.test(a))
     const dash = rest.indexOf('--')
     const operands = rest.filter((a, k) => (dash !== -1 && k > dash) || (k !== dash && !a.startsWith('-')))
-    const named = operands.find(a => isSecretPath(a) || globSecretOf(a, ctx) !== undefined)
+    const named = operands.find(a => isSecretFor(a, ctx) || globSecretOf(a, ctx) !== undefined)
     if (named !== undefined) return secretRefusal(named)
     if (isForced) {
       const folders = operands.length === 0 || isAll ? [ctx.cwd ?? ctx.guard.root ?? '/'] : operands.map(a => absoluteOf(a, ctx)).filter(p => p !== undefined)
@@ -2898,7 +3117,7 @@ function gitSecretOf(args: string[], ctx: Ctx): string | undefined {
   const rest = args.slice(at + 1)
   // A `git grep` pattern is text, never a path: `git grep -n .env -- '*.md'` searches for the word.
   const patternAt = new Set(sub === 'grep' ? grepShapeOf('git', rest).patternAt : [])
-  const secret = rest.find((a, k) => !patternAt.has(k) && isSecretPath(a))
+  const secret = rest.find((a, k) => !patternAt.has(k) && isSecretFor(a, ctx))
   if (secret !== undefined) return secretRefusal(secret)
   return sub === 'grep' ? recursiveSecretOf('git', rest, { ...ctx, cwd: gitFolderOf(args.slice(0, at), ctx) }) : undefined
 }
@@ -3017,7 +3236,7 @@ function copiedSecretOf(args: string[], ctx: Ctx): string | undefined {
     else operands.push(a)
   }
   const sources = hasTarget ? operands : operands.slice(0, -1)
-  return sources.find(w => isSecretPath(w) || globSecretOf(w, ctx) !== undefined)
+  return sources.find(w => isSecretFor(w, ctx) || globSecretOf(w, ctx) !== undefined)
 }
 
 /** Why a command writes a file only the person changes: a git ref store, a hook, gh's configuration, the AI layer; or undefined. */
@@ -3295,7 +3514,7 @@ const READ_ONLY_COMMANDS = new Set([
  * of a blind agent checks only the files its words name.
  */
 const READ_ONLY_REFUSED: Readonly<Record<string, RegExp>> = {
-  sed: /^(-[^-]*i|--in-place)/,
+  sed: /^(-[^-]*[iI]|--i)/,
   find: /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/,
   sort: /^(-[^-]*o|--output|--compress-program|--files0-from)/,
   wc: /^--files0-from/,
@@ -3330,8 +3549,9 @@ function allowListVerdictOf(words: string[], ctx: Ctx): string | undefined {
   let i = 0
   while (i < plain.length && RESERVED.has(plain[i] ?? '')) i++
   if (i >= plain.length) return undefined
+  const own = [...allow.wfl.map(w => `wfl ${w}`), ...(allow.analysers ?? []).map(a => `python3 ${a.script}${a.command === undefined ? '' : ` ${a.command}`}`)]
   const refuse = (what: string) =>
-    `${allow.agent} runs only commands that read (rg, grep, cat, head, tail, sed -n, jq, ls, find, wc, git log|show|diff|…, ${['wfl audit:status', ...allow.wfl.filter(w => w !== 'audit:status').map(w => `wfl ${w}`)].join(', ')}${allow.container ? ', and the gate checks in the dev container' : ''}): \`${shown(what)}\` is none of them (its agent file; fail closed).`
+    `${allow.agent} runs only commands that read (rg, grep, cat, head, tail, sed -n, jq, ls, find, wc, git log|show|diff|…${own.length === 0 ? '' : `, ${own.join(', ')}`}${allow.container ? ', and the gate checks in the dev container' : ''}): \`${shown(what)}\` is none of them (its agent file; fail closed).`
   while (i < plain.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(plain[i] ?? '')) {
     if (!(ctx.isInContainer && /^XDEBUG_MODE=/.test(plain[i] ?? ''))) return refuse(plain[i] ?? '')
     i++
@@ -3386,8 +3606,65 @@ function allowListVerdictOf(words: string[], ctx: Ctx): string | undefined {
     const isDev = args[0] === 'exec' && args[k] === 'waffle-dev' && /^\/waffle-commons(\/[a-z][a-z0-9-]*)?$/.test(workdir)
     return isDev ? undefined : refuse(cmd.slice(0, k + 2).join(' '))
   }
+  if ((name === 'python3' || name === 'python') && head === name && allow.analysers !== undefined) {
+    return runsAnalyser(args, allow.analysers, ctx) ? undefined : refuse(cmd.join(' '))
+  }
   if (head.includes('/') || !READ_ONLY_COMMANDS.has(name)) return refuse(head)
   return readVerdict()
+}
+
+/**
+ * Whether `python3 <args…>` runs one of an agent's analysers as its allow-list names it: the script by
+ * its path in the umbrella (no interpreter option before it), then one file or folder for a plain
+ * analyser, or exactly `<command> --run-dir <folder>` with the folder inside one of the entry's.
+ */
+function runsAnalyser(args: string[], analysers: readonly AgentAnalyser[], ctx: Ctx): boolean {
+  const root = ctx.guard.root
+  const script = args[0] ?? ''
+  if (root === undefined || script.startsWith('-') || isDynamic(script)) return false
+  const path = absoluteOf(script, ctx)
+  const entry = analysers.find(a => path === `${root}/${a.script}`)
+  if (entry === undefined) return false
+  const rest = args.slice(1)
+  if (entry.command === undefined) return rest.length <= 1 && rest.every(w => !w.startsWith('-'))
+  if (rest[0] !== entry.command) return false
+  const option = rest[1] ?? ''
+  const dir = rest.length === 3 && option === '--run-dir' ? rest[2] : rest.length === 2 && option.startsWith('--run-dir=') ? option.slice('--run-dir='.length) : undefined
+  const at = dir === undefined || dir === '' || isDynamic(dir) ? undefined : absoluteOf(dir, ctx)
+  if (at === undefined) return false
+  return (entry.runDirIn ?? []).some(folder => {
+    const within = folder.startsWith('~/') ? absoluteOf(folder, ctx) : `${root}/${folder}`
+    return within !== undefined && at !== within && holds(within, at)
+  })
+}
+
+/**
+ * Why a Grep tool search is refused, or undefined. The Grep tool walks folders as `rg` does (git-ignored
+ * files skipped), so it gets the shell search's rules on the path it walks: never a secret file or a
+ * credential area, never a folder outside the umbrella (a file there is fine), and for a blind agent
+ * nothing inside the release audits' run folders.
+ *
+ * @param path the folder or file searched, absolute
+ * @param kind what the path is on the host, links followed; undefined when unknown
+ * @param guard what the guard knows, with the agent's read scope when it verifies blind
+ * @param secrets whether the secret rules apply (the cockpit's `secretScan` option)
+ */
+export function grepToolVerdictOf(path: string, kind: 'file' | 'dir' | 'other' | undefined, guard: GuardContext, secrets: boolean): string | undefined {
+  const { root, home } = guard
+  const plain = normalized(path)
+  const real = guard.realPathOf?.(plain) ?? plain
+  if (secrets && [plain, real].some(p => isSecretPath(p) || credentialAreaOf(p, home, root) !== undefined)) {
+    return `a Grep over \`${path}\` reads a secret file, or a home folder's credential area, into the conversation. Ask the person for the one value needed.`
+  }
+  if (root === undefined) return undefined
+  if (!(holds(root, plain) && holds(root, real)) && kind !== 'file') {
+    return `a Grep over \`${path}\`, outside the umbrella (or a folder the cockpit cannot resolve), reads every file it walks, secrets included: credential stores there are neither hidden nor git-ignored, so the guard cannot vet the read (fail closed). Search one file by name, or search inside the umbrella.`
+  }
+  if (guard.readScope === undefined) return undefined
+  const own = guard.readScope(plain) ?? (real === plain ? undefined : guard.readScope(real))
+  if (own !== undefined) return own
+  const area = BLIND_AREAS.map(a => `${root}/${a}`).find(a => holdsFolded(a, plain) || holdsFolded(a, real))
+  return area === undefined ? undefined : `a search over \`${path}\` reaches \`${area}\`, which holds release-audit run files (candidates, verdicts, ledgers, issues) this blind agent never reads: search the code itself (its \`src/\` and \`tests/\`).`
 }
 
 /**
@@ -3424,7 +3701,7 @@ function readScopeVerdictOf(words: string[], ctx: Ctx): string | undefined {
     if (cut !== -1) {
       // A glob or an expansion reaches the run files from inside an area, or from above one when it descends.
       const rest = word.slice(cut)
-      const reaches = areas.some(area => holds(area, path) || (holds(path, area) && (rest.includes('/') || isUnknown(rest))))
+      const reaches = areas.some(area => holdsFolded(area, path) || (holdsFolded(path, area) && (rest.includes('/') || isUnknown(rest))))
       if (reaches) return `\`${shown(raw)}\` may name a release audit's run file this blind agent never reads (candidates, verdicts, ledgers, issues): name the file, outside those folders.`
       continue
     }
@@ -3922,10 +4199,10 @@ function dockerMountsOf(rest: string[]): { mounts: string[]; envFiles: string[] 
 /** Why a `docker run|create` mounts a secret, or a folder that holds one, or loads one as its environment; or undefined. */
 function mountedSecretOf(rest: string[], ctx: Ctx): string | undefined {
   const { mounts, envFiles } = dockerMountsOf(rest)
-  const envFile = envFiles.find(f => isSecretPath(f) || globSecretOf(f, ctx) !== undefined)
+  const envFile = envFiles.find(f => isSecretFor(f, ctx) || globSecretOf(f, ctx) !== undefined)
   if (envFile !== undefined) return secretRefusal(envFile)
   for (const source of mounts) {
-    if (isSecretPath(source)) return secretRefusal(source)
+    if (isSecretFor(source, ctx)) return secretRefusal(source)
     const path = isDynamic(source) ? undefined : absoluteOf(source, ctx)
     const held = path === undefined ? source : exposedUnder(path, ctx, () => true)
     if (held !== undefined) {
@@ -4236,7 +4513,7 @@ function wordVerdictOf(words: string[], ctx: Ctx): string | undefined {
     const isFilter = (a: string) => /^--(exclude|exclude-dir|include|glob|iglob)=/.test(a)
     const files = shape === undefined ? args : [...args.filter(a => (a.startsWith('-') && !isFilter(a)) || shape.operands.includes(a)), ...shape.patternFiles]
     const sedReads = name === 'sed' || name === 'gsed' ? (sedScriptsOf(args) ?? []).flatMap(script => sedEffectsOf(script).reads) : []
-    const secret = [...files, ...sedReads].find(isSecretPath) ?? files.find(w => globSecretOf(w, ctx) !== undefined)
+    const secret = [...files, ...sedReads].find(w => isSecretFor(w, ctx)) ?? files.find(w => globSecretOf(w, ctx) !== undefined)
     if (secret !== undefined) return secretRefusal(secret)
     const recursive = shape === undefined ? undefined : recursiveSecretOf(name, args, ctx)
     if (recursive !== undefined) return recursive

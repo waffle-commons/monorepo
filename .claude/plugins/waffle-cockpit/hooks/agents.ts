@@ -9,8 +9,8 @@
 /** Any audit run's folder, up to the slash before a run file. */
 const RUN = String.raw`project_system/Audits/(?:[^/]+/)+`
 
-/** A file below one of a run's folders. */
-const under = (folder: string) => new RegExp(String.raw`^${RUN}${folder}/(?:[^/]+/)*[^/]+$`)
+/** A file below one of a run's folders. `ignoreCase` for a path the agent may not read: the volume ignores letter case. */
+const under = (folder: string, ignoreCase = false) => new RegExp(String.raw`^${RUN}${folder}/(?:[^/]+/)*[^/]+$`, ignoreCase ? 'i' : '')
 
 /** The files each report-only agent writes, by type. */
 const AGENT_FILES: Readonly<Record<string, { files: readonly RegExp[]; what: string }>> = {
@@ -64,33 +64,86 @@ export function auditWriteVerdictOf(type: string, path: string, root: string): s
 export const UNKNOWN_AGENT_REFUSAL =
   'the cockpit could not tell which agent type makes this Write, so it cannot check the agent stays in its own files: refused (fail closed). Run it from the main loop, or respawn the agent.'
 
+/** A script an agent may run with `python3` (`guard.ts`'s `AgentAnalyser`). */
+type Analyser = { script: string; command?: string; runDirIn?: readonly string[] }
+
+/** The commands an agent may run beyond the reading ones: its `wfl` commands, the gate checks in the dev container, its analysers. */
+type Commands = { wfl: readonly string[]; container: boolean; analysers?: readonly Analyser[] }
+
 /**
- * The audit agents held to an allow-list of reading commands (decided 2026-12-05, AI-agents): beyond
- * rg, grep, cat, head, tail, sed, jq, ls, find, wc and git log|show|diff|…, the `wfl` commands each may
- * run, and whether it may run the gate checks in the dev container (the fix-check runner).
+ * The agents held to an allow-list of reading commands (decided 2026-12-05, AI-agents, for the audit
+ * agents; the soak analyst since the fix-check of 2026-12-09, S-AG-09): beyond rg, grep, cat, head,
+ * tail, sed, jq, ls, find, wc and git log|show|diff|…, the `wfl` commands each may run, whether it may
+ * run the gate checks in the dev container (the fix-check runner), and the analysers it may run. The
+ * soak analyst reads a series and computes on it: the soak harness's `analyze` (which writes a new
+ * analysis file in the run folder, never over one) and the gateway's three analysers, which print.
  */
-const AGENT_COMMANDS: Readonly<Record<string, { wfl: readonly string[]; container: boolean }>> = {
+const AGENT_COMMANDS: Readonly<Record<string, Commands>> = {
   'owasp-finder': { wfl: ['audit:status', 'xref'], container: false },
   'modernization-finder': { wfl: ['audit:status', 'xref'], container: false },
   'finding-verifier': { wfl: ['audit:status', 'audit:claims', 'xref'], container: true },
   'audit-triager': { wfl: ['audit:status', 'audit:check', 'audit:assemble', 'xref'], container: false },
+  'soak-analyst': {
+    wfl: ['xref'],
+    container: false,
+    analysers: [
+      { script: 'bench/soak/soak.py', command: 'analyze', runDirIn: ['~/soak-runs', 'project_system/Audits', 'bench/results'] },
+      { script: 'contributions/ecoshield-gateway/bench/drift.py' },
+      { script: 'contributions/ecoshield-gateway/bench/report.py' },
+      { script: 'contributions/ecoshield-gateway/bench/scripts/perf-report.py' },
+    ],
+  },
 }
 
 /** The allow-list an agent of this type runs its shell commands under, or undefined when it has none. */
-export function agentAllowListOf(type: string): { agent: string; wfl: readonly string[]; container: boolean } | undefined {
+export function agentAllowListOf(type: string): ({ agent: string } & Commands) | undefined {
   const agent = agentTypeOf(type)
   const commands = AGENT_COMMANDS[agent]
   return commands === undefined ? undefined : { agent, ...commands }
 }
 
-/** A release audit's run files a blind verifier never reads, relative to the umbrella: the finders' candidates, every verdict, the ledger and its reports, the issues. */
+/**
+ * Whether the cockpit holds an agent of this type to its tools and spawns: one with an allow-list. An
+ * agent whose type it cannot tell is not held so: the engine's own forks (memory, compaction, an
+ * artifact's comment, a Slack thread) carry ids no list names and raise no spawn, and would lose the
+ * tools they answer with. The Write, shell and read rules still hold such an agent (fail closed).
+ */
+export const isConfinedAgent = (type: string | undefined): boolean => type !== undefined && agentAllowListOf(type) !== undefined
+
+/**
+ * The tools a confined agent may call (S-AG-09): reading (Read, Grep, Glob), its scoped Write and Bash,
+ * loading a tool or a skill, its to-do list, and handing its report back. Everything else is refused:
+ * spawning or messaging another agent, which would run without its scope, a schedule, a monitor, the
+ * web, and the other servers' tools.
+ */
+const CONFINED_TOOLS: ReadonlySet<string> = new Set(['Read', 'Grep', 'Glob', 'Bash', 'Write', 'ToolSearch', 'Skill', 'TodoWrite', 'StructuredOutput', 'SubagentHandback'])
+
+/**
+ * Why an agent of this type may not call a tool, or undefined.
+ *
+ * @param type the agent type, as it was spawned; undefined when the cockpit cannot tell it
+ * @param tool the tool's name
+ * @param cockpitTools the cockpit's own tools this agent may call besides (its reading tools)
+ */
+export function confinedToolVerdictOf(type: string | undefined, tool: string, cockpitTools: readonly string[]): string | undefined {
+  if (type === undefined || !isConfinedAgent(type) || CONFINED_TOOLS.has(tool) || cockpitTools.includes(tool)) return undefined
+  return `${agentTypeOf(type)} works with reading tools, its own files and its allow-listed shell commands: \`${tool}\` is none of them (fail closed). Another agent, a message, a schedule or the web would work outside its scope: report back, and the main loop decides.`
+}
+
+/** Why an agent of this type may not spawn another agent, or undefined: what a confined agent spawned would run free of its scope (S-AG-09). */
+export function spawnVerdictOf(parentType: string | undefined): string | undefined {
+  if (parentType === undefined || !isConfinedAgent(parentType)) return undefined
+  return `${agentTypeOf(parentType)} works alone: an agent it spawned would run without its write scope, allow-list and read scope (fail closed). Do the work in this agent, or report back and let the main loop dispatch it.`
+}
+
+/** A release audit's run files a blind verifier never reads, relative to the umbrella: the finders' candidates, every verdict, the ledger and its reports, the issues. Letter case is ignored, as the volume ignores it. */
 const BLIND_FILES = [
-  under('candidates'),
-  under('verdicts'),
-  under('ledger\\.parts'),
-  new RegExp(String.raw`^${RUN}(ledger\.json|ledger\.md|consolidated\.md|roadmap-proposal\.md)$`),
-  new RegExp(String.raw`^${RUN}(candidates|verdicts|ledger\.parts)$`),
-  /^\.scratch\/release-audit-[^/]+(\/.*)?$/,
+  under('candidates', true),
+  under('verdicts', true),
+  under('ledger\\.parts', true),
+  new RegExp(String.raw`^${RUN}(ledger\.json|ledger\.md|consolidated\.md|roadmap-proposal\.md)$`, 'i'),
+  new RegExp(String.raw`^${RUN}(candidates|verdicts|ledger\.parts)$`, 'i'),
+  /^\.scratch\/release-audit-[^/]+(\/.*)?$/i,
 ]
 
 /** Whether an agent of this type verifies blind: the finding verifier, and an agent whose type the cockpit cannot tell (fail closed). */
@@ -108,9 +161,12 @@ export const isBlindAgent = (type: string | undefined): boolean => type === unde
 export function blindReadVerdictOf(type: string | undefined, path: string, root: string): string | undefined {
   if (!isBlindAgent(type)) return undefined
   const agent = type === undefined ? undefined : agentTypeOf(type)
-  const inner = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path === root || path.startsWith('/') ? undefined : path
+  // `/USERS/…/PROJECT_SYSTEM/…` is the same file on this volume: the umbrella prefix is matched whatever its case.
+  const folded = path.toLowerCase()
+  const base = root.toLowerCase()
+  const inner = folded.startsWith(`${base}/`) ? path.slice(root.length + 1) : folded === base || path.startsWith('/') ? undefined : path
   if (inner === undefined) return undefined
-  const isBlind = !isPlain(inner) ? /(^|\/)(candidates|verdicts|ledger|\.scratch)/.test(inner) : BLIND_FILES.some(file => file.test(inner))
+  const isBlind = !isPlain(inner) ? /(^|\/)(candidates|verdicts|ledger|\.scratch)/i.test(inner) : BLIND_FILES.some(file => file.test(inner))
   if (!isBlind) return undefined
   return `${agent ?? 'an agent whose type the cockpit cannot tell'} verifies blind: it never reads a release audit's candidates, the other verdicts, the ledger or the issues (\`${inner}\`). Re-read the code itself.`
 }

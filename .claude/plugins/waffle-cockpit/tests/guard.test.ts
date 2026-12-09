@@ -391,10 +391,12 @@ describe('secret reads through redirections, globs, more readers and recursion (
       'cat ~/.git-credentials',
       'cat ~/.aws/*',
       'head ~/.n*',
+      // Since 0.7.9 every dot entry of the home folder is a credential area: a shell profile exports tokens too (S-AG-05).
+      'cat ~/.zshrc',
     ]) {
       expect(at(line)).toContain('secret')
     }
-    for (const line of ['cat ~/.ssh/id_ed25519.pub', 'ls ~/.aws', 'cat ~/.zshrc']) {
+    for (const line of ['cat ~/.ssh/id_ed25519.pub', 'ls ~/.aws']) {
       expect(at(line)).toBeUndefined()
     }
   })
