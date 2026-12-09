@@ -679,6 +679,54 @@ As recommended, on the maintainer's standing word of 2026-12-09: local commits, 
   `bench/VM-SETUP.md`'s per-run sections; cockpit 0.7.8 and its combined fix-check; the maintainer's delta-1
   decisions.
 
+### 2026-12-09 (evening) — the response reaches the client before the deferred work; the SPK-01 harness
+
+As recommended, on the maintainer's standing word of 2026-12-09: local commits, nothing pushed.
+
+- **A runtime defect, found by SPK-01's first check:** under FrankenPHP the client waited for every deferred task.
+  FrankenPHP sends what the emitter wrote when the request's handler returns, and `WaffleRuntime::finish()` ran
+  `terminate()`, which drains the async deferred tasks, inside the handler. On the workspace production image, a
+  request deferring about half a second of work answered in about half a second, as the inline mode did; with the
+  fix it answered in a few milliseconds and the tasks still ran (laptop, a function check). `finish()` now calls
+  `frankenphp_finish_request()` between emit and `terminate()`, after a failed emit too; another SAPI is unchanged
+  (runtime `dadc622`, three tests, red then green, `wfl dod runtime` PASS; documentation `1b83776`; pin `ea898eb`,
+  image `waffle-workspace:prod-ea898eb` from the clean export). Before runtime-final, as a bug fix. The gateway gets
+  it once it resyncs onto the local beta8 tree or moves to beta8.
+- **The SPK-01 harness (`[SPK-01]` `[ASYNC-01]`, D11):** `bench/spk01/` and `bench/k6/scenarios/spk01-deferral.js`
+  (umbrella `4568637`). `spk01.py drive` runs on generator G: it starts the subject on host 2 over SSH (the
+  workspace production image, one replica, `APP_ENV=bench`), runs k6, always stops the subject, and copies host 2's
+  run back without its secrets; host 2 samples the replica's cgroup CPU counter once a second. `analyze` checks the
+  thresholds fixed today, before any measurement run:
+  - T1, the budget holds at 64 tasks: no failed request, no runner warning;
+  - T2, deferral keeps at least 90 % of the heavy work off the response;
+  - T3, the runner costs at most 50 µs per deferred task (95 % bound), in CPU at low load, and in CPU and worker
+    time with every worker busy.
+
+  `local` is the one-machine function check, which never gets a verdict. 27 tests; the record's template is
+  `bench/spk01/GATE-RESULT.template.md`.
+- **A method amendment, made after two laptop function checks and before any measurement:** on the laptop a
+  deferred task looked several times costlier with every worker busy than at low load, and held its worker several
+  times longer than it used the CPU. The low-load line alone could have passed T3, and the first validity rule (90 %
+  of the CPUs in the closed-model steps) would have voided the very run that shows it. Hence the saturation steps
+  (work 0, none against 64 tasks), T3's terms under load, and closed-model steps judged valid when the subject's
+  workers set the pace. The bound is unchanged; the gate is only stricter. A hypothesis for the VM run to test,
+  nothing more: each task's Fiber maps and unmaps its own C stack, and unmapping memory in a multi-threaded process
+  (FrankenPHP) interrupts every CPU running its threads.
+- **`bench/VM-SETUP.md`, one section per run** (umbrella `e11e853`): a SPK-01, b D14, c GATE-03, d STAB-01,
+  e RC-04. It adds k6 v2.3.0 natively on host 1 and G, checked against its release digest. The workspace image's
+  export is limited to its 26 gitlinks: academy, private, is never checked out on a VM, and an export without
+  `--only` stopped there. `soak.py` and `clean-export.py`, which the soak README runs directly, were not executable
+  in git: fixed.
+- **For the maintainer:**
+  - run a needs code that is still local (the runtime fix, this harness): the separate push the 2026-12-05 decision
+    provides for, before the VMs are created;
+  - GATE-03 (run c) is not ready: the gateway's production image from the local beta8 tree (D1) and a generator on G
+    are still to come (the gateway's `perf-run.sh` targets `localhost` and reads the gateway through `docker exec`);
+  - the gateway publishes its port on every interface (no `GATEWAY_BIND`): on the VMs the provider's firewall keeps
+    it private; changing its compose is the maintainer's call.
+- **Still to do before the gate:** the SPK-01 run on host 2 + G; cockpit 0.7.8 and its combined fix-check (it edits
+  the controls that constrain the agent: on the maintainer's approval); the maintainer's delta-1 decisions.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
