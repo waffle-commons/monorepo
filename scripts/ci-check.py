@@ -50,6 +50,16 @@ the Codecov CLI release exists.
               has no Dependabot config on purpose: its fork ruleset blocks branch creation
               and GitHub refuses the Dependabot bypass there (422), so Dependabot bumps the
               template and this check makes the umbrella follow.
+  dry run     release-wave.yml keeps D15 (decided 2026-12-05): a tag push runs the DRY run, and
+              the LIVE wave runs only from a workflow_dispatch with dry_run=false. DRY_RUN and
+              run-name share that one condition, the dispatch input defaults to a dry run, the
+              checkout names refs/tags/<tag>, and the fan-out script re-checks DRY_RUN against
+              GITHUB_EVENT_NAME before its first network call, stopping on any other pair.
+  gateway pin GW-09: every FrankenPHP, Composer, Redis and PostgreSQL image the EcoShield gateway
+              names (contributions/ecoshield-gateway: docker/Dockerfile and its compose files) is
+              the one the skeleton pins (docker/Dockerfile and its compose files), tag and digest.
+              Without a gateway checkout the rule is skipped, and said so; a kind the gateway
+              names nowhere is noted, not compared.
 
 Exit 0 when nothing drifts, 1 otherwise. Read-only.
 """
@@ -94,6 +104,180 @@ def php_version(path):
 
 def action_versions(text):
     return dict(re.findall(r"uses:\s*([\w.-]+/[\w.-]+)@(\S+)", text))
+
+
+def squash(text):
+    """Every run of whitespace as one space, so a YAML fold or an indent does not change a comparison."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def step_lines(lines, n):
+    """The lines of the step whose `uses:` sits on line n (1-based), up to the next step or job."""
+    step = []
+    for following in lines[n:]:
+        if re.match(r"\s*- ", following) or not following.startswith(" " * 8):
+            break
+        step.append(following)
+    return step
+
+
+def yaml_block(lines, start):
+    """The lines under lines[start] (0-based) indented deeper than it: its YAML block, blank lines kept."""
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    block = []
+    for line in lines[start + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        block.append(line)
+    return block
+
+
+RELEASE_WAVE = ".github/workflows/release-wave.yml"
+# D15 (decided 2026-12-05): the one condition for a LIVE wave. DRY_RUN and run-name both use it.
+D15_LIVE = "(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false')"
+D15_DRY_RUN = "${{ " + D15_LIVE + " && 'false' || 'true' }}"
+D15_GUARD = 'case "${DRY_RUN}:${GITHUB_EVENT_NAME}" in true:*|false:workflow_dispatch) ;;'
+
+
+def release_wave_problems(text):
+    """D15: what would let a tag push, or anything but a dispatch with dry_run=false, run the LIVE wave."""
+    problems = []
+    lines = text.splitlines()
+    dry_run = [squash(value) for value in re.findall(r"^\s+DRY_RUN:\s*(.+)$", text, re.MULTILINE)]
+    if dry_run != [D15_DRY_RUN]:
+        problems.append(f"DRY_RUN is {dry_run or 'missing'}, needs {D15_DRY_RUN}: a tag push runs the dry "
+                        "run, the LIVE wave only a workflow_dispatch with dry_run=false")
+    run_name = next((squash(" ".join([line] + yaml_block(lines, i)))
+                     for i, line in enumerate(lines) if line.startswith("run-name:")), "")
+    if f"{D15_LIVE} && '(LIVE)'" not in run_name:
+        problems.append("run-name does not label a run (LIVE) on DRY_RUN's condition")
+    dispatch_input = next((yaml_block(lines, i) for i, line in enumerate(lines)
+                           if re.fullmatch(r"\s+dry_run:\s*", line)), [])
+    if not any(re.fullmatch(r"\s+default:\s*true\s*", line) for line in dispatch_input):
+        problems.append("the workflow_dispatch input dry_run does not default to true")
+    checkouts = [n for n, line in enumerate(lines, 1) if re.search(r"uses:\s*actions/checkout@", line)]
+    if not checkouts or not all(any(re.match(r"\s+ref:\s*refs/tags/", line) for line in step_lines(lines, n))
+                                for n in checkouts):
+        problems.append("the checkout does not name refs/tags/<tag>, so a branch named like the tag could stand in for it")
+    # The guard's two lines, and the first line (not a comment) that calls GitHub through gh or git.
+    guard = next((i for i in range(len(lines) - 1) if squash(lines[i] + " " + lines[i + 1]) == D15_GUARD), None)
+    network = re.compile(r'\bgh\s+(api|release)\b|\bgit\s+"\$\{GIT_AUTH\[@\]\}"')
+    first_call = next((i for i, line in enumerate(lines)
+                       if not line.lstrip().startswith("#") and network.search(line)), None)
+    if guard is None or (first_call is not None and first_call < guard):
+        problems.append("the fan-out script does not re-check DRY_RUN against GITHUB_EVENT_NAME before its "
+                        f"first network call ({D15_GUARD} …)")
+    else:
+        # Every other pair falls to `*)`, which must stop the run before the `esac`.
+        rest = lines[guard + 2:]
+        branch = rest[:next((k for k, line in enumerate(rest) if line.strip() == "esac"), 0)]
+        default = next((k for k, line in enumerate(branch) if re.match(r"\s*\*\)", line)), None)
+        if default is None or not any(re.search(r"\bexit\s+[1-9]", line) for line in branch[default:]):
+            problems.append("the fan-out script's D15 check does not stop the run (`*) … exit 1`) on any other pair")
+    return problems
+
+
+GATEWAY = "contributions/ecoshield-gateway"
+# GW-09: the gateway runs the framework's stack, so it pins these images as the skeleton does.
+STACK_IMAGES = (("FrankenPHP", "dunglas/frankenphp"), ("Composer", "composer"),
+                ("Redis", "redis"), ("PostgreSQL", "postgres"))
+DOCKER_ARG = re.compile(r"^\s*ARG\s+(\w+)=(['\"]?)(.*?)\2\s*$", re.IGNORECASE)
+DOCKER_IMAGE = re.compile(r"^\s*(?:FROM\s+(?:--platform=\S+\s+)?|COPY\s+(?:--\S+\s+)*?--from=)(\S+)", re.IGNORECASE)
+COMPOSE_IMAGE = re.compile(r"^\s*image:\s*(['\"]?)([^'\"\s#]+)\1\s*(?:#.*)?$")
+VARIABLE = re.compile(r"\$\{(\w+)(?::?-([^}]*))?\}|\$(\w+)")
+
+
+def expand(text, values):
+    """${NAME}, ${NAME:-default} and $NAME from values, else the default; a name with neither stays as written."""
+    def one(found):
+        name = found.group(1) or found.group(3)
+        if name in values:
+            return values[name]
+        return found.group(2) if found.group(2) is not None else found.group(0)
+    return VARIABLE.sub(one, text)
+
+
+def split_image(ref):
+    """(repository, tag, digest) of an image reference, Docker Hub's docker.io/ and library/ prefixes dropped."""
+    name, _, digest = ref.partition("@")
+    repository, tag = name, ""
+    if ":" in name.rsplit("/", 1)[-1]:
+        repository, tag = name.rsplit(":", 1)
+    for prefix in ("docker.io/", "library/"):
+        repository = repository[len(prefix):] if repository.startswith(prefix) else repository
+    return repository, tag, digest
+
+
+def image_refs(name, text):
+    """(line, reference) for every image a file names: a Dockerfile's FROM and COPY --from, with the
+    defaults of the ARG lines above its first FROM; any other file's `image:` lines, ${NAME:-default}
+    read as its default."""
+    refs = []
+    dockerfile = os.path.basename(name).startswith("Dockerfile")
+    args = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if dockerfile:
+            arg = DOCKER_ARG.match(line)
+            if arg and not refs:
+                args[arg.group(1)] = arg.group(3)
+            image = DOCKER_IMAGE.match(line)
+            if image:
+                refs.append((n, expand(image.group(1), args)))
+        else:
+            image = COMPOSE_IMAGE.match(line)
+            if image:
+                refs.append((n, expand(image.group(2), {})))
+    return refs
+
+
+def stack_pins(root, files):
+    """{kind: [(file, line, reference)]} of the STACK_IMAGES the files name; a file that is absent is skipped."""
+    pins = {kind: [] for kind, _ in STACK_IMAGES}
+    repositories = {repository: kind for kind, repository in STACK_IMAGES}
+    for name in files:
+        path = os.path.join(root, name)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        for n, ref in image_refs(name, text):
+            kind = repositories.get(split_image(ref)[0])
+            if kind:
+                pins[kind].append((name, n, ref))
+    return pins
+
+
+def compose_files(root, directory):
+    """The compose files at the top of directory (relative to root), sorted."""
+    folder = os.path.join(root, directory)
+    found = os.listdir(folder) if os.path.isdir(folder) else []
+    return sorted(f"{directory}/{f}" for f in found if re.fullmatch(r"(docker-)?compose(\.[\w-]+)*\.ya?ml", f))
+
+
+def gateway_pin_problems(root):
+    """GW-09: every FrankenPHP, Composer, Redis and PostgreSQL image the gateway names (Dockerfile, compose
+    files) is the one the skeleton pins, tag and digest. Returns (problems, notes): no gateway checkout,
+    or no image of a kind in it, is a note, never a finding."""
+    if not os.path.isdir(os.path.join(root, GATEWAY)):
+        return [], [f"gateway pins: skipped, no checkout at {GATEWAY} (GW-09)"]
+    skeleton_files = ["skeleton/docker/Dockerfile"] + compose_files(root, "skeleton")
+    skeleton = stack_pins(root, skeleton_files)
+    gateway = stack_pins(root, [f"{GATEWAY}/docker/Dockerfile"] + compose_files(root, GATEWAY))
+    problems, notes = [], []
+    for kind, _ in STACK_IMAGES:
+        # Compared as (repository, tag, digest): docker.io/library/redis and redis name the same image.
+        wanted = {split_image(ref): ref for _, _, ref in skeleton[kind]}
+        if len(wanted) != 1:
+            problems.append(("skeleton", "gateway pin", f"the skeleton pins {len(wanted)} {kind} images "
+                                                         f"({', '.join(sorted(wanted.values())) or 'none'}), not one"))
+            continue
+        [(image, spelled)] = wanted.items()
+        if not gateway[kind]:
+            notes.append(f"gateway pins: the gateway names no {kind} image, not compared (GW-09)")
+        for name, n, ref in gateway[kind]:
+            if split_image(ref) != image:
+                problems.append((f"{name}:{n}", "gateway pin", f"{kind} {ref}, the skeleton pins {spelled}"))
+    return problems, notes
 
 
 def main(argv):
@@ -147,17 +331,6 @@ def main(argv):
     TRUFFLEHOG = re.compile(r"uses:\s*trufflesecurity/trufflehog@[0-9a-f]{40}\s+#\s*v?(\d+\.\d+\.\d+)\s*$")
     DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
     CHECKOUT_WORKFLOWS = COMPONENT_WORKFLOWS + [".github/workflows/umbrella-ci.yml", ".github/workflows/fresh-install.yml"]
-
-
-    def step_lines(lines, n):
-        """The lines of the step whose `uses:` sits on line n (1-based), up to the next step or job."""
-        step = []
-        for following in lines[n:]:
-            if re.match(r"\s*- ", following) or not following.startswith(" " * 8):
-                break
-            step.append(following)
-        return step
-
 
     igor_hashes = set()
     for wf in COMPONENT_WORKFLOWS + UMBRELLA_WORKFLOWS:
@@ -310,6 +483,13 @@ def main(argv):
         if c not in filtered:
             problems.append(("umbrella-ci", "filter", f"'{c}' is not in the dorny/paths-filter list"))
 
+    # D15: a tag push runs the release wave's DRY run; LIVE only from a dispatch with dry_run=false.
+    problems += [(RELEASE_WAVE, "dry run", detail) for detail in release_wave_problems(read(RELEASE_WAVE))]
+
+    # GW-09: the gateway's FrankenPHP, Composer, Redis and PostgreSQL images are the skeleton's.
+    gateway_problems, notes = gateway_pin_problems(ROOT)
+    problems += gateway_problems
+
     # umbrella workflows use the same action versions as the component template.
     tpl_actions = action_versions(tpl_workflow)
     for wf in (".github/workflows/umbrella-ci.yml", ".github/workflows/release-wave.yml"):
@@ -318,6 +498,8 @@ def main(argv):
                 problems.append((wf, "actions", f"{action}@{version}, template uses @{tpl_actions[action]}"))
 
     print(f"ci:check — {len(libraries)} library components against {TEMPLATE} (igor pin {igor_pin})")
+    for note in notes:
+        print(f"  {DIM}· {note}{RST}")
     if not problems:
         print(f"{GRN}✓ no drift{RST}")
         return 0
