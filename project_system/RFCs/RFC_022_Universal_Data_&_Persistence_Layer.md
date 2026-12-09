@@ -9,7 +9,7 @@ aliases: []
 
 # RFC-022: Universal Data & Persistence Layer (UDPL)
 
-**Status:** Proposed (Planned for v1.x / Ecosystem Phase)
+**Status:** Shipped in `0.1.0-beta3`, well ahead of the v1.x horizon this line first named: `waffle-commons/data`, with the SQR and its compilers (six SQL dialects, MongoDB, key-value, Cassandra, GraphQL, Firestore), seven repositories with the CRUD surface of §3.2, the flat-file JSON store and the property-hook hydrator. Connection pooling with heal-on-lease and the transaction middleware followed in `0.1.0-beta5` (`[DBAL-01]`, `[DBAL-02]`), the shared limiter and breaker state in `0.1.0-beta7` (RFC-024 §5.1). Amended 2026-12-05 for the freeze (beta8 `[FRZ-01]`): §3.2.
 
 **Components:** `waffle-commons/data`
 
@@ -108,6 +108,22 @@ transactional INSERT/UPDATE/DELETE (rollback on failure, RFC-022 §6); Mongo use
 / deleteOne; key-value stores require an explicit identity (no auto-id) and serialize the row to one
 value; Cassandra compiles to a CQL `INSERT` (itself an upsert) or `DELETE`; GraphQL emits a
 parameterized Hasura-style mutation; and the flat-file JSON store performs an atomic read-modify-write.
+
+*Amended 2026-12-05 (beta8 `[FRZ-01]`, BC ledger D-095 and §10.4):* `save()` is an upsert, and it never
+returns without persisting. A non-null identity persists the entity whether or not a record with that
+identity exists. Mongo, Cassandra, key-value, Firestore and the JSON file already upserted. SQL ran a plain
+UPDATE and GraphQL an `update_*_by_pk` mutation, which wrote nothing when no record matched; both now
+compile an upsert:
+
+- MySQL and MariaDB: `INSERT … ON DUPLICATE KEY UPDATE`;
+- PostgreSQL and SQLite: `INSERT … ON CONFLICT (…) DO UPDATE`;
+- SQL Server and Oracle: `MERGE`;
+- GraphQL: an insert mutation with `on_conflict`.
+
+An implementation that cannot upsert throws a `DatabaseExceptionInterface` when nothing was written.
+A null identity still inserts, but `save()` does not report the identity the backend assigns: an entity
+whose caller needs its identity carries a client-generated one. The signature is unchanged, so a 1.x minor
+can add a sub-interface whose insert returns the assigned identity.
 
 ## 4. Driver-Specific Execution Specifications
 
