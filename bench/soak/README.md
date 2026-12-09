@@ -28,14 +28,9 @@ restart and alerts on one outside a Redis fault window.
 ## Before the run
 
 - **The image**, built on host 1 from a clean export of the recorded commits, never from the working tree, then
-  checked. Archive the check's record with the run:
-
-  ```sh
-  X=~/exports/$(git rev-parse --short HEAD)    # a new folder: the export refuses an existing one
-  bench/scripts/clean-export.py export --out $X
-  docker build -f $X/workspace/docker/prod/Dockerfile -t waffle-workspace:prod $X
-  bench/scripts/clean-export.py check-image waffle-workspace:prod --record $X.image-check.json
-  ```
+  checked. Archive the check's record with the run.
+  The commands are in `bench/VM-SETUP.md` §5, *The workspace image*: the submodules to check out and the export
+  limited to them (academy, private, is never checked out on a VM).
 - **Alerts**, in `~/.config/waffle-soak/alert.env` (mode 0600, outside the checkout; `soak.py` refuses anything else):
 
   ```sh
