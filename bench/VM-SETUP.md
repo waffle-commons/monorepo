@@ -4,9 +4,10 @@ Every published soak or benchmark figure comes from a rented VM that exists for 
 never from the laptop (AGENTS.md §7, `Roadmap_Beta8.md` D4: "no dedicated machines; hourly VMs, for the runs
 only"). The maintainer creates and pays for each VM; this page is what to create and what to run on it.
 
-> **Status (2026-12-04):** the steps below prepare a machine. A run also needs the 72 h harness and the workspace
-> production image (`[X-PREREQ-INFRA]`), and for the gateway the build path from the local beta8 tree (D1). None of
-> them exists yet, so the first VM to create is the STAB-01 one, for the shakedown, once they do.
+> **Status (2026-12-09):** the steps below prepare a machine. The workspace production image
+> (`workspace/docker/prod/`) and the 72 h harness (`bench/soak/`) exist, tried end to end on the laptop (a function
+> check, never a figure). For the gateway, the build path from the local beta8 tree (D1) is still to come. The first
+> VM to create is the STAB-01 one, for the shakedown.
 
 ## 1. The runs and their machines
 
@@ -91,7 +92,7 @@ scp /tmp/gateway-beta8.bundle <vm>:
 git clone -b pre-release/0.1.0-beta8 gateway-beta8.bundle ecoshield-gateway
 ```
 
-Images are built on the VM (x86_64, while the laptop is arm64) from those commits. The run records each image ID,
+Images are built on the VM (x86_64) from those commits. The run records each image ID,
 the umbrella commit and the gateway commit.
 
 ## 6. Run
@@ -104,7 +105,10 @@ the umbrella commit and the gateway commit.
 - GATE-03, on host 2: set `LEGACY_BIND=<host 2's private address>` in the gateway's `.env`, so that G reaches the
   legacy reference path over the private network and nothing else does. Never `0.0.0.0`: the bench monolith is a
   frozen legacy with known advisories (the gateway's `bench/legacy-symfony/README.md`).
-- `run-bench.sh` refuses to start over an existing series; the soak harness, still to be written, must too.
+- `run-bench.sh` refuses to start over an existing series, and so does the soak harness: each run has its own
+  directory, and `soak.py prepare` refuses an existing one.
+- STAB-01, the workspace stack: `bench/soak/README.md` (prepare, up, alert-test, run in `tmux`, the four faults,
+  analyze, down). Its alert file lives in `~/.config/waffle-soak/alert.env` on host 1, never in the checkout.
 
 ## 7. Collect, then delete
 

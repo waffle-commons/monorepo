@@ -1,0 +1,164 @@
+# bench/soak/docker-compose.workspace.yml: the workspace subject of the 72 h soak ([STAB-01], plan 4.2 and 4.3).
+#
+# The production image only (workspace/docker/prod/Dockerfile, built from a clean export), two replicas behind a
+# load balancer that checks /readyz (the rolling-restart fault needs two: restarting a single replica is an
+# outage, not a drain), PostgreSQL, Redis, the queue worker and the producer that keeps it busy.
+#
+# soak.py writes every variable below into the run's own env file (secrets drawn at random, never in git) and
+# starts this file with `docker compose --env-file <run>/stack.env -f docker-compose.workspace.yml`. The values
+# it records with the run are the ones it passed here. Nothing restarts on its own (`restart: "no"`) but the queue
+# worker (below): a container that stops is a finding, and the harness raises an alert instead of hiding it.
+name: ${SOAK_PROJECT:?soak.py names the project after the run}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "20"
+
+x-app: &app
+  image: ${WORKSPACE_IMAGE:?the workspace production image, by digest}
+  env_file: ${SOAK_APP_ENV_FILE:?the run's app env file, written by soak.py}
+  environment: &app-environment
+    APP_ENV: bench
+    APP_DEBUG: "0"
+    MAX_REQUESTS: ${MAX_REQUESTS:?above the run's total requests per worker, recorded with the run}
+    FRANKENPHP_CONFIG: "worker ./public/index.php ${WORKER_COUNT:?}"
+    WAFFLE_AOT: ${WAFFLE_AOT:-1}
+    WAFFLE_CONNECTION_TRACKER: ${WAFFLE_CONNECTION_TRACKER:-1}
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_NAME: waffle
+    DB_USER: waffle
+    REDIS_DSN: redis://redis:6379
+    # The drain without a preStop hook (Docker, Compose, ECS), as `wfl rolling-restart --path=delay` runs it: on
+    # SIGTERM, /readyz answers 503 for 5 s, the load balancer's 1 s checks take the replica out, then the 25 s
+    # grace lets the requests in flight finish. stop_grace_period (35 s) covers both.
+    CADDY_SHUTDOWN_DELAY: 5s
+    CADDY_GRACE_PERIOD: 25s
+  # A read-only root: the code and the AOT artefacts (var/cache) stay as the image built them, and only the
+  # tmpfs below take writes. The mode is octal, 0o1777: Compose reads a bare 1777 as a decimal number and the
+  # non-root user could then write nothing (skeleton/docker-compose.prod.yml). var/cache is never a tmpfs: it
+  # would hide the compiled container, routes and normalizers.
+  read_only: true
+  volumes:
+    - { type: tmpfs, target: /tmp, tmpfs: { mode: 0o1777 } }
+    - { type: tmpfs, target: /config, tmpfs: { mode: 0o1777 } }
+    - { type: tmpfs, target: /data, tmpfs: { mode: 0o1777 } }
+    - { type: tmpfs, target: /app/var/log, tmpfs: { mode: 0o1777 } }
+    - { type: tmpfs, target: /app/var/uploads, tmpfs: { mode: 0o1777 } }
+    - { type: tmpfs, target: /app/var/data, tmpfs: { mode: 0o1777 } }
+  cpuset: ${APP_CPUS:?the subject's CPU set}
+  restart: "no"
+  logging: *logging
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks: [soak]
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32
+    env_file: ${SOAK_DB_ENV_FILE:?the run's database env file, written by soak.py}
+    environment:
+      POSTGRES_DB: waffle
+      POSTGRES_USER: waffle
+    shm_size: 256m
+    cpuset: ${DATA_CPUS:?the database and Redis CPU set}
+    restart: "no"
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U waffle -d waffle"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [soak]
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    # Append-only file on: the Redis restart fault tests reconnection, not the loss of the queue's streams.
+    command: ["redis-server", "--appendonly", "yes", "--save", ""]
+    cpuset: ${DATA_CPUS:?}
+    restart: "no"
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [soak]
+
+  migrate:
+    <<: *app
+    profiles: [setup]
+    command: ["php", "bin/waffle", "db:migrate"]
+
+  app-1:
+    <<: *app
+    stop_grace_period: 35s
+
+  app-2:
+    <<: *app
+    stop_grace_period: 35s
+
+  worker:
+    <<: *app
+    # Limits above the campaign: the worker would otherwise stop after 1000 messages (its default) and end the
+    # queue's endurance run. At 128 MB it still stops, and that is a finding: soak.py alerts on the restart, or on
+    # the stopped container.
+    command: ["php", "bin/waffle", "queue:work", "--max-messages=100000000", "--memory-limit=128"]
+    # The image's check asks Caddy's admin API, which a console process does not run: soak.py watches the
+    # worker through its state and its log instead.
+    healthcheck: { disable: true }
+    # queue:work exits 1 when the queue fails (a Redis restart) and counts on its supervisor to start it again:
+    # its documented fail mode. Docker is that supervisor here, for the worker only; the replicas keep
+    # `restart: "no"`. soak.py counts every restart and alerts on one outside a Redis fault window.
+    restart: on-failure
+
+  producer:
+    <<: *app
+    command: ["php", "bin/waffle", "bench:enqueue", "--rate=${QUEUE_RATE:?messages per second}"]
+    # The producer generates load, like k6: it runs beside the load balancer, off the subject's CPUs.
+    cpuset: ${LB_CPUS:?}
+    healthcheck: { disable: true }
+    depends_on:
+      worker:
+        condition: service_started
+
+  # The upstream of the fan-out route (/async/fan-out calls http://waffle-downstream/trace-downstream): a third
+  # instance of the same image, off the subject's CPUs. Stopping it is the soak's upstream-outage fault.
+  downstream:
+    <<: *app
+    environment:
+      <<: *app-environment
+      WAFFLE_SERVICE_NAME: waffle-downstream
+    cpuset: ${LB_CPUS:?}
+    networks:
+      soak:
+        aliases: [waffle-downstream]
+
+  lb:
+    image: dunglas/frankenphp:1.13.6-php8-trixie@sha256:16459935c294791b28d6895cc4b155b99c0bdbb61c7cacc63ac96785db12ca57
+    command: ["frankenphp", "run", "--config", "/etc/caddy/Caddyfile"]
+    volumes:
+      - type: bind
+        source: ./lb/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+    ports:
+      # Loopback by default: the soak's k6 runs on the host itself (bench/VM-SETUP.md).
+      - "${SOAK_BIND:-127.0.0.1}:${SOAK_PORT:?}:8094"
+    cpuset: ${LB_CPUS:?the load balancer's CPU set}
+    # Its admin API is off: the image's check would fail. The replicas' /readyz checks are its health.
+    healthcheck: { disable: true }
+    restart: "no"
+    logging: *logging
+    depends_on:
+      - app-1
+      - app-2
+    networks: [soak]
+
+networks:
+  soak:
