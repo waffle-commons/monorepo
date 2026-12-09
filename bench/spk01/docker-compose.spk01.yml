@@ -1,0 +1,90 @@
+# bench/spk01/docker-compose.spk01.yml: the subject of the SPK-01 gate ([SPK-01] [ASYNC-01], D11): what one request's
+# deferred tasks cost, measured on the workspace production image (workspace/docker/prod/Dockerfile, built from a
+# clean export), never the dev image.
+#
+# One replica, published on host 2's private address so that generator G reaches it over the private network (a
+# throughput figure never comes from a generator on the measured host), with PostgreSQL and Redis: every request
+# passes the rate limiter's Redis bucket, and /readyz checks both. The replica is configured as the soak's
+# (bench/soak/docker-compose.workspace.yml), with two differences: no load balancer, and the connection tracker off,
+# as in production. spk01.py writes every variable below into the run's own env files (secrets drawn at random,
+# never in git) and records the values it passed.
+name: ${SPK01_PROJECT:?spk01.py names the project after the run}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32
+    env_file: ${SPK01_DB_ENV_FILE:?the run's database env file, written by spk01.py}
+    environment:
+      POSTGRES_DB: waffle
+      POSTGRES_USER: waffle
+    shm_size: 256m
+    cpuset: ${DATA_CPUS:?the database and Redis CPU set}
+    restart: "no"
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U waffle -d waffle"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [spk01]
+
+  redis:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--save", ""]
+    cpuset: ${DATA_CPUS:?}
+    restart: "no"
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [spk01]
+
+  app:
+    image: ${WORKSPACE_IMAGE:?the workspace production image}
+    env_file: ${SPK01_APP_ENV_FILE:?the run's app env file, written by spk01.py}
+    environment:
+      # APP_ENV=bench opens /bench/defer (config/app_bench.yaml) and lifts the limiter's thresholds above the
+      # offered rate; every other production guard stays on.
+      APP_ENV: bench
+      APP_DEBUG: "0"
+      MAX_REQUESTS: ${MAX_REQUESTS:?above the run's total requests per worker, recorded with the run}
+      FRANKENPHP_CONFIG: "worker ./public/index.php ${WORKER_COUNT:?}"
+      WAFFLE_AOT: "1"
+      WAFFLE_CONNECTION_TRACKER: "0"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: waffle
+      DB_USER: waffle
+      REDIS_DSN: redis://redis:6379
+    # A read-only root, as in the soak: only the tmpfs below take writes (octal mode, see the soak's file).
+    read_only: true
+    volumes:
+      - { type: tmpfs, target: /tmp, tmpfs: { mode: 0o1777 } }
+      - { type: tmpfs, target: /config, tmpfs: { mode: 0o1777 } }
+      - { type: tmpfs, target: /data, tmpfs: { mode: 0o1777 } }
+      - { type: tmpfs, target: /app/var/log, tmpfs: { mode: 0o1777 } }
+      - { type: tmpfs, target: /app/var/uploads, tmpfs: { mode: 0o1777 } }
+      - { type: tmpfs, target: /app/var/data, tmpfs: { mode: 0o1777 } }
+    cpuset: ${APP_CPUS:?the subject's CPU set}
+    ports:
+      # Host 2's private address on a measurement VM; 127.0.0.1 for a function check on one machine. Never 0.0.0.0.
+      - "${SPK01_BIND:?}:${SPK01_PORT:?}:80"
+    restart: "no"
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [spk01]
+
+networks:
+  spk01:

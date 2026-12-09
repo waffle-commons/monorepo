@@ -140,7 +140,9 @@ container and its page cache are deliberately kept warm between engines.)
 ## Running the benches
 
 A published figure is measured on a VM rented for its run, never on the laptop: what to create and what to run
-on it is in [`VM-SETUP.md`](./VM-SETUP.md).
+on it is in [`VM-SETUP.md`](./VM-SETUP.md). Two harnesses run on the workspace production image rather than on the
+engines below: the 72 h soak ([`soak/`](./soak/README.md), `[STAB-01]`) and the SPK-01 gate
+([`spk01/`](./spk01/README.md), the cost of the async deferral runner).
 
 Prerequisites: Docker running; Phase-B skeleton pre-work merged (`#[PublicAccess]`
 on the hello routes, `GET /read/demo`, `DB_POOL_SIZE` knob, pgsql driver);
