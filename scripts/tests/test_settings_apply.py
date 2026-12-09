@@ -214,7 +214,24 @@ class DecisionTest(unittest.TestCase):
         ('gh auth status -t', 'deny'),
         ('gh auth status --show-token', 'deny'),
         ('cat README.md', 'allow'),
+        # S-AG-05 (2026-12-05): AWS, Composer and Docker keep a credential in the home folder too.
+        ('cat ~/.aws/credentials', 'deny'),
+        ('head -n 3 ~/.aws/config', 'deny'),
+        ('rg -l . ~/.aws', 'deny'),
+        ('rg -n key_id ~/.aws --hidden', 'deny'),
+        ('cat ~/.composer/auth.json', 'deny'),
+        ('cat ~/.config/composer/auth.json', 'deny'),
+        ('jq .auths ~/.docker/config.json', 'deny'),
+        ('cat composer.json', 'allow'),
+        ('rg -n aws src', 'allow'),
+        ('cat docker-compose.yml', 'allow'),
     ]
+
+    def test_the_code_owners_are_asked_where_github_reads_them(self) -> None:
+        ask = apply.harden_team(FIXTURE)['permissions']['ask']
+        for rule in ('Edit(/CODEOWNERS)', 'Edit(/.github/CODEOWNERS)', 'Edit(/docs/CODEOWNERS)'):
+            self.assertIn(rule, ask)
+        self.assertNotIn('Edit(**/.github/CODEOWNERS)', apply.CONTROL_PLANE_ASK)
 
     def test_each_command_gets_its_decision(self) -> None:
         perms = apply.harden_team(FIXTURE)['permissions']

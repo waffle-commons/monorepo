@@ -30,10 +30,16 @@ Team settings (.claude/settings.json, committed):
         --upload-pack); deny `docker context use`;
       - the dev container's commands pinned: `docker exec` into waffle-dev
         allows named composer scripts and tools only, and a command that slips
-        another container in before `waffle-dev` is denied.
+        another container in before `waffle-dev` is denied;
+      - the shell denies cover the credential stores the guard's own rules
+        miss in a plain spelling (`~/.config/gh`, `~/.npmrc`, `~/.netrc`,
+        `~/.git-credentials`, `~/.aws`, Composer's `auth.json`, Docker's
+        `config.json`), and the edit rule for the code owners names the
+        umbrella's `/CODEOWNERS` (the maintainer's call of 2026-12-05).
     Two more layers close them: `.git` and `.claude` are read-only inside
-    waffle-dev (workspace/docker-compose.yml), and a GitHub tag ruleset on
-    `*.*.*` (the maintainer's to create).
+    waffle-dev (workspace/docker-compose.yml), and the umbrella-only GitHub tag
+    ruleset on `*.*.*`, "release-tags-umbrella", with no bypass
+    (scripts/rulesets.sh checks it).
 
 Personal opt-ins (.claude/settings.local.json, gitignored), only when asked:
   --telemetry     Claude Code's OpenTelemetry metrics on a local Prometheus
@@ -124,7 +130,11 @@ CONTROL_PLANE = (
     "**/scripts/claude/**",
     "**/scripts/mcp/**",
     "**/scripts/release-audit.py",
-    "**/.github/CODEOWNERS",
+    # The umbrella's code owners live at its root (a leading `/` is the project root). GitHub reads
+    # `.github/CODEOWNERS` first and `docs/CODEOWNERS` last: a new file there would shadow the root one.
+    "/CODEOWNERS",
+    "/.github/CODEOWNERS",
+    "/docs/CODEOWNERS",
     "**/AGENTS.md",
     "**/CLAUDE.md",
 )
@@ -158,6 +168,13 @@ CREDENTIAL_DENY = [f"Read({path})" for path in HOME_SECRETS] + [
     "Bash(*.npmrc*)",
     "Bash(*.netrc*)",
     "Bash(*.git-credentials*)",
+    # AWS keeps its keys under one folder: a path into it, or the folder itself (`rg -l . ~/.aws`).
+    "Bash(*.aws/*)",
+    "Bash(*/.aws)",
+    "Bash(*/.aws *)",
+    # Composer's token store (`~/.composer/auth.json`, `~/.config/composer/auth.json`) and Docker's registry logins.
+    "Bash(*composer/auth.json*)",
+    "Bash(*.docker/config.json*)",
     "Bash(git credential*)",
     "Bash(git -C * credential*)",
     "Bash(gh auth status *--show-token*)",
