@@ -619,6 +619,66 @@ The commit list is in the local register (`project_system/Notes/beta8-kickoff/c1
 - **Still to do before the gate:** the soak harness (only a draft clean-export script exists), cockpit 0.7.8 and
   its combined fix-check, delta-1's last 15 verifications and its triage.
 
+### 2026-12-09 (afternoon) — delta-1 triaged, the workspace production image, the soak harness, two runtime defects
+
+As recommended, on the maintainer's standing word of 2026-12-09: local commits, nothing pushed.
+
+- **Delta-1, ready for the maintainer's decisions:** its last 15 verifications, then its triage. 82 findings:
+  0 critical, 0 high, 13 medium, 53 low, 16 info; the proposal sorts them 26 MUST, 2 SHOULD, 54 COULD. `wfl
+  audit:check` is clean, with one PLAUSIBLE verdict left as such. Every decision field is empty: the decisions are
+  the maintainer's (`project_system/Audits/Beta8/delta-1/`).
+- **The workspace production image (C3):** `workspace/docker/prod/`, built from the clean export. The AOT
+  artefacts are compiled at build time into a cache the worker cannot write, preload is on, the worker runs as a
+  non-root user, and the soak stack runs it on a read-only root. `APP_ENV=bench` (`config/app_bench.yaml`) opens
+  the SPK-01 deferral route (`/bench/defer`, every parameter bounded), closed in every other environment.
+  `WAFFLE_CONNECTION_TRACKER` turns the connection tracker on outside dev, for the soak (workspace `14e7975`).
+- **The soak producer:** `bench:enqueue` puts e-mails on the queue at a fixed rate, so that `queue:work` works
+  for the whole campaign (workspace `b8b72e9`).
+- **A metrics defect, found while booting the soak stack:** `waffle_http_requests_total` counted every
+  application exception (a 400 on a bad host, a 401, a 404, a 422, a 429…) as a 500. `TracingMiddleware` records
+  the status it sees; the error renderer decides the real one, further out. Fixed where the stack is wired: the
+  same error handler again, just inside the tracing middleware (workspace `f42d8d9`, with a wiring test), and
+  documented in `how-to/enable-telemetry-and-metrics.md` step 3 (documentation `eec7df3`) and the telemetry
+  README (`f9a0744`). Teaching the middleware the rendered status would need a contract: proposed for after v1,
+  the maintainer's call.
+- **The 72 h soak harness (`[STAB-01]`):** `bench/soak/` (umbrella `f310ef0`). `soak.py` prepares a run (its own
+  directory outside the checkout, secrets in `env/`, `MAX_REQUESTS` above the run's total) and brings up two
+  replicas behind a `/readyz` load balancer, with PostgreSQL, Redis, the queue worker, the producer and the
+  fan-out's downstream. It then runs k6 (`bench/k6/scenarios/soak-workspace.js`). Every minute it samples and
+  scans the logs and k6's failures; every hour it regresses the slopes with their 95 % bound. It alerts the
+  maintainer's phone and never restarts the app. `chaos` injects one fault at a time; `down` collects every log.
+  55 tests.
+- **Three laptop trials** (a function check, never a figure) went through the four faults. The rolling restart
+  lost no request. On the Redis restart the limiter failed open and the queue worker was restarted. The fan-out
+  failed inside the upstream window, then its breaker closed. The trials found eight defects in the harness or
+  its stack, each fixed before the commit:
+  - `queue:work` exits 1 when Redis restarts and counts on a supervisor (its documented fail mode): Docker
+    restarts the worker, and only it, and the harness counts each restart;
+  - the FrankenPHP process's descriptors are root's to list (its binary carries a file capability): the probes
+    run as root, read only;
+  - the sampling-gap check never saw a sample succeed (it compared bound methods with `is`);
+  - a leak alert fired on minutes of warm-up: it now waits for a settled fit of 6 hours;
+  - a counter's growth, and a k6 failure (stamped to the second), were dated by a point: both are now judged
+    over their whole interval against the fault windows;
+  - an alert held inside a fault window silenced the same alert for 30 minutes after it;
+  - an exception in the hourly analysis would have ended the run: every step of the instrument is guarded;
+  - the pool gauges read 0 (D-162): sampled, not analysed.
+- **A pool defect, found by the database-restart trial:** a connection the database dropped mid-transaction
+  stayed inside its transaction (its rollback failed), and inside the ping freshness window ([CARRY-01]) the pool
+  dispensed it again without the probe: the next request failed with "There is already an active transaction".
+  The pool now turns such a connection away and opens a new one (data `c3019d7`, two tests, red then green;
+  documentation `0e01e79`). Before runtime-final, as a bug fix. A fourth trial, on an image built from the clean
+  export at `5bc509a`, restarted the database twice: the error did not come back, and the run ended without a
+  finding (every failed request inside a window, no error line outside one, no orphaned connection).
+- **For the maintainer, a design question the trial raised:** both replicas' `/readyz` check the database, so
+  during the database restart both left the load balancer at once and every route answered 503 for about two
+  seconds, the routes that never touch the database included. It falls inside the fault window. Whether readiness
+  should check a database every replica shares is the maintainer's call (RFC-023); nothing is changed.
+- **Pins:** umbrella `336a86d` (workspace, documentation, telemetry) and `5bc509a` (data, documentation).
+- **Still to do before the gate:** SPK-01's k6 scenario, its run script and its GATE-RESULT template;
+  `bench/VM-SETUP.md`'s per-run sections; cockpit 0.7.8 and its combined fix-check; the maintainer's delta-1
+  decisions.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
