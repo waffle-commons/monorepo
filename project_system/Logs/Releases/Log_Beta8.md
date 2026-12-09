@@ -757,6 +757,37 @@ the standing word of 2026-12-09: local commits after the push.
   - `/reload-plugins`, then `wfl ai:settings --write`, recreate `waffle-dev` and commit the settings (AI-settings);
   - the delta-1 decisions; the push of the local commits since `fcc7ba7`.
 
+### 2026-12-09 (late night) — the re-check on 0.7.9, the push, cockpit 0.7.10
+
+On the maintainer's word for one re-check and the push; cockpit 0.7.10 as recommended, on the standing word of
+2026-12-09.
+
+- **The push:** the umbrella's five local commits (`fcc7ba7..04e4eca`); no tag.
+- **The re-check** (one blind finding verifier on `umbrella@ca6a5f4`, 168,619 tokens): S-AG-03, S-AG-05 and S-AG-09
+  fail again, each on routes of the classes below. Nothing recorded with `wfl audit:fixed`. The verdicts (local) are
+  kept under dated names beside the earlier rounds.
+- **Cockpit 0.7.10** (umbrella `1045ee8`, `c1afad9`), tests first (315 tests, 16 new; `tsc`, `claude plugin validate`
+  and `wfl ai:check` clean; a probe on this machine's real paths, 0 unexpected). Fix classes:
+  - S-AG-05, S-AG-09: a path counts in every spelling the volume and the kernel give it, and fails closed where the
+    guard cannot place it;
+  - S-AG-05: a link to, or a recursive copy of, a folder that holds a credential area is refused;
+  - S-AG-03, S-AG-05: a reader option that runs a program, loads a module or writes a file is refused in every
+    spelling the tool accepts;
+  - S-AG-09: the blind verifier reads nothing outside the umbrella that may hold copies of a run's files, nor the
+    local notes.
+
+  S-AG-03, -05 and -09 stay open in the ledger until a fix-check holds them. The choices, the residuals and the
+  routes are in a local note (`project_system/Notes/beta8-kickoff/cockpit-0.7.10-2026-12-09.md`).
+- **For the maintainer:**
+  - `/reload-plugins` (the loaded cockpit stays 0.7.9 until then);
+  - confirm or veto three choices: another spelling of a path (an external volume included) is refused to every
+    tool; `~name` and a climb out of a folder are refused to every reader; the blind verifier narrows a long output
+    instead of reading the saved copy;
+  - one re-check of S-AG-03, -05 and -09 on `umbrella@1045ee8` (one blind verifier, about 170–250k tokens);
+  - the push of `1045ee8`, `c1afad9` and this entry;
+  - still open: `wfl ai:settings --write` and recreating `waffle-dev`, the delta-1 decisions, the 0.7.9 choices, the
+    consumers' lock refresh.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
