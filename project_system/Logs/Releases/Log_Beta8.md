@@ -588,6 +588,37 @@ aliases: []
   - the gateway, on its `pre-release/0.1.0-beta8` branch: GW-01, GW-14, GW-02 and GW-04 (`6f6a822`, `c301e5d`, `11f7ddf`, `efb609e`, 17:26–17:30).
 - **Found while recording, for the maintainer:** the register and the ledger's §10.1 have `BC-POLICY.md` state that `run()` drains up to budget × 8 tasks. Since async `65c82a2` (2026-11-22) the budget spans every drain round, so one request runs at most `$budget` tasks in all, over up to 8 rounds (the `MAX_ROUNDS` docblock and async's README). `Roadmap_Beta8.md` records the two limits without the product; the `BC-POLICY.md` line waits for the maintainer's word.
 
+### 2026-12-09 — the contracts wave closed, C2, the docs pass, and the 12-05 umbrella lanes
+
+Everything below was done as recommended on the maintainer's standing word of 2026-12-09 ("continue as long as
+you need to proceed with recommendations in order to have the beta8 ready ASAP"): local commits, nothing pushed.
+The commit list is in the local register (`project_system/Notes/beta8-kickoff/c1-closeout-decisions-2026-12-09.md`).
+
+- **The 12-05 decisions recorded** in the roadmaps and AGENTS.md (umbrella `7b318f0`).
+- **C1, the contracts wave, closed:** the 32 small contract-text calls of its close-out, recorded as BC ledger
+  §10.6, then contracts pinned (umbrella `ba6c98e`).
+- **C2 complete:** every framework component, the skeleton, the workspace and the gateway follow the frozen
+  contracts, each with its definition of done green. The DIAG-02 sweep marked or fixed the services the dev boot's
+  compliance scan now checks. The docs pass brought `documentation/` to the beta8 contracts, with an upgrade note
+  on that scan, and its README to `0.1.0-beta8` (pins `55d0de5`, `f45f0c5`, `a84f349`).
+- **The maintainer's go on three open questions:** the reactive-broadcast skill follows the SPK-02 no-go
+  (`f7116c2`); RFC-022 §3.2, `save()` is an upsert (`551a058`); the documentation README (above).
+- **The 12-05 umbrella lanes,** left in the working tree when the prep workflow hit the usage limits, each
+  reviewed against its brief, the register and the code:
+  - D15 in `release-wave.yml`, with the skills and reference pages on the release-day order (`f900774`);
+  - two `wfl ci:check` rules, D15 and GW-09 (the gateway's stack images are the skeleton's), with their tests
+    (`63e93c2`);
+  - the umbrella CI's skeleton job (`54a9618`, plan 5.6);
+  - the umbrella tag lock's template, so `wfl rulesets:check` expects it (`a16da45`; 30 aligned);
+  - the code owners' control plane (`3573636`) and the `wfl ai:settings` denies (`d542b22`);
+  - the nine remaining RFC edits of `[DOC-02]` (`d5d4bda`);
+  - the umbrella CHANGELOG's first beta8 lines (`649a22d`).
+- **Found:** the committed `.claude/settings.json` still lacks the hardened rules `scripts/claude/settings-apply.py`
+  holds (its dry run adds 136 lines). The S-AG findings they fix stay open until the maintainer runs
+  `wfl ai:settings --write`.
+- **Still to do before the gate:** the soak harness (only a draft clean-export script exists), cockpit 0.7.8 and
+  its combined fix-check, delta-1's last 15 verifications and its triage.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
@@ -614,4 +645,6 @@ _The release-day order, the dry run and the wave._
   3. Once that run is clean, the LIVE wave is dispatched on the tag (`release-wave.yml`, `dry_run=false`).
   4. The ruleset goes back on.
 
-  Until `release-wave.yml` carries D15, a tag push runs the LIVE wave.
+  `release-wave.yml` carries D15 since umbrella `f900774` (2026-12-09), and `wfl ci:check` holds it there. Before
+  that commit reaches the remote, a tag push runs the LIVE wave. The ruleset is `release-tags-umbrella` (no bypass),
+  and `wfl rulesets:check` reports it while it is off (`a16da45`).
