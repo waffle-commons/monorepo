@@ -78,8 +78,8 @@ If either fails on a fresh clone, **that is a bug** — open an issue against `w
 with the output.
 
 `academy` has no gate at its root: its sandbox takes the DoD by its path,
-`wfl dod academy/sandbox`, and its labs, a course whose tests fail until each lesson is solved, keep
-theirs, `wfl academy:test`.
+`wfl dod academy/sandbox`, and its labs, a course whose tests fail until each lesson is solved, are
+gated by their answer key, `composer verify` in `academy/labs`.
 
 ## 4. Fan a command out across every component
 

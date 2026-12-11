@@ -21,8 +21,9 @@
 # academy holds no gate of its own: it is a submodule whose own submodules are
 # an application and a course. Its sandbox takes this gate by its path, as
 # igor.sh names it (`scripts/dod.sh academy/sandbox`). Its labs are a TDD course
-# whose tests fail until each lesson is solved, so they keep their own gate
-# (`wfl academy:test`; `composer verify` in academy/labs runs the answer key).
+# whose tests fail until each lesson is solved, so their answer key is their
+# gate (`composer verify` in academy/labs: Mago and PHPUnit over the solutions);
+# `wfl academy:test` runs the students' suite.
 #
 # Everything runs inside the dev container (waffle-dev) via docker exec.
 #
@@ -82,10 +83,10 @@ fi
 # academy's root and its labs have no gate here (see the header): say where
 # their gate is, instead of failing on scripts that do not exist.
 if [ "$COMP" = "academy" ] && [ ! -f "$REPO_ROOT/academy/composer.json" ]; then
-  die "academy holds no gate of its own: run 'wfl dod academy/sandbox'; the labs keep their own gate ('wfl academy:test', and 'composer verify' in academy/labs)"
+  die "academy holds no gate of its own: run 'wfl dod academy/sandbox' for its sandbox; its labs are gated by their answer key ('composer verify' in academy/labs)"
 fi
 if [ "$COMP" = "academy/labs" ]; then
-  die "academy/labs keeps its own gate, since its tests fail until each lesson is solved: run 'wfl academy:test', and 'composer verify' in academy/labs (the answer key under Mago and PHPUnit)"
+  die "academy/labs is a course whose tests fail until each lesson is solved, so it is gated by its answer key: run 'composer verify' in academy/labs (Mago and PHPUnit over the solutions); 'wfl academy:test' runs the students' suite"
 fi
 
 # Container must be running.

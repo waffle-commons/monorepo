@@ -85,6 +85,22 @@ class DodSweepTest(unittest.TestCase):
         self.assertEqual(len(logs), 1)
         self.assertIn('DoD FAIL', logs[0].read_text())
 
+    def test_academys_sandbox_is_swept_by_its_path_and_the_labs_are_not(self) -> None:
+        write(self.root / 'scripts' / 'list-components.sh', '#!/bin/sh\nprintf "%s\\n" good academy\n', executable=True)
+        for repo in ('academy/sandbox', 'academy/labs'):
+            write(self.root / repo / 'composer.json', '{"scripts": {"mago": "mago"}}\n')
+        (self.root / 'academy' / 'docs').mkdir()
+
+        done = self.sweep()
+
+        self.assertRegex(done.stdout, r'(?m)^good\s+PASS')
+        self.assertRegex(done.stdout, r'(?m)^academy/sandbox\s+FAIL')
+        self.assertNotRegex(done.stdout, r'(?m)^academy\s')
+        self.assertNotIn('academy/labs', done.stdout)
+        self.assertNotIn('academy/docs', done.stdout)
+        self.assertIn('1/2 PASS', done.stdout)
+        self.assertEqual(len(list((self.root / 'tmp' / 'dod-sweep').glob('*/academy/sandbox.log'))), 1)
+
     def test_the_named_components_only(self) -> None:
         done = self.sweep('good')
         self.assertEqual(done.returncode, 0, done.stdout)

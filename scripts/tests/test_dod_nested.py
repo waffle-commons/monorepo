@@ -107,7 +107,7 @@ class DodNestedTest(unittest.TestCase):
 
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn("wfl dod academy/sandbox", done.stdout)
-        self.assertIn("wfl academy:test", done.stdout)
+        self.assertIn("answer key ('composer verify' in academy/labs)", done.stdout)
         self.assertEqual(self.calls(), [])
 
     def test_the_labs_keep_their_own_gate(self) -> None:
@@ -116,8 +116,8 @@ class DodNestedTest(unittest.TestCase):
         done = self.dod('academy/labs')
 
         self.assertEqual(done.returncode, 1, done.stdout)
-        self.assertIn('wfl academy:test', done.stdout)
-        self.assertIn('composer verify', done.stdout)
+        self.assertIn("gated by its answer key: run 'composer verify' in academy/labs", done.stdout)
+        self.assertIn("'wfl academy:test' runs the students' suite", done.stdout)
         self.assertEqual(self.calls(), [])
 
     def test_a_folder_of_academy_without_composer_json_is_not_gated(self) -> None:

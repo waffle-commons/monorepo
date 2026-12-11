@@ -7,7 +7,9 @@
 # tmp/dod-sweep/<run>/<component>.log (git-ignored); stdout gets one verdict
 # line per component, then the count and the log folder. With no component,
 # every gateable one: the check:all rule (a composer "mago" script,
-# component-template excluded).
+# component-template excluded). academy has no gate at its root: its
+# repositories take the sweep by their path (academy/sandbox), as dod.sh names
+# them, except the labs, which their answer key gates (see dod.sh).
 #
 # Use it before a push or after a change that touches several components; the
 # DoD of one component stays `wfl dod <comp>`.
@@ -37,11 +39,17 @@ for a in "$@"; do
 done
 
 if [ "${#comps[@]}" -eq 0 ]; then
+  gateable() { [ -f "$REPO_ROOT/$1/composer.json" ] && grep -q '"mago"' "$REPO_ROOT/$1/composer.json"; }
   while IFS= read -r p; do
     case "$p" in component-template) continue ;; esac
-    [ -f "$REPO_ROOT/$p/composer.json" ] || continue
-    grep -q '"mago"' "$REPO_ROOT/$p/composer.json" || continue
-    comps+=("$p")
+    if [ "$p" = academy ]; then
+      for d in "$REPO_ROOT"/academy/*/; do
+        n="academy/$(basename -- "$d")"
+        [ "$n" != academy/labs ] && gateable "$n" && comps+=("$n")
+      done
+      continue
+    fi
+    gateable "$p" && comps+=("$p")
   done < <("$REPO_ROOT/scripts/list-components.sh")
 fi
 [ "${#comps[@]}" -gt 0 ] || { printf '✗ no gateable component found\n' >&2; exit 1; }
