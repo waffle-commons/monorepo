@@ -50,9 +50,10 @@ Specs (`Roadmap_Beta8.md`, `[X-PREREQ-INFRA]`):
    `ufw`), with SSH from your own address only. No application port is open to the internet: the soaks' k6 runs on
    host 1 itself, G reaches host 2 over the private network, and monitoring goes through an SSH tunnel (§6).
 3. For runs a to c, create G in host 2's private network and note host 2's private address. On that network, host 2
-   admits G alone: SSH, and the ports of the run in progress (§6). The gateway publishes its port on every interface
-   (its compose has no bind variable such as the monolith's `LEGACY_BIND`: an open item with the maintainer), so on
-   hosts 1 and 2 the provider's firewall is what keeps it off the public address.
+   admits G alone: SSH, and the ports of the run in progress (§6). The gateway's lab, bench and measurement overlays
+   publish its port on loopback only (`GATEWAY_BIND`, default `127.0.0.1`; GW-03, decided 2026-12-05), as the
+   monolith's are (`LEGACY_BIND`). On host 2, set `GATEWAY_BIND=<host 2's private address>` so that G reaches it over
+   the private network; the provider's firewall still keeps every port off the public address.
 
 ## 4. Prepare the host (on the VM)
 
@@ -185,9 +186,10 @@ For every run:
 - **Not ready:** the gateway's production image from the local beta8 tree (D1) is still to come, and its harness
   (`bench/scripts/perf-run.sh` in the gateway) runs k6 on the measured host and reads the gateway through
   `docker exec`: driving it from G is still to come too.
-- **Network:** set `LEGACY_BIND=<host 2's private address>` in the gateway's `.env`, so that G reaches the legacy
-  reference path over the private network and nothing else does. Never `0.0.0.0`: the bench monolith is a frozen
-  legacy with known advisories (the gateway's `bench/legacy-symfony/README.md`). The gateway's own port: §3.
+- **Network:** set `LEGACY_BIND=<host 2's private address>` and `GATEWAY_BIND=<host 2's private address>` in the
+  gateway's `.env`, so that G reaches the legacy reference path and the gateway over the private network and nothing
+  else does. Never `0.0.0.0`: the bench monolith is a frozen legacy with known advisories (the gateway's
+  `bench/legacy-symfony/README.md`), and the perf overlay turns the gateway's rate limiter off (`APP_ENV=bench`).
 
 ### Run d — `[STAB-01]`, the 72 h soak (host 1)
 
