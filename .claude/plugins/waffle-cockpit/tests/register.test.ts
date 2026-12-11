@@ -164,7 +164,33 @@ describe('/dod', () => {
     await $.session.start(SESSION)
 
     const { text } = await $.command.run(commandOf('dod', '../etc'))
+    const nested = await $.command.run(commandOf('dod', 'auth/src'))
 
     expect(text).toContain('Not a component name')
+    expect(nested.text).toContain('Not a component name: auth/src')
+  })
+
+  test("takes academy's sandbox by its path", async ($, on) => {
+    const world = inUmbrella(on)
+    dodPasses(on, world)
+    await $.session.start(SESSION)
+
+    const { text } = await $.command.run(commandOf('dod', 'academy/sandbox'))
+    await until(world, () => world.toasts.some(toast => toast.startsWith('DoD')))
+
+    expect(text).toContain('Running wfl dod for academy/sandbox')
+    expect(world.runs).toContainEqual([`${ROOT}/bin/wfl`, 'dod', 'academy/sandbox'])
+  })
+
+  test("names the gates of academy's root and labs, and runs none for them", async ($, on) => {
+    const world = inUmbrella(on)
+    dodPasses(on, world)
+    await $.session.start(SESSION)
+
+    const { text } = await $.command.run(commandOf('dod', 'academy academy/labs'))
+
+    expect(text).toContain('wfl dod academy/sandbox')
+    expect(text).toContain('composer verify')
+    expect(world.runs.some(argv => argv[1] === 'dod')).toBe(false)
   })
 })

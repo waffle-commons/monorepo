@@ -21,12 +21,17 @@ import {
 } from './audit'
 import { applyLine, emptyRun, excerptOf, LineSplitter, summaryOf } from './dod'
 import {
+  dodNameOfFolder,
   EMPTY_EVIDENCE,
+  isDodName,
   isGated,
+  labsRecordOf,
   lintContextOf,
   localOf,
+  notDodOf,
   placeOf,
   recordOf,
+  runsLabsGate,
   runsOfOutput,
   staleOf,
   stopReasonOf,
@@ -102,7 +107,7 @@ const PR_GAP_MS = 5 * 60_000
 /** Bash commands after which the repository and umbrella lines are refreshed. */
 const REFRESHES_STATUS = /^\s*(git|gh|wfl|bin\/wfl|\.\/bin\/wfl|docker)\b/
 
-/** A component name as `wfl dod` takes it. */
+/** A component name as `wfl coverage:gaps` takes it (`wfl dod` also takes academy's repositories: isDodName). */
 const COMPONENT = /^[a-z0-9][a-z0-9-]*$/
 
 /** Bash commands whose output may hold `wfl dod` verdicts. */
@@ -434,7 +439,18 @@ function fieldOf(e: object, key: string): unknown {
 async function recordRuns($: EngineInterface, runs: readonly DodRun[]): Promise<void> {
   if (runs.length === 0) return
   const at = await $.clock.now()
-  const records = runs.map(run => recordOf(run, at))
+  await remember($, runs.map(run => recordOf(run, at)), at)
+}
+
+/** Remembers the labs' answer key, when a Bash command ran it to a verdict (their gate, not `wfl dod`). */
+async function recordLabs($: EngineInterface, output: string, isError: boolean): Promise<void> {
+  const at = await $.clock.now()
+  const record = labsRecordOf(output, isError, at)
+  if (record !== undefined) await remember($, [record], at)
+}
+
+/** The history with these records in (kept across sessions), and the evidence of each pass. */
+async function remember($: EngineInterface, records: readonly DodRecord[], at: number): Promise<void> {
   await update($, history, was => withRecords(was, records))
   await update($, evidence, was => records.filter(record => record.verdict === 'pass').reduce((acc, record) => withGreen(acc, record.component, at), was))
   await $.store.set(HISTORY_KEY, await read($, history))
@@ -948,7 +964,7 @@ async function registerTools($: EngineInterface): Promise<void> {
       'Run the waffle-commons definition-of-done gate (wfl dod: Mago zero output, clean PHPUnit OK, coverage, igor 0 KO) for one or more components and get a structured verdict per gate, with the failing excerpt. Use it instead of parsing `wfl dod` output. Pass ["--changed"] for every component with uncommitted changes.',
     inputSchema: {
       type: 'object',
-      properties: { components: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Component names (contracts, security, …), or ["--changed"].' } },
+      properties: { components: { type: 'array', items: { type: 'string' }, minItems: 1, description: "Component names (contracts, security, …; academy's sandbox by its path, academy/sandbox), or [\"--changed\"]." } },
       required: ['components'],
     },
   })
@@ -1106,6 +1122,10 @@ export const register: Register = (on, options) => {
       const output = ran.text ?? (ran.isError === true ? '' : `${ran.result?.stdout ?? ''}\n${ran.result?.stderr ?? ''}`)
       void recordRuns($, runsOfOutput(output)).catch(ignoreFailure)
     }
+    if (root !== undefined && runsLabsGate(e.command) && ran.deny === undefined) {
+      if (ran.isError === true) void recordLabs($, ran.text ?? '', true).catch(ignoreFailure)
+      else if (ran.result?.interrupted !== true) void recordLabs($, ran.text ?? `${ran.result?.stdout ?? ''}\n${ran.result?.stderr ?? ''}`, false).catch(ignoreFailure)
+    }
     // run_in_background, or Ctrl+B on a running command: either way the result names the task.
     const taskId = ran.deny === undefined && ran.isError !== true ? ran.result?.backgroundTaskId : undefined
     if (commandId !== undefined && shown !== undefined) {
@@ -1197,10 +1217,12 @@ export const register: Register = (on, options) => {
     if (components.length === 1 && components[0] === '--changed') {
       components = dirtyComponentsOf((await textOf($, [`${root}/scripts/changed-components.sh`], root, 30_000)) ?? '')
     }
-    const invalid = components.filter(component => !COMPONENT.test(component))
+    const invalid = components.filter(component => !isDodName(component))
     if (components.length === 0 || invalid.length > 0) return { result: `Give one or more component names (or ["--changed"]). Not valid: ${invalid.join(', ') || '(none given)'}` }
+    // academy's root and its labs are gated elsewhere: say where, and run (and record) nothing for them.
+    const elsewhere = components.map(notDodOf).filter((where): where is string => where !== undefined)
     const runs: DodRun[] = []
-    for (const component of components) {
+    for (const component of components.filter(one => notDodOf(one) === undefined)) {
       try {
         const out = await tracked($, `wfl dod ${component}`, () => collect($, [`${root}/bin/wfl`, 'dod', component], root), done => done.code === 0)
         const parsed = runsOfOutput(out.output)[0]
@@ -1216,7 +1238,8 @@ export const register: Register = (on, options) => {
       error: run.error || undefined,
       gates: run.steps.filter(step => step.state !== 'pending').map(step => ({ gate: step.name, state: step.state, message: step.message, excerpt: step.excerpt.length > 0 ? step.excerpt : undefined })),
     }))
-    return { result: JSON.stringify({ summary: summaryOf(runs), runs: report }, null, 2) }
+    const summary = [summaryOf(runs), ...elsewhere].filter(line => line !== '').join('\n')
+    return { result: JSON.stringify({ summary, runs: report }, null, 2) }
   })
 
   on('tool.call', { tool: TOOL_XREF }, async ($, e) => {
@@ -1369,18 +1392,22 @@ export const register: Register = (on, options) => {
       components = dirtyComponentsOf((await textOf($, [`${root}/scripts/changed-components.sh`], root, 30_000)) ?? '')
       if (components.length === 0) return { text: 'No component has uncommitted changes.' }
     } else if (words.length === 0) {
-      const inside = (await $.session.cwd()).slice(root.length + 1).split('/')[0] ?? ''
+      const inside = dodNameOfFolder((await $.session.cwd()).slice(root.length + 1))
       if (inside === '') return { text: 'Usage: /dod <component…> | --changed' }
       components = [inside]
     } else {
       components = words
     }
-    const invalid = components.filter(component => !COMPONENT.test(component))
+    const invalid = components.filter(component => !isDodName(component))
     if (invalid.length > 0) return { text: `Not a component name: ${invalid.join(', ')}` }
+    // academy's root and its labs are gated elsewhere: say where, and run nothing for them.
+    const elsewhere = components.map(notDodOf).filter((where): where is string => where !== undefined)
+    const runnable = components.filter(component => notDodOf(component) === undefined)
+    if (runnable.length === 0) return { text: elsewhere.join('\n') }
 
-    void runDod($, root, components).catch(ignoreFailure)
+    void runDod($, root, runnable).catch(ignoreFailure)
     await $.ui.open({ id: PANE, title: 'DoD' })
-    return { text: `Running wfl dod for ${components.join(', ')} in the DoD pane.` }
+    return { text: [`Running wfl dod for ${runnable.join(', ')} in the DoD pane.`, ...elsewhere].join('\n') }
   })
 
   on('command.run', { command: 'audit' }, async ($, e) => {

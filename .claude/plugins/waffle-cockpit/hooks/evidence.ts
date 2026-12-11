@@ -19,8 +19,37 @@ const GATED_FILE = /\.php$|(^|\/)(composer\.json|composer\.lock|mago\.toml|phpun
 const UNGATED_DIR = /(^|\/)(vendor|var|node_modules|\.git)\//
 
 /**
+ * The component whose folders are repositories of their own: academy holds no
+ * gate at its root, and `wfl dod` takes each of its repositories by its path
+ * (`wfl dod academy/sandbox`, scripts/dod.sh).
+ */
+const NESTED = 'academy'
+
+/** A folder name as `wfl dod` takes it. */
+const NAME = /^[a-z0-9][a-z0-9-]*$/
+
+/** A name `wfl dod` takes: a component, or one of academy's repositories by its path. */
+const DOD_NAME = /^(?:[a-z0-9][a-z0-9-]*|academy\/[a-z0-9][a-z0-9-]*)$/
+
+/**
+ * academy's labs: a course whose tests fail until each lesson is solved, so
+ * their answer key is their gate (Mago and PHPUnit over the solutions), not
+ * `wfl dod`.
+ */
+export const LABS = `${NESTED}/labs`
+
+/** The labs' gate, as the cockpit names it. */
+export const LABS_GATE = 'docker exec -w /waffle-commons/academy/labs waffle-dev composer verify'
+
+/** A Bash command that runs the labs' answer key. */
+const RUNS_LABS_GATE = /\/waffle-commons\/academy\/labs\b[^;&|]*\bcomposer\s+verify\b/
+
+const ANSI = /\u001b\[[0-9;]*m/g
+
+/**
  * The component a path belongs to, and its path inside it, when the path sits
- * in one of the umbrella's components; undefined otherwise.
+ * in one of the umbrella's components; undefined otherwise. Each of academy's
+ * repositories is a component of its own, named by its path (academy/sandbox).
  */
 export function placeOf(root: string, path: string, components: ReadonlySet<string>): { component: string; inner: string } | undefined {
   const prefix = `${root.replace(/\/+$/, '')}/`
@@ -28,10 +57,53 @@ export function placeOf(root: string, path: string, components: ReadonlySet<stri
   const rest = path.slice(prefix.length)
   const cut = rest.indexOf('/')
   if (cut <= 0) return undefined
-  const component = rest.slice(0, cut)
-  const inner = rest.slice(cut + 1)
-  if (!components.has(component) || UNGATED_DIR.test(inner)) return undefined
+  const top = rest.slice(0, cut)
+  if (!components.has(top)) return undefined
+  const nested = top === NESTED ? rest.indexOf('/', cut + 1) : -1
+  const component = nested > cut + 1 && NAME.test(rest.slice(cut + 1, nested)) ? rest.slice(0, nested) : top
+  const inner = rest.slice(component.length + 1)
+  if (UNGATED_DIR.test(inner)) return undefined
   return { component, inner }
+}
+
+/** Whether `wfl dod` takes this name: a component, or one of academy's repositories by its path. */
+export function isDodName(name: string): boolean {
+  return DOD_NAME.test(name)
+}
+
+/** The name `wfl dod` takes for a folder, from its path inside the umbrella: academy's repositories by theirs. */
+export function dodNameOfFolder(inner: string): string {
+  const [top = '', next = ''] = inner.split('/')
+  return top === NESTED && NAME.test(next) ? `${top}/${next}` : top
+}
+
+/** Where the gate of a name is when `wfl dod` is not it (academy's root, its labs); undefined otherwise. */
+export function notDodOf(name: string): string | undefined {
+  if (name === NESTED) return `${NESTED} has no gate of its own: run \`bin/wfl dod ${NESTED}/sandbox\` for its sandbox; ${LABS} is gated by its answer key (\`${LABS_GATE}\`).`
+  if (name === LABS) return `${LABS} is a course whose tests fail until each lesson is solved: its gate is its answer key, \`${LABS_GATE}\`.`
+  return undefined
+}
+
+/** Whether a Bash command runs the labs' answer key. */
+export function runsLabsGate(command: string): boolean {
+  return RUNS_LABS_GATE.test(command)
+}
+
+/**
+ * The labs' answer key as the history keeps it: a pass on PHPUnit's clean
+ * verdict (`OK (…)`, not `OK, but…`, read as scripts/phpunit-verdict.sh reads
+ * it) from a command that did not fail; a fail on a failed command or on any
+ * other verdict; nothing when the output shows neither (a pipe cut it short).
+ */
+export function labsRecordOf(output: string, isError: boolean, at: number): DodRecord | undefined {
+  const verdicts = output
+    .replace(ANSI, '')
+    .split('\n')
+    .filter(line => /^(OK|FAILURES!|ERRORS!|No tests executed!)/.test(line))
+  const last = verdicts.at(-1)
+  if (last === undefined && !isError) return undefined
+  const isClean = !isError && last !== undefined && last.startsWith('OK (')
+  return { component: LABS, verdict: isClean ? 'pass' : 'fail', at, coverage: '', failed: isClean ? [] : ['answer key'] }
 }
 
 /** Whether a component-relative path is one the DoD gate has to see again after a change. */
@@ -59,22 +131,28 @@ export function staleOf(evidence: Evidence): string[] {
     .sort()
 }
 
-/** What the model reads when the turn would end with stale components. */
+/** What the model reads when the turn would end with stale components: `wfl dod` for each, the answer key for the labs. */
 export function stopReasonOf(stale: readonly string[]): string {
   const list = stale.join(', ')
+  const dod = stale.filter(component => component !== LABS)
+  const hasLabs = dod.length < stale.length
+  const runs = [
+    ...(dod.length > 0 ? [`\`bin/wfl dod <component>\` (absolute path; or the mcp__waffle-cockpit__dod tool) for ${dod.join(', ')}`] : []),
+    ...(hasLabs ? [`the labs' answer key (\`${LABS_GATE}\`) for ${LABS}`] : []),
+  ]
   return [
-    `waffle-cockpit: ${list} changed since ${stale.length === 1 ? 'its' : 'their'} last green \`wfl dod\` (AGENTS.md §7: done means evidence).`,
-    `Run \`bin/wfl dod <component>\` (absolute path; or the mcp__waffle-cockpit__dod tool) for ${list} and report the verdict,`,
+    `waffle-cockpit: ${list} changed since ${stale.length === 1 ? 'its' : 'their'} last green ${hasLabs ? 'gate' : '`wfl dod`'} (AGENTS.md §7: done means evidence).`,
+    `Run ${runs.join(', and ')} and report the verdict,`,
     'or say plainly that the gate was not run and why. This reminder comes once per stop.',
   ].join(' ')
 }
 
-/** Every `wfl dod` run in a command's output, one per `═══ Definition of Done — c ═══` header. */
+/** Every `wfl dod` run in a command's output, one per `═══ Definition of Done — c ═══` header (c may be academy/sandbox). */
 export function runsOfOutput(output: string): DodRun[] {
   const runs: DodRun[] = []
   let run: DodRun | undefined
   for (const line of output.split('\n')) {
-    const header = /Definition of Done — ([a-z0-9][a-z0-9-]*)/.exec(line)?.[1]
+    const header = /Definition of Done — ([a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)?)/.exec(line)?.[1]
     if (header !== undefined) {
       if (run !== undefined) runs.push(run)
       run = emptyRun(header)
@@ -116,7 +194,9 @@ export function lintContextOf(component: string, inner: string, outputs: readonl
   const findings = outputs.flatMap(output => output.split('\n')).filter(line => !BENIGN.test(line))
   if (findings.length === 0) return undefined
   const shown = findings.slice(0, maxLines)
-  const more = findings.length > maxLines ? [`… ${findings.length - maxLines} more line(s): run \`wfl mago ${component}\``] : []
+  // `wfl mago` takes the umbrella's components only: one of academy's repositories runs its own.
+  const full = component.includes('/') ? `docker exec -w /waffle-commons/${component} waffle-dev composer mago` : `wfl mago ${component}`
+  const more = findings.length > maxLines ? [`… ${findings.length - maxLines} more line(s): run \`${full}\``] : []
   return [
     `waffle-cockpit instant check: Mago on ${component}/${inner} is not clean (zero output is the bar; this is an early warning, not the gate):`,
     ...shown,

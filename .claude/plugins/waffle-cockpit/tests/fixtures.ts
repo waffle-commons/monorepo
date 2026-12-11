@@ -77,6 +77,8 @@ export type World = { runs: string[][]; stdins: (string | undefined)[]; toasts: 
  * container's `stat -c %s` answers, one per look, before it shows the host's size.
  */
 export type Answers = {
+  /** What `scripts/list-components.sh` prints; contracts, security and http when absent. */
+  components?: string
   branch?: string
   container?: string
   changed?: string
@@ -95,7 +97,7 @@ const SYNCED_SIZE = '6\n'
 /** What git, gh, docker and the changed-components report answer, by command. */
 function stdoutOf(argv: readonly string[], answers: Answers): string {
   const line = argv.join(' ')
-  if (line.includes('list-components.sh')) return 'contracts\nsecurity\nhttp\n'
+  if (line.includes('list-components.sh')) return answers.components ?? 'contracts\nsecurity\nhttp\n'
   // The tracked composer.json is the working one; a git -C folder is where it says.
   if (argv[0] === 'git' && argv[3] === 'show' && argv[4] === 'HEAD:./composer.json') return answers.files?.[`${argv[2] ?? ''}/composer.json`] ?? ''
   if (argv[0] === '/bin/sh' && line.includes('pwd -P')) return `${argv[4] ?? ''}\n`
