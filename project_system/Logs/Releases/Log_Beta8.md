@@ -902,6 +902,41 @@ framework changes are local commits.
   covered, igor 0 KO.
 - **Left in step 3:** GW-15 (the maintainer's call), then GW-11; GW-10, the Redis TLS probe in the lab.
 
+### 2026-12-11 (night) — GW-15 fixed, GW-10's Redis TLS probe
+
+- **GW-15, fixed** (gateway `a3e1edb`, on the maintainer's call):
+  - The perf overlay sets `PHP_NUM_THREADS=2`: 2 workers and 2 regular threads, the 4 PHP threads of the
+    published campaign. Re-read on the export image: 4 threads, 2 of them workers. Production is unchanged
+    (20 threads, 16 workers).
+  - The harness reads the running pool (`/frankenphp/threads`) in its preflight and records it in the run's
+    environment. The report prints it, and falls back to the declared configuration for older runs.
+  - The Caddyfile comment states the 1.13 semantics. `ThreadPoolTest` holds both composes and the harness.
+- **GW-10, done** (gateway `52d3e93`). `bench/scripts/redis-tls-probe.sh` starts a throwaway TLS Redis and
+  connects the gateway's two Redis clients to it from the production image:
+  - the Redis is the compose's pinned image, with one-day certificates, on an internal network;
+  - each client goes through its own factory: phpredis through `RedisPoolFactory`, Predis through the
+    framework's `CacheFactory`.
+- **The probe's result on the export image:** all six cases behave as expected, for both clients.
+  - Accepted: the right certificate, and a private CA added to the store by a derived image.
+  - Refused:
+    - a wrong name ("subjectAltName did not match");
+    - an unknown CA, and a private CA against the image's store alone ("certificate verify failed");
+    - a plaintext Redis: the TLS handshake times out, with no fallback to plaintext.
+- **The image's CA store:**
+  - `/etc/ssl/certs/ca-certificates.crt`: 148 certificates, from Debian trixie's `ca-certificates`
+    20250419+deb13u1;
+  - `openssl.cafile` and `openssl.capath` are unset;
+  - the DSN cannot carry a CA, because the pool refuses a query (GW-13).
+- **`SECURITY.md`** documents that store and two ways to trust a private CA, both measured by the probe:
+  - a derived image that runs `update-ca-certificates`;
+  - `SSL_CERT_FILE`, which replaces the store's file.
+- **Gates:**
+  - Mago is clean. That includes the probe's client, named explicitly; a sanity check first showed that Mago
+    analyzes a named file outside its configured paths.
+  - `OK (183 tests, 891 assertions)`, 521 of 521 statements covered.
+  - igor: 24 OK, 0 KO.
+- **Left in step 3:** GW-11, the slow-client bound in `SECURITY.md`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
