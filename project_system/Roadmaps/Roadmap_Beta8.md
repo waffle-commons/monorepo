@@ -176,6 +176,11 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
   - WebAuthn Level 3's backup flags are not modelled in v1.0. `BC-POLICY.md` says so, and the docs and the verifier's docblock name the check this skips, "backup eligibility unchanged". 1.1 may add an optional interface on the stored credential (`Roadmap_Post_v1.md` §6).
   - Moved to contracts before the tag: `SignCountCompareAndSetInterface` and `WebAuthnRegistrationStoreInterface` (auth deletes its unreleased copies), `WebAuthnChallengeStoreInterface` (auth's becomes a deprecated empty `extends`, removed at RC1) and the ceremony header constant, `'X-Wfl-Webauthn-Ceremony'` (auth aliases it).
   - The value interfaces keep their getter methods (M-foundation-07 stays post-v1). Both `toArray()` methods return `array<string, scalar|array|null>` with `@throws`. D-026 to D-040 as written, without any "call-only" wording (BC ledger §10.1).
+- **Evidence 2026-12-11 (D11 met, tests only):** auth `48979c3` runs the literal vectors of WebAuthn Level 3 §16 (the W3C Recommendation of 25 August 2026) through `WebAuthnLibAdapter`, in `WebAuthnW3cTestVectorsTest` (11 tests). No amendment is needed: the beta5 fixture no longer stands in for the vectors.
+  - 16.2 (ES256, no attestation) and 16.6 (a 1023-byte credential id) register, then authenticate with the credential their registration produced. 16.5 (a ceremony in a cross-origin iframe, with `topOrigin`) is refused.
+  - Eight refusals each change one thing against 16.2: the challenge and the user-verification requirement in both ceremonies, the RP ID and the origin at registration, the signature and the signed authenticator data at authentication.
+  - The examples with an attestation statement (16.3, 16.7 to 16.16) are outside the adapter's scope: it verifies the `none` format only. Example 16.4 waits for a maintainer decision (2026-12-11).
+  - auth's gates: `composer mago` clean, `OK (484 tests, 6898 assertions)`, 99.65 % of statements covered, igor 0.11.0 0 KO.
     
 
 ## 🧊 AXE 2: API FREEZE (THE CENTRAL DELIVERABLE)
