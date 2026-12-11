@@ -1016,7 +1016,7 @@ The last part of step 4: "How to Upgrade from the Beta Series to 1.0", `document
 
 - **What it covers**, in the order an application does the work:
   1. the requirements: PHP `^8.5.13`, `predis/predis` `^3.7.1` (the line this log promised for the predis change),
-     `psr/log` `^3.0` (new in runtime and queue), and the auth and OTel library floors;
+     and the auth and OTel library floors;
   2. the three compiled artefacts to rebuild, and what happens to one left from beta7;
   3. the contract signatures, split between implementers and callers;
   4. what the boot now checks: the key-material rule, the bounded settings, the queue names, the container lock and
@@ -1027,8 +1027,10 @@ The last part of step 4: "How to Upgrade from the Beta Series to 1.0", `document
   8. the move to `1.0.0-RC1` and `1.0.0`.
 - **How it was checked:** each signature against `contracts/src`, each default and refusal against the component's
   source, and the requirement table against a script that compares every component's `require` block with its
-  `0.1.0-beta7` tag. That comparison found two requirements no note had listed: `psr/log` `^3.0`, and telemetry-otel's
-  `symfony/http-client` `^8.1.12`.
+  `0.1.0-beta7` tag. That comparison found one requirement no note had listed, telemetry-otel's `symfony/http-client`
+  `^8.1.12`. It also lists `psr/log` `^3.0`, which runtime and queue now require directly. The first version of the
+  guide gave it a row; a second pass over every statement the guide added removed it, because the contracts already
+  required `psr/log` `^3.0` in beta7, so no update newly fails on it.
 - **Found on the way, fixed:**
   - `contracts/BC-POLICY.md` §8.3 contradicted the code on four points (contracts `a3ea37d`). Three were defaults:
     `TrustedHostMiddleware`'s `allowEmpty` and `ApiDocsMiddleware`'s `enabled` are true, and
