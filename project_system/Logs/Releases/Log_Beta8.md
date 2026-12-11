@@ -1009,6 +1009,38 @@ beta5 fixture the go criterion. The vectors are in, so no amendment is needed (a
   statements covered (99.65 %); igor 0.11.0 0 KO.
 - **Records:** `Roadmap_Beta8.md` `[SPK-03]` carries the evidence; auth's CHANGELOG has the line under `Added`.
 
+### 2026-12-11 (night) — step 4: the upgrade guide (DOC-01)
+
+The last part of step 4: "How to Upgrade from the Beta Series to 1.0", `documentation/how-to/upgrade-to-1.0.md`
+(documentation `725df7e`), linked from the docs README and recorded in the docs CHANGELOG.
+
+- **What it covers**, in the order an application does the work:
+  1. the requirements: PHP `^8.5.13`, `predis/predis` `^3.7.1` (the line this log promised for the predis change),
+     `psr/log` `^3.0` (new in runtime and queue), and the auth and OTel library floors;
+  2. the three compiled artefacts to rebuild, and what happens to one left from beta7;
+  3. the contract signatures, split between implementers and callers;
+  4. what the boot now checks: the key-material rule, the bounded settings, the queue names, the container lock and
+     the DIAG-02 compliance scan;
+  5. the behaviour that changed;
+  6. what the beta8 skeleton adds to an application's own code, which `composer update` does not touch;
+  7. the deprecations to replace;
+  8. the move to `1.0.0-RC1` and `1.0.0`.
+- **How it was checked:** each signature against `contracts/src`, each default and refusal against the component's
+  source, and the requirement table against a script that compares every component's `require` block with its
+  `0.1.0-beta7` tag. That comparison found two requirements no note had listed: `psr/log` `^3.0`, and telemetry-otel's
+  `symfony/http-client` `^8.1.12`.
+- **Found on the way, fixed:**
+  - `contracts/BC-POLICY.md` §8.3 contradicted the code on four points (contracts `a3ea37d`). Three were defaults:
+    `TrustedHostMiddleware`'s `allowEmpty` and `ApiDocsMiddleware`'s `enabled` are true, and
+    `CompiledNormalizerLoader`'s `requireWriteProtected` is false. The fourth was a writable compiled container,
+    which the kernel logs and skips (it boots on the reflection container) instead of refusing. The section now also
+    lists what an application must plan for and did not: the key-material rule for auth's secrets, the CSRF secret
+    and the queue signing key, `BasicAuthenticator`'s bcrypt and SHA-crypt bounds, the queue name rule and the
+    serializer manifest.
+  - `reference/openapi.md` lacked `ApiDocsMiddleware`'s `$generator` and `$enabled`.
+- **Still open in `[DOC-01]`:** the coverage matrix per component, and the three tutorials, still stamped
+  `0.1.0-beta6`. They are re-run on the beta8 tree before the tag, then from Packagist after the wave.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
