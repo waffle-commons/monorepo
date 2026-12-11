@@ -1062,12 +1062,25 @@ The maintainer's go that night: "yes to both, fix 16.4 then dod.sh".
     `igor.sh` names it, and runs the full gate there. `wfl dod academy/sandbox`: pass (Mago clean, tests green,
     100 % coverage, igor 0 KO, `composer audit` clean; with `--compare-audit`, SEC-03 clean).
   - `academy` alone, and `academy/labs`, exit 1 with where their gate is. The labs are a TDD course whose tests fail
-    until each lesson is solved (54 tests, 50 errors on the unsolved checkout), so they keep `wfl academy:test`
-    and `composer verify`.
-  - The cockpit reads a run's name up to the first `/`, so a green `academy/sandbox` run clears the academy
-    reminder. It would clear it after a labs edit too: the labs' own gate stays the check for those.
+    until each lesson is solved (54 tests, 50 errors on the unsolved checkout), so their gate is their answer key,
+    `composer verify` in academy/labs (Mago and PHPUnit over the solutions); `wfl academy:test` runs the students'
+    suite. The first wording (`1b2c495`) named `wfl academy:test` as their gate: corrected in `21955e8`.
+  - Cockpit 0.7.10 read a run's name up to the first `/`, so a green `academy/sandbox` run cleared the reminder
+    after an edit of the labs too (fixed below).
   - `scripts/tests/test_dod_nested.py`: 7 tests, four of them fail on the previous script. All 86 script tests
     pass, and `wfl ai:check` is clean.
+- **The sweep and the cockpit follow** (the maintainer's "yes to both", the same night):
+  - `wfl dod:sweep` with no names runs `academy/sandbox` in academy's place, never the labs (umbrella `21955e8`).
+    On the tree it lists 28 entries, checked with a stub gate; a new script test fails on the previous script, and
+    87 pass.
+  - Cockpit 0.7.11 (umbrella `22311a8`, `6cb90e9`): each of academy's repositories is a component of its own, by
+    its path, so a green `academy/sandbox` run no longer clears an edit of the labs. A `composer verify` run in
+    academy/labs that ends on a clean `OK (…)` clears the labs, and the reminder names that command.
+  - The `dod` tool and `/dod` take `academy/sandbox`; for `academy` and `academy/labs` they name the gate and run
+    nothing. The instant Mago check runs in the repository's folder: it ran in academy's root, which has no
+    `vendor/`.
+  - 11 new cockpit tests, 326 pass; `claude plugin validate --strict` passes; `wfl ai:check` is clean. The new
+    version loads on `/reload-plugins`.
 
 ## 1. Technical changelog (what changed)
 
