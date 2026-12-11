@@ -985,6 +985,30 @@ guide (docs) may land until the tag.
   - the umbrella's script tests: 79, OK.
 - **Pins:** academy `9b8ef83` (sandbox `157cba2`), umbrella `96b8144`. Nothing pushed.
 
+### 2026-12-11 (night) — step 4: the SPK-03 vectors
+
+D11 asked for the literal W3C test vectors as tests before the tag, or else a dated amendment that makes the
+beta5 fixture the go criterion. The vectors are in, so no amendment is needed (auth `48979c3`, tests only).
+
+- **Source:** WebAuthn Level 3 §16, the W3C Recommendation of 25 August 2026, downloaded on 2026-12-11. The values
+  were transcribed mechanically into `tests/src/WebAuthn/Helper/W3cTestVectors.php`, with no value typed by hand,
+  and cross-checked before use: each clientDataJSON carries its challenge, and each attestation object carries
+  the `example.org` RP ID hash, its AAGUID and its credential id.
+- **What runs** (`WebAuthnW3cTestVectorsTest`, 11 tests), the specification's procedure for relying parties:
+  - 16.2 (ES256, no attestation) and 16.6 (a 1023-byte credential id) register with the example's challenge, then
+    authenticate with the credential their registration produced. The stored key is the COSE key that the
+    attestation object carries, byte for byte.
+  - 16.5, a ceremony in a cross-origin iframe with `topOrigin`, is refused: the adapter configures no top-origin
+    validator.
+  - Eight refusals each change one thing against 16.2: the challenge and the user-verification requirement in both
+    ceremonies, the RP ID and the origin at registration, the signature and the signed authenticator data at
+    authentication.
+- **Out of scope:** the examples with an attestation statement (16.3, 16.7 to 16.16). The adapter requests no
+  attestation and verifies the `none` format only. Example 16.4 waits for a maintainer decision.
+- **Gates (auth):** `composer mago` clean; `OK (484 tests, 6898 assertions)`, a clean verdict; 1148 of 1152
+  statements covered (99.65 %); igor 0.11.0 0 KO.
+- **Records:** `Roadmap_Beta8.md` `[SPK-03]` carries the evidence; auth's CHANGELOG has the line under `Added`.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
