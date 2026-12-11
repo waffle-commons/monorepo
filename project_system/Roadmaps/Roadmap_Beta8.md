@@ -179,8 +179,9 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
 - **Evidence 2026-12-11 (D11 met, tests only):** auth `48979c3` runs the literal vectors of WebAuthn Level 3 §16 (the W3C Recommendation of 25 August 2026) through `WebAuthnLibAdapter`, in `WebAuthnW3cTestVectorsTest` (11 tests). No amendment is needed: the beta5 fixture no longer stands in for the vectors.
   - 16.2 (ES256, no attestation) and 16.6 (a 1023-byte credential id) register, then authenticate with the credential their registration produced. 16.5 (a ceremony in a cross-origin iframe, with `topOrigin`) is refused.
   - Eight refusals each change one thing against 16.2: the challenge and the user-verification requirement in both ceremonies, the RP ID and the origin at registration, the signature and the signed authenticator data at authentication.
-  - The examples with an attestation statement (16.3, 16.7 to 16.16) are outside the adapter's scope: it verifies the `none` format only. Example 16.4 waits for a maintainer decision (2026-12-11).
+  - The examples with an attestation statement (16.3, 16.7 to 16.16) are outside the adapter's scope: it verifies the `none` format only. Example 16.4: see the next bullet.
   - auth's gates: `composer mago` clean, `OK (484 tests, 6898 assertions)`, 99.65 % of statements covered, igor 0.11.0 0 KO.
+- **16.4, decided and fixed 2026-12-11 (the maintainer's call that night; LOW, auth, S):** auth `2a2587a`, before runtime-final. `WebAuthnW3cTestVectorsTest` runs 16.4 and 16.5 at registration and at authentication (15 tests), and the five new tests failed on the code before the fix. auth: `wfl dod auth` pass (Mago clean, `OK (488 tests, 6918 assertions)`, 99.65 %, igor 0 KO, `composer audit` clean), SEC-03 clean. The docs follow: documentation `3e7adea`, contracts `0e8572a` (BC-POLICY §8.3).
     
 
 ## 🧊 AXE 2: API FREEZE (THE CENTRAL DELIVERABLE)
