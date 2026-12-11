@@ -1051,8 +1051,9 @@ single root (§8.5). Other points:
 
 ### 7.3 Configuration keys and environment variables
 
-Six keys are read through ConfigInterface, three more are named for injected values, and the leaf
-on_storage_failure appears on its own. All are snake_case under `waffle.*`.
+Six keys are read through ConfigInterface (seven since GW-KERNEL-ENV landed on 2026-12-11), three more
+are named for injected values, and the leaf on_storage_failure appears on its own. All are snake_case
+under `waffle.*`.
 
 | Key | Component | Consistent | Note |
 |---|---|---|---|
@@ -1061,12 +1062,13 @@ on_storage_failure appears on its own. All are snake_case under `waffle.*`.
 | `waffle.paths.services` | waffle | yes | Read in `Abstract\AbstractKernel`. |
 | `waffle.paths.controllers` | waffle | yes | Read in `Abstract\AbstractKernel`. |
 | `waffle.paths.compiled_container` | waffle | yes | Read in `Abstract\AbstractKernel`. The value is absolute or relative to the root. |
+| `waffle.env` | waffle | yes | Added 2026-12-11 (GW-KERNEL-ENV, decided 2026-12-05; waffle `6f04913`). Read in `Abstract\AbstractKernel::boot()`: the kernel's environment, before the `APP_ENV` process variable and the `prod` default. The template apps set it to `%env(APP_ENV)%`, and read it themselves too: the skeleton's `MetricsFactory` (when no environment is passed) and both apps' demo `AuthDemoController`. A value that is not a string refuses the boot. |
 | `waffle.database.migrations_path` | data | no | Read in `Migration\MigrationRunner` through a private PATH_KEY constant (default: migrations), and named in the console make:migration docs. The data domain has three spellings: data (the component, data:warmup), db (the `db:*` commands, the span waffle.db.query, the health id db.pool) and database (this section). It is also the only path key outside `waffle.paths.*`. |
 | `waffle.trusted_hosts` | pipeline | yes | Named in the `Middleware\TrustedHostMiddleware` docs and the InvalidTrustedHostsException message. The list is injected, not read through ConfigInterface. This request guard sits at the root of `waffle.*`, while CORS, CSRF and rate limiting sit under `waffle.security.*`. |
 | `waffle.health.required` | pipeline, contracts | yes | Named in contracts `Health\HealthCheckInterface` and in pipeline's `Health\ReadinessProbe`, ReadinessReport and CheckOutcome. The value is injected. Its waffle.health prefix is shared with the cache key waffle.health.probe (cache's `CacheHealthCheck::PROBE_KEY`). |
 | `waffle.health.drain_marker` | pipeline | yes | Named in `Health\ReadinessProbe`. The value is injected. |
 | `on_storage_failure` (open \| closed) | security, contracts | yes | Only the leaf name appears, in security's `RateLimit\RateLimiter`, StorageFailureMode and RateLimitMiddleware and in the contracts RateLimit docs. The application chooses its full path. |
-| `APP_ENV` | contracts, waffle | no | Environment variable, from contracts `Constant\Constant::APP_ENV`. Read with getenv() in waffle's `Abstract\AbstractKernel`. It uses the `APP_` prefix, while framework variables use `WAFFLE_`. |
+| `APP_ENV` | contracts, waffle | no | Environment variable, from contracts `Constant\Constant::APP_ENV`. Read with getenv() in waffle's `Abstract\AbstractKernel`; since 2026-12-11 only when the `waffle.env` key is absent or empty (GW-KERNEL-ENV), a fallback kept through 1.x. It uses the `APP_` prefix, while framework variables use `WAFFLE_`. |
 | `APP_DEBUG` | contracts, config | no | Environment variable, from contracts `Constant\Constant::APP_DEBUG`. Cast to a boolean by config's DotEnv, which writes the literal instead of using the constant. It uses the `APP_` prefix. |
 | `DEBUG` | config | no | Environment variable with no prefix. DotEnv casts it to a boolean next to APP_DEBUG, so there are two debug switches. |
 | `WAFFLE_AOT` | waffle, serializer | yes | Environment variable. The name follows the convention, but it is declared twice outside contracts: `CompiledContainerLoader::ENV_FLAG` in waffle and `CompiledNormalizerLoader::ENV_FLAG` in serializer. Both read it with getenv() and accept the same values (1, true, on, yes). The help of container:compile and serializer:compile names it. |
