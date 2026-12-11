@@ -935,7 +935,19 @@ framework changes are local commits.
     analyzes a named file outside its configured paths.
   - `OK (183 tests, 891 assertions)`, 521 of 521 statements covered.
   - igor: 24 OK, 0 KO.
-- **Left in step 3:** GW-11, the slow-client bound in `SECURITY.md`.
+- **GW-11, done** (gateway `fde036f`, documentation only). `SECURITY.md` states the slow-client bound,
+  derived from the configuration and not measured:
+  - Caddy reads the headers before a worker is taken (10 s);
+  - the worker reads the body, which the gateway streams, and a slow sender holds it for up to 30 s;
+  - nothing bounds the write of the response.
+
+  Sixteen slow clients therefore occupy the 16 production workers, and the limiter, which counts requests
+  rather than connections, does not bound them. The per-connection limit belongs to the edge.
+- **Step 3's gateway items are done:** every 2026-12-05 GW decision has its commit (GW-09 and GW-16 in the
+  umbrella, GW-KERNEL-ENV in waffle, the rest in the gateway), all local. The gateway's push and its `0.3.0`
+  follow the framework wave.
+- **Open, the maintainer's call:** no `write` timeout bounds a slow reader. Setting one is a runtime change, so
+  it would have to land before runtime-final (Tue 22 Dec), and it would also cap legitimately slow downloads.
 
 ## 1. Technical changelog (what changed)
 
