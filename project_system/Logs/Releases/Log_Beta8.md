@@ -815,14 +815,14 @@ nothing pushed.
   `predis/predis` v2.4.1 (PKSA-f9j7-4qg7-xnh7, critical; PKSA-b567-hr8h-6y87), which `waffle-commons/cache` dev-main
   (beta7, `predis ^2.4`) brings in. cache's beta8 branch requires `^3.7.1`: the wave's lock refresh resolves it, and the
   gate stays red until then.
-- **Found, not fixed** (outside the four items): the workspace's `config/preload.php` (`14e7975`, written for its
-  production image) tests `/vendor/waffle-commons/` against classmap paths of the form
-  `/app/vendor/composer/../waffle-commons/…`. It never matches, so the soak's image and the SPK-01 bench image preload
-  none of the framework. The skeleton's fix applies as is. It is a runtime change: before runtime-final, or the soak
-  runs without preload.
+- **Found, then fixed on the maintainer's go** (workspace `354d100`): the workspace's `config/preload.php`
+  (`14e7975`, written for its production image) tested `/vendor/waffle-commons/` against classmap paths of the form
+  `/app/vendor/composer/../waffle-commons/…`. On the dev container's optimized classmap (7,814 entries) it selected 0
+  classes, so the soak's image and the SPK-01 bench image preloaded none of the framework. The skeleton's fix
+  (`Workspace\Preload\FrameworkSources`) selects the framework's 684; their production-like preload exits 0 with 727
+  classes and nothing on stderr. A runtime change, landed before runtime-final. `wfl dod workspace`: pass.
 - **For the maintainer:**
-  - decide the workspace preload fix, before Tuesday 22 December;
-  - the push of `0a5ecd7`, `1a17a29`, `ab02932` and this entry, with waffle, documentation, skeleton and workspace;
+  - the push of the umbrella's commits from `0a5ecd7` on, with waffle, documentation, skeleton and workspace;
   - step 2: the blind fix-check of the seven FRZ-01 findings, then S-A06-02.
 
 ## 1. Technical changelog (what changed)
