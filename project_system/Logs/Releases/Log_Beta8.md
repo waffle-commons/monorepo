@@ -1004,7 +1004,7 @@ beta5 fixture the go criterion. The vectors are in, so no amendment is needed (a
     ceremonies, the RP ID and the origin at registration, the signature and the signed authenticator data at
     authentication.
 - **Out of scope:** the examples with an attestation statement (16.3, 16.7 to 16.16). The adapter requests no
-  attestation and verifies the `none` format only. Example 16.4 waits for a maintainer decision.
+  attestation and verifies the `none` format only. Example 16.4 waited for a maintainer decision (see below).
 - **Gates (auth):** `composer mago` clean; `OK (484 tests, 6898 assertions)`, a clean verdict; 1148 of 1152
   statements covered (99.65 %); igor 0.11.0 0 KO.
 - **Records:** `Roadmap_Beta8.md` `[SPK-03]` carries the evidence; auth's CHANGELOG has the line under `Added`.
@@ -1042,6 +1042,32 @@ The last part of step 4: "How to Upgrade from the Beta Series to 1.0", `document
   - `reference/openapi.md` lacked `ApiDocsMiddleware`'s `$generator` and `$enabled`.
 - **Still open in `[DOC-01]`:** the coverage matrix per component, and the three tutorials, still stamped
   `0.1.0-beta6`. They are re-run on the beta8 tree before the tag, then from Packagist after the wave.
+
+### 2026-12-11 (night) — SPK-03 16.4 fixed, and `wfl dod` for academy's nested repositories
+
+The maintainer's go that night: "yes to both, fix 16.4 then dod.sh".
+
+- **16.4 (LOW, auth, S):** auth `2a2587a`, a runtime change made before runtime-final (Tue 22 Dec).
+  - Test first: the vector class gains example 16.4, generated from the same extraction (no value typed by hand).
+    `WebAuthnW3cTestVectorsTest` gains five tests and drops one; the five failed on the code before the fix.
+  - Gates: `wfl dod auth` pass (Mago clean, `OK (488 tests, 6918 assertions)`, 99.65 % against a floor of
+    99.54 %, igor 0 KO, `composer audit` clean). `wfl compare-audit auth`: SEC-03 clean.
+  - The docs follow: documentation `3e7adea` (the passkey reference, how-to and explanation, the upgrade guide),
+    contracts `0e8572a` (BC-POLICY §8.3).
+  - Umbrella `00d61ef` pins the three repositories and records the fix under `[SPK-03]`.
+- **`wfl dod` for academy (umbrella `1b2c495`):** academy has no gate of its own, since its root holds no
+  `composer.json`. So `wfl dod academy` failed on scripts that do not exist, and the cockpit's reminder for academy
+  could never be cleared.
+  - `scripts/dod.sh` now takes `academy/<name>` (a repository with a `composer.json`), named by its path as
+    `igor.sh` names it, and runs the full gate there. `wfl dod academy/sandbox`: pass (Mago clean, tests green,
+    100 % coverage, igor 0 KO, `composer audit` clean; with `--compare-audit`, SEC-03 clean).
+  - `academy` alone, and `academy/labs`, exit 1 with where their gate is. The labs are a TDD course whose tests fail
+    until each lesson is solved (54 tests, 50 errors on the unsolved checkout), so they keep `wfl academy:test`
+    and `composer verify`.
+  - The cockpit reads a run's name up to the first `/`, so a green `academy/sandbox` run clears the academy
+    reminder. It would clear it after a labs edit too: the labs' own gate stays the check for those.
+  - `scripts/tests/test_dod_nested.py`: 7 tests, four of them fail on the previous script. All 86 script tests
+    pass, and `wfl ai:check` is clean.
 
 ## 1. Technical changelog (what changed)
 
