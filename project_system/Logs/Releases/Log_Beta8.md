@@ -827,8 +827,8 @@ nothing pushed.
 
 ### 2026-12-11 (afternoon) — step 2: the fix-check of the FRZ-01 findings
 
-On the maintainer's word ("continue"). Local commits, nothing pushed. The audit gate went from 12 problems to 6;
-the ledger has 160 of its 166 fixes recorded.
+On the maintainer's word ("continue"). Local commits, nothing pushed. The audit gate went from 12 problems to 4;
+the ledger has 161 of its 165 fixes recorded, and the seven `[FRZ-01]` findings are settled.
 
 - **S-A06-02 (MEDIUM, security, S):** the gate compared the ledger's `security@54b0529` with the first verdict in
   `verdicts/fix-S-A06-02.md`, the skeleton pass B check (`skeleton@152090b`). Both verdicts HOLD; the file now puts
@@ -846,14 +846,16 @@ the ledger has 160 of its 166 fixes recorded.
     contracts' interfaces).
   - FAILS: M-security-01 (LOW, security, M). The decided narrowing holds, but the regression test the decision
     asked for did not exist. Written since (security `3e4c37e`, umbrella `628a86b`; `wfl dod security`: pass,
-    coverage 99.28 %); its re-check is pending.
+    coverage 99.28 %). A second blind verifier (opus, effort high; 93,778 tokens) re-checked it: HOLDS, recorded at
+    `security@3e4c37e`.
   - FAILS: M-console-ops-11 (LOW, console, M). The decided remedy holds, with a test that fails on its parent. Two
-    other parts of the claim are outside the decision. The maintainer chooses: fix them, or record them with the
-    finding's decision.
+    other parts of the claim are outside the decision. The maintainer moved the finding to post-v1 and signed it
+    from a terminal (`.scratch/release-audit-0.1.0-beta8/sign-2026-12-11.sh`, local). Its row is in `Roadmap_Post_v1.md`
+    §5, which records that its decided part shipped in beta8.
   - The two failed rounds are kept as `fix-<ID>.2026-12-11.md`, and M-kernel-03's 2026-11-22 round as
     `fix-M-kernel-03.2026-11-22.md`.
-- **For the maintainer:** M-console-ops-11's call. One verifier then re-checks it with M-security-01. The other
-  four open problems are S-AG-02, -03, -05 and -09 (the cockpit steps in the vault TODO).
+- **For the maintainer:** the four open problems are S-AG-02, -03, -05 and -09 (the cockpit steps in the vault
+  TODO).
 
 ## 1. Technical changelog (what changed)
 

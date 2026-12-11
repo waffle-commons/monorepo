@@ -506,11 +506,10 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
         - **Run 2** covers what changes after run 1 (the `[FRZ-01]` wave, the naming pass, the gateway's 0.3.0 work) and starts once those have landed. It is decided and fixed by about Monday 21 December, before runtime-final.
         - Exit gate #4 reads both, as it reads the pilot and the full run (`wfl audit:check 0.1.0-beta8 --gate`).
     - *State 2026-12-05, before that day's waves:* of the full run's 177 findings, 153 are fixed and fix-checked, 7 accepted and 4 moved to post-v1 (`Roadmap_Post_v1.md` §5). 13 are open: six in the AI layer (S-AG-02 to -06 and -09), whose closing the maintainer decided that day, and seven in `contracts`, `waffle`, `security` and `console` that waited on the `[FRZ-01]` calls.
-    - *State 2026-12-11, after the fix-check of the seven:* 160 of the 166 fixes are recorded and fix-checked; with the 7 acceptances and the 4 moves to post-v1, the six open findings are:
-      - M-security-01: its missing regression test is written, and its re-check is pending.
-      - M-console-ops-11: two parts of its claim lie outside its decision, the maintainer's call.
-      - S-AG-02, -03, -05 and -09: the maintainer's cockpit steps.
-      - Five of the seven hold: M-foundation-01 and -06, M-kernel-03, -20 and -23. `wfl audit:check 0.1.0-beta8 --gate`: 6 problems. Details in `Log_Beta8.md`, 2026-12-11.
+    - *State 2026-12-11, after the fix-check of the seven:* 161 of the 165 fixes are recorded and fix-checked, 7 findings are accepted and 5 moved to post-v1. The seven `[FRZ-01]` findings are settled:
+      - six hold and are recorded: M-foundation-01 and -06, M-kernel-03, -20 and -23, and M-security-01 (its missing regression test written, then re-checked);
+      - M-console-ops-11 moves to post-v1 (the maintainer's call of 2026-12-11): its decided part is fixed, and its other two parts are in `Roadmap_Post_v1.md` §5.
+      - The four open findings are S-AG-02, -03, -05 and -09, the maintainer's cockpit steps. `wfl audit:check 0.1.0-beta8 --gate`: 4 problems. Details in `Log_Beta8.md`, 2026-12-11.
         
 
 ## 📚 AXE 5: DOCUMENTATION & ONBOARDING COMPLETION
