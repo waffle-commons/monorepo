@@ -53,13 +53,14 @@ That `$(basename "$PWD")` trick reads the component directory name from the curr
 
 ## The memory-neutrality gate (Igor-PHP)
 
-Worker-mode memory safety has its own gate — [Igor-PHP](../explanation/mago-purge-protocol.md#the-memory-neutrality-companion-gate-igor-php) — a static `ΔM = 0` audit. Unlike `composer mago`, it is defined **only** on the components that hold resident state, so it must not be fanned across every component with `loop.sh` (the rest have no `igor` script). The root **`igor.sh`** handles that for you: it dynamically scans each component's `composer.json` for `igor-php/igor-php` and audits only the candidates.
+Worker-mode memory safety has its own gate — [Igor-PHP](../explanation/mago-purge-protocol.md#the-memory-neutrality-companion-gate-igor-php) — a static `ΔM = 0` audit. Unlike `composer mago`, it is defined **only** on the components that hold resident state, so it must not be fanned across every component with `loop.sh` (the rest have no `igor` script). The root **`igor.sh`** handles that for you: it dynamically scans each component's `composer.json` for `igor-php/igor-php` and audits only the candidates. academy's nested repositories are scanned too, and named by their path: today that audits the Academy sandbox, a worker application, as `academy/sandbox`.
 
 ```bash
 ./igor.sh            # audit every Igor-enabled component (docker mode auto-detected)
 wfl igor             # same, via the developer CLI
 ./igor.sh --silent   # one line per component
 ./igor.sh -c runtime # scope to a single component
+./igor.sh -c academy/sandbox   # a nested academy repository, by its path
 ```
 
 `igor.sh` runs each candidate's `vendor/bin/igor-php .` (auto-loading that component's `igor.json`), never halts early, prints a summary table (DANGEROUS = Igor's "KO (Dangerous State)" count), and exits non-zero if any audit fails. On the host it wraps each run in `docker exec` into `waffle-dev`; pass `--local` when you are already inside the container. Components scaffolded from `component-template` declare the dependency, so they are picked up automatically.

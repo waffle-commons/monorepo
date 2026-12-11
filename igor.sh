@@ -4,9 +4,11 @@
 #
 # Dynamically scans every component (a sub-directory holding a composer.json)
 # and audits the ones that declare "igor-php/igor-php" under "require" or
-# "require-dev". Each component's own igor.json (when present at its root) is
-# honored automatically: igor-php is invoked *relative to the component root*,
-# where it auto-discovers that igor.json.
+# "require-dev". academy's nested repositories (academy/labs, academy/sandbox, …)
+# are scanned the same way and named by their path (-c academy/sandbox). Each
+# component's own igor.json (when present at its root) is honored automatically:
+# igor-php is invoked *relative to the component root*, where it auto-discovers
+# that igor.json.
 #
 # The loop never halts on the first failure — every candidate is audited, and
 # the script exits non-zero if ANY audit failed.
@@ -219,12 +221,15 @@ count_findings() {
 }
 
 # --- Dynamic component discovery ---------------------------------------------
+# The umbrella's own directories, then academy's nested repositories: academy is a
+# submodule whose submodules are applications (the sandbox is a worker app), and
+# an application with resident services is audited like any component.
 SKIP_COUNT=0
 shopt -s nullglob
-for dir in */; do
+for dir in */ academy/*/; do
     comp="${dir%/}"
-    case "$SKIP_DIRS" in *" $comp "*) continue ;; esac
-    case "$comp" in .*) continue ;; esac
+    case "$SKIP_DIRS" in *" ${comp##*/} "*) continue ;; esac
+    case "${comp##*/}" in .*) continue ;; esac
     [ -f "$comp/composer.json" ] || continue
     if is_candidate "$comp/composer.json"; then
         if selected "$comp"; then
