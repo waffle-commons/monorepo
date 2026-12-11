@@ -857,6 +857,51 @@ the ledger has 161 of its 165 fixes recorded, and the seven `[FRZ-01]` findings 
 - **For the maintainer:** the four open problems are S-AG-02, -03, -05 and -09 (the cockpit steps in the vault
   TODO).
 
+### 2026-12-11 (evening) — step 3: the gateway lane
+
+On the maintainer's word ("proceed"). The gateway's `pre-release/0.1.0-beta8` branch stays local, never pushed; the
+framework changes are local commits.
+
+- **GW-12, the circuit-group trial** (gateway `526e57f`): a test composes the gateway's breaker with
+  `withCircuitGroup()` by path prefix, against a real Redis. It found no behavioural defect. The docblocks said
+  neither that a group's circuit is named `<origin> <group>` nor that groups must come from a small fixed set. Fixed
+  in the framework, docblocks only (contracts `093f8e9`, http-client `e9ba521`, documentation `3faecbe`, umbrella
+  `940f84a`; `wfl dod contracts` and `wfl dod http-client` pass).
+- **GW-13** (gateway `87f983a`), each red without its fix:
+  - a SQLSTATE class 42 failure is rethrown, a 500 with its detail masked, instead of a 503
+    `database_unavailable`;
+  - a Redis DSN with a path, a query or a fragment is refused;
+  - an unset pool size is left to `PDOConnectionPool`.
+- **GW-06, the gateway's half** (`1a45aa0`): `public/index.php` refuses `APP_ENV=test`, tested on the real front
+  controller (exit 255, nothing on stdout).
+- **GW-03** (gateway `17dc592`, umbrella `8ec4f44`): the dev, lab, bench and perf overlays publish the gateway on
+  `${GATEWAY_BIND:-127.0.0.1}` (`ports: !override`), tested. `bench/VM-SETUP.md` sets `GATEWAY_BIND` with
+  `LEGACY_BIND` for run c.
+- **GW-07** (`1322e03`): Mago's Kan-defect rule runs at its default threshold. Only the compose test exceeded it;
+  it is now split into three classes.
+- **GW-16** (documentation `6f30fbf`, umbrella `0b0148b`): `waffle.paths.root` is documented as the preferred
+  root, and `APP_ROOT` as its fallback throughout 1.x.
+- **D1 (a), exit gate #5's build path** (gateway `4419c48`, `d38998f`; the `ecoshield` skill, umbrella
+  `da5015b`):
+  - What it is: the Dockerfile's `builder-export` stage installs the `waffle-commons` packages from a clean export
+    (path repositories in copy mode), the rest from `composer.lock`. `docker-compose.export.yml` runs the stack on
+    the prebuilt image.
+  - Built and run on the laptop from umbrella `8ec4f44` and gateway `4419c48`:
+    - the fifteen packages at `0.1.0-beta8` and predis 3.8.0, as in the tested local tree;
+    - `check-image`: 0 forbidden paths in 14,590 entries;
+    - the production stack healthy.
+  - It is a shakedown of the build path, not a measurement.
+- **GW-15, measured, its fix open.** Read on that image through Caddy's admin API (`/frankenphp/threads`):
+  - The production compose (16 workers, `PHP_NUM_THREADS` unset, so 4) runs 20 PHP threads: 16 worker threads and
+    4 regular ones. The perf overlay (2 workers, `PHP_NUM_THREADS=4`) runs 6.
+  - On FrankenPHP 1.13.6, `num_threads` counts the regular threads, the workers come on top, and nothing is
+    refused. The 0.1.1 campaign verified "4 threads / 2 workers" on 1.12.2, where the pool included the workers.
+  - The decision's "`PHP_NUM_THREADS` above `WORKER_COUNT`" rests on the older behaviour, so the fix goes back to
+    the maintainer. GW-11 follows it.
+- **Gates:** the gateway's `composer mago` finds no issue, `OK (177 tests, 864 assertions)`, 521 of 521 statements
+  covered, igor 0 KO.
+- **Left in step 3:** GW-15 (the maintainer's call), then GW-11; GW-10, the Redis TLS probe in the lab.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
