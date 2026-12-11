@@ -949,6 +949,42 @@ framework changes are local commits.
 - **Open, the maintainer's call:** no `write` timeout bounds a slow reader. Setting one is a runtime change, so
   it would have to land before runtime-final (Tue 22 Dec), and it would also cap legitimately slow downloads.
 
+### 2026-12-11 (night) — step 4: the sandbox parity (plan 5.7)
+
+The maintainer's go for step 4: the sandbox parity, the SPK-03 vectors and the upgrade guide. The parity went
+first, since it is the only part of the step that changes an application's code; the vectors (tests only) and the
+guide (docs) may land until the tag.
+
+- **Found first:** the sandbox's own `composer mago` was red. The 2026-12-09 contracts wave had not reached it.
+  - `WaffleRuntime::loop()` now wants a positive request cap.
+  - `RookieVoter` still took `mixed` where `VoterInterface::decide()` now takes `?object`.
+- **The seven deviations of plan 5.7, closed** (sandbox `157cba2`):
+  1. A PHPUnit 12.5 suite of 29 tests, covering all of `src/` (110 of 110 statements). It sends real requests
+     through the pipeline with the testing bridge's `WaffleTestCase`. It reads a copy of `config/` under `var/`,
+     so a test that corrupts the config never touches the tracked file.
+  2. igor-php 0.11.0 and an `igor` script: 11 of 11 services OK, 0 KO. `igor.sh` now walks academy's nested
+     repositories too (umbrella `c877d7f`), so `wfl igor` audits 29 entries, `academy/sandbox` among them.
+     `scripts/tests/test_igor_discovery.py` covers the discovery; three of its four tests fail on the previous
+     script.
+  3. FIX-01's refusal of debug mode in production.
+  4. The DIAG-02 strict compliance scan in dev. A test plants a stateful shared service and the dev boot refuses
+     it, while test and prod boot past it.
+  5. `minimum-stability: beta`.
+  6. `LICENSE.md` (MIT).
+  7. CorrelationIdMiddleware in the factory's docblock.
+- **Beyond the list, the same family:** the two production guards both other apps carry. A config that does not
+  parse refuses the production boot instead of falling back to Failsafe (FIX-01), and so does an empty
+  trusted-host list (S-A02-03). "Production" is every environment but dev and test (S-A02-02), as in the
+  skeleton and the workspace.
+- **Gates:**
+  - the sandbox's `composer mago` is clean, and `composer tests` gives `OK (29 tests, 51 assertions)`;
+  - `wfl igor`: 28 OK, 0 KO, plus the exempt template's WARN;
+  - `wfl academy:test` is red by design on an unsolved tree (0 of 50 labs solved, every error a class the
+    learner has yet to write), and its Mago line is clean;
+  - the labs' answer key, `composer verify`: `OK (54 tests, 122 assertions)`;
+  - the umbrella's script tests: 79, OK.
+- **Pins:** academy `9b8ef83` (sandbox `157cba2`), umbrella `96b8144`. Nothing pushed.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
