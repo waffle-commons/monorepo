@@ -77,7 +77,7 @@ docker exec -it -w /waffle-commons/contracts waffle-dev composer tests
 If either fails on a fresh clone, **that is a bug** — open an issue against `waffle-commons/monorepo`
 with the output.
 
-`academy` is the one component with no gate of its own: its sandbox takes the DoD by its path,
+`academy` has no gate at its root: its sandbox takes the DoD by its path,
 `wfl dod academy/sandbox`, and its labs, a course whose tests fail until each lesson is solved, keep
 theirs, `wfl academy:test`.
 
