@@ -18,9 +18,15 @@
 # Steps 2–3 are N/A only while the component holds no PHP outside tests/ (a
 # fresh scaffold); the first class switches the full bar on.
 #
+# academy holds no gate of its own: it is a submodule whose own submodules are
+# an application and a course. Its sandbox takes this gate by its path, as
+# igor.sh names it (`scripts/dod.sh academy/sandbox`). Its labs are a TDD course
+# whose tests fail until each lesson is solved, so they keep their own gate
+# (`wfl academy:test`; `composer verify` in academy/labs runs the answer key).
+#
 # Everything runs inside the dev container (waffle-dev) via docker exec.
 #
-# Usage:   scripts/dod.sh <component> [--compare-audit]
+# Usage:   scripts/dod.sh <component|academy/<name>> [--compare-audit]
 # Exit:    0 if every gate passes, 1 otherwise.
 # =============================================================================
 set -uo pipefail
@@ -57,11 +63,30 @@ for a in "$@"; do
   esac
 done
 
-# Validate the component against the single source of truth.
-if ! "$REPO_ROOT/scripts/list-components.sh" | grep -qx "$COMP"; then
+# Validate the component against the single source of truth: a listed component,
+# or one of academy's repositories, named by its path (academy/<name>).
+listed="$COMP"
+if [[ "$COMP" == */* ]]; then
+  [[ "$COMP" =~ ^academy/[a-z0-9][a-z0-9-]*$ ]] \
+    || die "unknown component: '$COMP' (a nested repository is named academy/<name>)"
+  listed="academy"
+fi
+if ! "$REPO_ROOT/scripts/list-components.sh" | grep -qx "$listed"; then
   die "unknown component: '$COMP' (see: scripts/list-components.sh)"
 fi
 [ -d "$REPO_ROOT/$COMP" ] || die "component directory missing: $REPO_ROOT/$COMP"
+if [ "$listed" != "$COMP" ] && [ ! -f "$REPO_ROOT/$COMP/composer.json" ]; then
+  die "'$COMP' is not one of academy's repositories (no composer.json): nothing to gate"
+fi
+
+# academy's root and its labs have no gate here (see the header): say where
+# their gate is, instead of failing on scripts that do not exist.
+if [ "$COMP" = "academy" ] && [ ! -f "$REPO_ROOT/academy/composer.json" ]; then
+  die "academy holds no gate of its own: run 'wfl dod academy/sandbox'; the labs keep their own gate ('wfl academy:test', and 'composer verify' in academy/labs)"
+fi
+if [ "$COMP" = "academy/labs" ]; then
+  die "academy/labs keeps its own gate, since its tests fail until each lesson is solved: run 'wfl academy:test', and 'composer verify' in academy/labs (the answer key under Mago and PHPUnit)"
+fi
 
 # Container must be running.
 state="$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)" || state='absent'

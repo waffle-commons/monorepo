@@ -160,7 +160,7 @@ ${C_DIM}EXECUTION${C_RST}
   igor [args...]        run the Igor memory-leak/state audit across all components (igor.sh)
   compare-audit [comp...]  SEC-03 gate: ban naive === / !== on secret/token/hmac sites (hash_equals)
   check:all [--with-tests]  parallel 'composer mago' across all components (add --with-tests for PHPUnit)
-  dod <comp> [--compare-audit]  full Definition of Done (mago 0 + tests + coverage ≥95 and ≥ floor + igor 0 KO + composer audit)
+  dod <comp> [--compare-audit]  full Definition of Done (mago 0 + tests + coverage ≥95 and ≥ floor + igor 0 KO + composer audit); academy's sandbox by its path, academy/sandbox
   dod:sweep [comp…] [--compare-audit]  the DoD over several components in turn (every gateable one by default): one verdict line each, logs in tmp/dod-sweep/; add --compare-audit before a push (umbrella-ci gates SEC-03)
   coverage:ratchet <comp…>|--all [--dry-run]  raise .coverage-floors to the last measured coverage (never lowers)
   mutation <comp> [--min-msi=N] [--ratchet]   Infection mutation testing (pinned phar); MSI vs .mutation-floors
