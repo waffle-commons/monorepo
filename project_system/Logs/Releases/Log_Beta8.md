@@ -788,6 +788,43 @@ On the maintainer's word for one re-check and the push; cockpit 0.7.10 as recomm
   - still open: `wfl ai:settings --write` and recreating `waffle-dev`, the delta-1 decisions, the 0.7.9 choices, the
     consumers' lock refresh.
 
+### 2026-12-11 — the four runtime-final items
+
+On the maintainer's word ("go with step 1", after a status check: the tag stays Tuesday 29 December). Local commits,
+nothing pushed.
+
+- **GW-KERNEL-ENV** (waffle `6f04913`; documentation `3e2413c`, `f7cbe4f`; umbrella `0a5ecd7`): `AbstractKernel::boot()`
+  reads the `waffle.env` key, then the `APP_ENV` process variable, then `prod`; a key that is not a string refuses
+  the boot. BC ledger §7.3 gains the `waffle.env` row. `wfl dod waffle`: pass.
+- **GW-06, the skeleton's half** (skeleton `3d1656b`): `public/index.php` refuses `APP_ENV=test` with a French
+  `TestEnvironmentServedException`. Run in a subprocess with `APP_ENV=test`, the real front controller answered
+  "Hello from Waffle!" with exit 0 before; it stops on the guard with exit 255 now.
+- **D10** (skeleton `96edbf9`; umbrella `1a17a29`, with the `[X-DEMO-HYGIENE]` state): `config/preload.php` selects the
+  `src/` folder of each package under `vendor/waffle-commons/`, by real path (`App\Preload\FrameworkSources`). On the
+  dev container's optimized classmap (6,817 entries), the old substring test took 6,743, Psalm, PHPUnit, Predis and
+  53 project classes included; the new one takes the framework's 619. Their real preload, through a loader without
+  the dev packages' files autoloads (the image installs with `--no-dev`), exits 0 with 657 classes and nothing on
+  stderr. With the full dev autoloader, a CLI preload stops after the script on two dev-only files autoloads
+  (`amphp/byte-stream`, `php-mock-phpunit`), whichever selector runs.
+- **Plan 5.5, the workspace's half** (workspace `72abf86`; umbrella `ab02932`): the mirror of skeleton `d6791c9`.
+  Every logger comes from `Workspace\Factory\LoggerFactory` (`WAFFLE_LOG_STREAM`, standard error by default), and
+  `phpunit.xml` sends the test logs to `var/log/test.log`. The 11 JSON log lines leave the console; what remains there
+  (496 lines, 13,249 bytes, from 507 and 16,825) is the OpenTelemetry console exporter's span dumps and two
+  `bench:enqueue` messages. `wfl dod workspace`: pass.
+- **The skeleton's DoD** passes mago, tests, coverage (98.67 %) and igor; composer audit fails on the lock's
+  `predis/predis` v2.4.1 (PKSA-f9j7-4qg7-xnh7, critical; PKSA-b567-hr8h-6y87), which `waffle-commons/cache` dev-main
+  (beta7, `predis ^2.4`) brings in. cache's beta8 branch requires `^3.7.1`: the wave's lock refresh resolves it, and the
+  gate stays red until then.
+- **Found, not fixed** (outside the four items): the workspace's `config/preload.php` (`14e7975`, written for its
+  production image) tests `/vendor/waffle-commons/` against classmap paths of the form
+  `/app/vendor/composer/../waffle-commons/…`. It never matches, so the soak's image and the SPK-01 bench image preload
+  none of the framework. The skeleton's fix applies as is. It is a runtime change: before runtime-final, or the soak
+  runs without preload.
+- **For the maintainer:**
+  - decide the workspace preload fix, before Tuesday 22 December;
+  - the push of `0a5ecd7`, `1a17a29`, `ab02932` and this entry, with waffle, documentation, skeleton and workspace;
+  - step 2: the blind fix-check of the seven FRZ-01 findings, then S-A06-02.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
