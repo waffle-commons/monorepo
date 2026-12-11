@@ -11,6 +11,8 @@ What it checks:
   runtimes    no opencode / Antigravity left in the live files (history excluded)
   plugins     the repo marketplace, the vendored mattpocock-skills pin and curation
   settings    .claude/settings.json enables what the marketplace lists
+  mcp pin     the PostgreSQL MCP launcher installs only from its lockfile (npm ci --ignore-scripts,
+              no npx), and every package in that lockfile has a sha512 integrity
   scripts     scripts/tests/test_*.py, the unit tests of the wfl helpers, pass
   claude      `claude plugin validate --strict` + `claude plugin test` (skipped with
               --no-claude or when the CLI is absent, e.g. in CI)
@@ -171,8 +173,12 @@ def checked_out(path):
 def git_ignored(path):
     # A gitignored path (`bench/results/`, `.claude/settings.local.json`) exists only where someone created it:
     # a fresh clone or CI never has it, so checking it would pass on one machine and fail on the next.
-    return subprocess.run(['git', 'check-ignore', '-q', '--', path], check=False,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    # A directory-only pattern (`results/`) matches a missing path only when it ends with a slash, so a path
+    # cited without one (`bench/results`) is also tried as a directory.
+    candidates = [path] if path.endswith('/') else [path, path + '/']
+    return any(subprocess.run(['git', 'check-ignore', '-q', '--', c], check=False,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+               for c in candidates)
 
 
 def check_refs(path, text):
@@ -269,6 +275,13 @@ if os.path.isfile(settings):
         err(settings, f'invalid JSON ({e})')
 else:
     notes.append(f'{settings} not present yet (apply the team settings)')
+
+# --- mcp pin ------------------------------------------------------------------------
+sys.path.insert(0, os.path.join(ROOT, 'scripts', 'mcp'))
+import pin_check  # noqa: E402  (scripts/mcp/pin_check.py)
+
+for problem in pin_check.check():
+    err('scripts/mcp/postgres', problem)
 
 # --- script tests -------------------------------------------------------------------
 if os.path.isdir('scripts/tests'):

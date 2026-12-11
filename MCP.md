@@ -11,14 +11,17 @@ no personal path is committed, and `wfl mcp:check` can prove each one works.
 
 | Server | Runs via | Pinned version | Access |
 |---|---|---|---|
-| `postgres` | `npx` | `@henkey/postgres-mcp-server@1.0.7` | read + write (writes ask) |
+| `postgres` | `npm ci` (lockfile) | `@henkey/postgres-mcp-server@1.0.7`, its tree in `scripts/mcp/postgres/package-lock.json` | read + write (writes ask) |
 | `mongo` | Docker | `mongodb/mongodb-mcp-server:3.0.4@sha256:f8484a34…` | **read-only** |
 | `redis` | Docker | `mcp/redis@sha256:e886a7e9…` | read + write (writes ask) |
 | `github` | Docker | `ghcr.io/github/github-mcp-server:v1.12.2@sha256:508a0857…` | **read-only** (`default,actions` toolsets) |
 
 - **`postgres`** targets the workspace `waffle-postgres` (`localhost:5432`). The original
   `@modelcontextprotocol/server-postgres` is archived; `@henkey/postgres-mcp-server` is the maintained
-  replacement.
+  replacement. It runs on the host, so the launcher pins the code, not only the version: the whole tree
+  is in a committed `package-lock.json` (each package with its sha512 integrity), installed with
+  `npm ci --ignore-scripts` into a launcher-owned cache, once per lockfile. No caret range re-resolves
+  and no install script runs.
 - **`mongo`** runs MongoDB's official image instead of `npx`: `mongodb-mcp-server` 3.x needs Node ≥ 20.19
   and crashes on older hosts (`ERR_REQUIRE_ESM`). The container carries its own Node. It is started
   read-only and with telemetry disabled.

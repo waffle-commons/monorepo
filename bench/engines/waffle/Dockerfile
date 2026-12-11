@@ -27,12 +27,12 @@
 # Runtime posture is otherwise identical to skeleton's shipped prod stage:
 # non-root user, opcache preload, validate_timestamps=0 (via jit-bench.ini).
 # =============================================================================
-ARG FRANKEN_VERSION='1.13.2'
+ARG FRANKEN_VERSION='1.13.6'
 ARG PHP_VERSION='8'
 ARG OS='trixie'
 # The base image's digest, the skeleton's: change it WITH FRANKEN_VERSION, since
 # Docker resolves `tag@digest` by the digest alone (scripts/images-pin.py --verify).
-ARG FRANKEN_DIGEST='@sha256:8a7a935deb33959200628497b8201423c8b777d513a62ac1b69a91c624afdb3d'
+ARG FRANKEN_DIGEST='@sha256:16459935c294791b28d6895cc4b155b99c0bdbb61c7cacc63ac96785db12ca57'
 
 # -----------------------------------------------------------------------------
 # Stage 1: Base — mirrors skeleton/docker/Dockerfile's `base` stage exactly.
@@ -72,7 +72,7 @@ COPY skeleton/docker/frankenphp/conf.d/app.ini $PHP_INI_DIR/conf.d/
 # -----------------------------------------------------------------------------
 FROM base AS builder
 
-COPY --from=composer:2.10.3@sha256:da624c2c705d54e2f5a9bb77a5dc6c7d091711433ebefd7035672e84c2010fee /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2.11.2@sha256:919efe8e62179c71dfd31fad035fd671fe7454211c6b2aa30a10af0ab4acedba /usr/bin/composer /usr/bin/composer
 
 WORKDIR /app
 

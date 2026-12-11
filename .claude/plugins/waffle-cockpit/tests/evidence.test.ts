@@ -1,6 +1,26 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { EMPTY_EVIDENCE, isGated, lintContextOf, localOf, placeOf, recordOf, runsOfOutput, staleOf, stopReasonOf, withEdit, withGreen, withRecords } from '../hooks/evidence'
+import {
+  dodNameOfFolder,
+  EMPTY_EVIDENCE,
+  isDodName,
+  isGated,
+  LABS,
+  LABS_GATE,
+  labsRecordOf,
+  lintContextOf,
+  localOf,
+  notDodOf,
+  placeOf,
+  recordOf,
+  runsLabsGate,
+  runsOfOutput,
+  staleOf,
+  stopReasonOf,
+  withEdit,
+  withGreen,
+  withRecords,
+} from '../hooks/evidence'
 import { localGroup } from '../hooks/view'
 
 const COMPONENTS = new Set(['security', 'contracts'])
@@ -66,6 +86,72 @@ describe('the instant check', () => {
     expect(out).toContain('no-isset')
     const many = Array.from({ length: 80 }, (_, i) => `error: finding ${i}`).join('\n')
     expect(lintContextOf('security', 'src/A.php', [many], 60)).toContain('20 more line(s)')
+  })
+})
+
+describe("academy's repositories", () => {
+  const WITH_ACADEMY = new Set(['security', 'academy'])
+
+  test('each is a place of its own, named by its path', () => {
+    expect(placeOf('/work', '/work/academy/sandbox/src/Kernel.php', WITH_ACADEMY)).toEqual({ component: 'academy/sandbox', inner: 'src/Kernel.php' })
+    expect(placeOf('/work', '/work/academy/labs/solutions/Lesson0101/A.php', WITH_ACADEMY)).toEqual({ component: LABS, inner: 'solutions/Lesson0101/A.php' })
+    expect(placeOf('/work', '/work/academy/sandbox/vendor/x/B.php', WITH_ACADEMY)).toBeUndefined()
+    expect(placeOf('/work', '/work/academy/README.md', WITH_ACADEMY)).toEqual({ component: 'academy', inner: 'README.md' })
+    expect(placeOf('/work', '/work/security/sandbox/A.php', WITH_ACADEMY)).toEqual({ component: 'security', inner: 'sandbox/A.php' })
+  })
+
+  test("wfl dod takes them by their path; no other nested name", () => {
+    expect(isDodName('academy/sandbox')).toBe(true)
+    expect(isDodName('security')).toBe(true)
+    expect(isDodName('auth/src')).toBe(false)
+    expect(isDodName('academy/../auth')).toBe(false)
+    expect(isDodName('academy/sandbox/src')).toBe(false)
+    expect(isDodName('../etc')).toBe(false)
+    expect(dodNameOfFolder('academy/sandbox/src')).toBe('academy/sandbox')
+    expect(dodNameOfFolder('academy')).toBe('academy')
+    expect(dodNameOfFolder('security/src')).toBe('security')
+    expect(dodNameOfFolder('')).toBe('')
+  })
+
+  test("a sandbox run is the sandbox's own: an edit of the labs stays stale", () => {
+    const [run] = runsOfOutput('═══ Definition of Done — academy/sandbox ═══\n→ 1/6 composer mago…\n✓ mago clean (zero diagnostics)\n✓ DoD PASS — academy/sandbox\n')
+    expect([run?.component, run?.verdict]).toEqual(['academy/sandbox', 'pass'])
+    const edited = withEdit(withEdit(EMPTY_EVIDENCE, 'academy/sandbox', 10), LABS, 11)
+    expect(staleOf(withGreen(edited, 'academy/sandbox', 20))).toEqual([LABS])
+  })
+
+  test("wfl dod is not the gate of academy's root nor of its labs", () => {
+    expect(notDodOf('academy')).toContain('wfl dod academy/sandbox')
+    expect(notDodOf(LABS)).toContain(LABS_GATE)
+    expect(notDodOf('academy/sandbox')).toBeUndefined()
+    expect(notDodOf('security')).toBeUndefined()
+  })
+
+  test("the reminder names the labs' answer key for the labs, and wfl dod for the rest", () => {
+    const both = stopReasonOf([LABS, 'security'])
+    expect(both).toContain('academy/labs, security changed since their last green gate')
+    expect(both).toContain('`bin/wfl dod <component>` (absolute path; or the mcp__waffle-cockpit__dod tool) for security')
+    expect(both).toContain(`, and the labs' answer key (\`${LABS_GATE}\`) for academy/labs and report the verdict`)
+    expect(stopReasonOf([LABS])).not.toContain('bin/wfl dod')
+    expect(stopReasonOf(['security'])).not.toContain(LABS_GATE)
+  })
+
+  test("the labs' answer key: a clean OK passes, anything else fails, and no verdict at all records nothing", () => {
+    expect(runsLabsGate('docker exec -w /waffle-commons/academy/labs waffle-dev composer verify 2>&1 | tail -4')).toBe(true)
+    expect(runsLabsGate('docker exec -w /waffle-commons/academy/labs waffle-dev composer tests')).toBe(false)
+    expect(runsLabsGate('docker exec -w /waffle-commons/academy/sandbox waffle-dev composer verify')).toBe(false)
+    expect(labsRecordOf('\u001b[30;42mOK (54 tests, 122 assertions)\u001b[0m\n', false, 7)).toEqual({ component: LABS, verdict: 'pass', at: 7, coverage: '', failed: [] })
+    expect(labsRecordOf('OK, but there were issues!\nTests: 54, Assertions: 122, Deprecations: 1.\n', false, 7)?.verdict).toBe('fail')
+    expect(labsRecordOf('ERRORS!\nTests: 54, Assertions: 4, Errors: 50.\n', false, 7)?.failed).toEqual(['answer key'])
+    expect(labsRecordOf('OK (54 tests, 122 assertions)\n', true, 7)?.verdict).toBe('fail')
+    expect(labsRecordOf('error[parse-error]: Unexpected token\n', true, 7)?.verdict).toBe('fail')
+    expect(labsRecordOf(' INFO No issues found.\n', false, 7)).toBeUndefined()
+  })
+
+  test('the instant check names the full run a nested repository takes', () => {
+    const many = Array.from({ length: 80 }, (_, i) => `error: finding ${i}`).join('\n')
+    expect(lintContextOf('academy/sandbox', 'src/A.php', [many], 60)).toContain('`docker exec -w /waffle-commons/academy/sandbox waffle-dev composer mago`')
+    expect(lintContextOf('security', 'src/A.php', [many], 60)).toContain('`wfl mago security`')
   })
 })
 

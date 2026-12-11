@@ -6,7 +6,7 @@ import { verdictOf } from '../hooks/guard'
 import { isLedgerPath, ledgerVerdictOf } from '../hooks/strict'
 import { auditGroup } from '../hooks/view'
 import type { AuditView } from '../types'
-import { commandOf, HINT, inUmbrella, PANE, ROOT, SESSION, textOf, until } from './fixtures'
+import { commandOf, ENGINE_PID, HINT, inUmbrella, PANE, ROOT, SESSION, SESSION_ID, textOf, until } from './fixtures'
 import type { World } from './fixtures'
 
 const DIR = 'project_system/Audits/Beta8/release-audit'
@@ -77,6 +77,11 @@ describe('reading the audit', () => {
     const view: AuditView = { version: '0.1.0-beta8', run: 'release-audit', dir: DIR, findings: rows, selected: '', choice: 'fix', message: '', recorded: ['S-B1-01 accept'], isBusy: false }
     expect(decisionsTextOf(view)).toContain('1/3 findings decided')
     expect(decisionsTextOf(view)).toContain('Recorded just now: S-B1-01 accept.')
+    expect(rows.map(f => f.decidedChoice)).toEqual(['accept', '', ''])
+    // Once every finding is decided, the text points at the run's own next step, whatever the phase.
+    const closing = decisionsTextOf({ ...view, findings: findingsOf(ledgerText(finding('S-B1-01', 'HIGH', SIGNED)))!, recorded: [] })
+    expect(closing).toContain('wfl audit:status 0.1.0-beta8 says what the run needs next')
+    expect(closing).not.toContain('integration step')
   })
 })
 
@@ -189,6 +194,32 @@ function signs(on: On, world: World, files: Record<string, string>, seen: { argv
 const AUDIT_PANE = { ...PANE, plugin: 'waffle-cockpit', requestId: 'waffle-audit', props: { ...PANE.props, title: 'Release audit' } }
 
 describe('the /audit pane', () => {
+  test('a full-surface ledger (177 findings, long fields) draws its picker and the first finding', async ($, on) => {
+    // The beta8 run's ledger: the pane opened with 177 findings and drew nothing.
+    const long = (id: string, n: number) => `${id} \`code\` \$x → "quoted" ${'word '.repeat(n)}`.trim()
+    const many = Array.from({ length: 177 }, (_, i) => {
+      const id = `${i < 69 ? 'S' : 'M'}-A${String(i % 14).padStart(2, '0')}-${String(i).padStart(2, '0')}`
+      return { ...finding(id, ['HIGH', 'MEDIUM', 'LOW', 'INFO'][i % 4] ?? 'LOW'), title: long(id, 30), summary: long(id, 110), fix: long(id, 65) }
+    })
+    const files: Record<string, string> = { [LEDGER_PATH]: ledgerText(...many) }
+    inUmbrella(on, { auditStatus: statusJson('decisions'), files })
+    await $.session.start(SESSION)
+
+    const { text } = await $.command.run(commandOf('audit', '0.1.0-beta8'))
+    expect(text).toContain('177 finding(s), 0 decided')
+
+    const ui = await $.ui.mount(AUDIT_PANE)
+    expect((await ui.find({ type: 'Text', text: /177 finding\(s\)/ }))?.text).toContain('decided 0/177')
+    expect(await ui.find({ type: 'Select', key: 'audit-finding' })).toBeDefined()
+    expect(await ui.find({ type: 'Select', key: 'audit-page' })).toBeDefined()
+    expect((await ui.find({ type: 'Text', text: / · HIGH · / }))?.text).toContain('HIGH')
+
+    // The last page (121–177, most severe first: LOW then INFO here) selects its first undecided finding.
+    await $.ui.select({ plugin: 'waffle-cockpit', key: 'audit-page', value: 'p3' })
+    expect((await ui.find({ type: 'Text', text: /^[SM]-A\d\d-\d+ · LOW · / }))?.text).toContain('LOW')
+    expect((await ui.find({ type: 'Select', key: 'audit-page' }))?.props.value).toBe('p3')
+  })
+
   test('without a run it says so and opens nothing', async ($, on) => {
     const world = inUmbrella(on)
     await $.session.start(SESSION)
@@ -204,6 +235,7 @@ describe('the /audit pane', () => {
     const world = inUmbrella(on, { auditStatus: statusJson('decisions'), files })
     const seen: { argv: string[]; env: Record<string, string> | undefined }[] = []
     signs(on, world, files, seen)
+    on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/Users/me' : undefined }))
     await $.session.start(SESSION)
 
     const { text } = await $.command.run(commandOf('audit', '0.1.0-beta8'))
@@ -229,6 +261,17 @@ describe('the /audit pane', () => {
 
     expect(seen[0]?.argv).toEqual([`${ROOT}/bin/wfl`, 'audit:sign', '0.1.0-beta8', 'S-A05-01', 'accept', 'demo code path only', '--residual', 'the demo route stays exposed in dev'])
     expect(seen[0]?.env?.WFL_AUDIT_SIGNER).toBe('cockpit')
+    // The pane hands its child a one-time token it wrote, mode 0600, outside the repository, and removes it after.
+    const token = seen[0]?.env?.WFL_AUDIT_SIGN_TOKEN ?? ''
+    expect(token).toMatch(/^[0-9a-f]{64}$/)
+    const tokens = world.runs.map((argv, i) => ({ argv, stdin: world.stdins[i] })).filter(run => run.argv[0] === '/bin/sh' || run.argv[0] === 'rm')
+    const folder = '/Users/me/.local/state/waffle-cockpit/sign-tokens'
+    expect(tokens[0]?.argv.slice(3)).toEqual(['sh', folder, token])
+    expect(tokens[0]?.argv[2]).toContain('umask 077')
+    // The file binds the token to this session and the engine's process; the child is told the session.
+    expect(tokens[0]?.stdin).toBe(`${token}\n${SESSION_ID}\n${ENGINE_PID}\n`)
+    expect(seen[0]?.env?.WFL_AUDIT_SIGN_SESSION).toBe(SESSION_ID)
+    expect(tokens[1]?.argv).toEqual(['rm', '-f', `${folder}/${token}`])
     expect(world.toasts).toContain('Recorded S-A05-01 accept')
     // The pane moves on to the next undecided finding.
     expect((await ui.find({ type: 'Text', text: /^S-A07-01 · MEDIUM/ }))?.text).toContain('title of S-A07-01')
@@ -238,6 +281,87 @@ describe('the /audit pane', () => {
     await $.ui.press({ plugin: 'waffle-cockpit', key: 'audit-record' })
     await until(world, () => world.toasts.includes('Recorded S-A07-01 fix'))
     expect(seen[1]?.argv).toEqual([`${ROOT}/bin/wfl`, 'audit:sign', '0.1.0-beta8', 'S-A07-01', 'fix'])
+    expect(seen[1]?.env?.WFL_AUDIT_SIGN_TOKEN).not.toBe(token) // one token per decision
+    await ui.unmount()
+  })
+
+  test('once every finding is decided, a record keeps its finding, the button names its target, and an unchanged decision takes two presses', async ($, on) => {
+    // 2026-12-04: with every finding decided, each record snapped the pane back to the first finding, and the next
+    // press of Record re-signed that one ("fix"), again and again.
+    const FIXED = { choice: 'fix', reason: '', by: 'Maintainer', at: '2026-11-22T10:00:00+01:00' }
+    const files: Record<string, string> = {
+      [LEDGER_PATH]: ledgerText(
+        { ...finding('S-A99-01', 'HIGH', FIXED), status: 'fixed' },
+        { ...finding('S-A10-07', 'MEDIUM', FIXED), proposal: 'accept', status: 'open' },
+        { ...finding('M-data-02', 'INFO', FIXED), proposal: 'post-v1', status: 'open' },
+      ),
+    }
+    const world = inUmbrella(on, { auditStatus: statusJson('closure'), files })
+    const seen: { argv: string[]; env: Record<string, string> | undefined }[] = []
+    signs(on, world, files, seen)
+    on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/Users/me' : undefined }))
+    await $.session.start(SESSION)
+    await $.command.run(commandOf('audit', '0.1.0-beta8'))
+    const ui = await $.ui.mount(AUDIT_PANE)
+    const shown = async () => ((await ui.find({ type: 'Text', text: / · (HIGH|MEDIUM|INFO) · title of / }))?.text ?? '').split(' · ')[0]
+    const choice = async () => (await ui.find({ type: 'Select', key: 'audit-choice' }))?.props.value
+    const button = async () => (await ui.find({ type: 'Button', key: 'audit-record' }))?.props.label
+
+    // It opens on the most severe finding with its recorded choice, and the button says what a press records.
+    expect(await shown()).toBe('S-A99-01')
+    expect(await choice()).toBe('fix')
+    expect(await button()).toBe('Record S-A99-01 → fix')
+    expect(await ui.find({ type: 'Text', text: /Enter picks it/ })).toBeDefined()
+
+    // Recording it again unchanged asks first.
+    await $.ui.press({ plugin: 'waffle-cockpit', key: 'audit-record' })
+    await until(world, () => false, 30)
+    expect(seen).toHaveLength(0)
+    expect((await ui.find({ type: 'Text', text: /already reads "fix"/ }))?.text).toContain('press Record again')
+
+    // A picked finding shows its recorded choice, not the triager's proposal; accepting it records it.
+    await $.ui.select({ plugin: 'waffle-cockpit', key: 'audit-finding', value: 'S-A10-07' })
+    expect(await shown()).toBe('S-A10-07')
+    expect(await choice()).toBe('fix')
+    await $.ui.select({ plugin: 'waffle-cockpit', key: 'audit-choice', value: 'accept' })
+    expect(await button()).toBe('Record S-A10-07 → accept')
+    await $.ui.input({ plugin: 'waffle-cockpit', key: 'audit-reason', text: 'documented limit', kind: 'change' })
+    await $.ui.input({ plugin: 'waffle-cockpit', key: 'audit-residual', text: 'a paused database holds a worker' })
+    await until(world, () => world.toasts.includes('Recorded S-A10-07 accept'))
+    expect(seen[0]?.argv.slice(3, 5)).toEqual(['S-A10-07', 'accept'])
+
+    // Nothing is left undecided: the pane stays on the finding just recorded, with its new choice.
+    expect(await shown()).toBe('S-A10-07')
+    expect(await choice()).toBe('accept')
+
+    // Back on the first finding, the second press records it.
+    await $.ui.select({ plugin: 'waffle-cockpit', key: 'audit-finding', value: 'S-A99-01' })
+    await $.ui.press({ plugin: 'waffle-cockpit', key: 'audit-record' })
+    await until(world, () => false, 30)
+    expect(seen).toHaveLength(1)
+    await $.ui.press({ plugin: 'waffle-cockpit', key: 'audit-record' })
+    await until(world, () => seen.length >= 2)
+    expect(seen[1]?.argv.slice(3, 5)).toEqual(['S-A99-01', 'fix'])
+    await until(world, () => world.toasts.includes('Recorded S-A99-01 fix'))
+    expect(await shown()).toBe('S-A99-01')
+    await ui.unmount()
+  })
+
+  test('with no home folder for the token it records nothing', async ($, on) => {
+    const files: Record<string, string> = { [LEDGER_PATH]: ledgerText(finding('S-A05-01', 'HIGH')) }
+    const world = inUmbrella(on, { auditStatus: statusJson('decisions'), files })
+    const seen: { argv: string[]; env: Record<string, string> | undefined }[] = []
+    signs(on, world, files, seen)
+    on('env.get', () => ({ value: undefined }))
+    await $.session.start(SESSION)
+    await $.command.run(commandOf('audit', '0.1.0-beta8'))
+    const ui = await $.ui.mount(AUDIT_PANE)
+
+    await $.ui.press({ plugin: 'waffle-cockpit', key: 'audit-record' })
+    await until(world, () => false, 30)
+
+    expect(seen).toHaveLength(0)
+    expect((await ui.find({ type: 'Text', text: /one-time sign token/ }))?.text).toContain('nothing recorded')
     await ui.unmount()
   })
 

@@ -84,8 +84,20 @@ From the 0.1.1 release notes and `BENCHMARK_RESULTS.md`:
   `perimeter-raw.sh` rewrites the tracked `bench/results/perf-perimeter-raw.txt` (restore it after a lab run).
 - Until a framework release reaches Packagist, the gateway builds on it through `{gateway}/bin/framework-local.sh`
   (`VERSION=… install`, then `resync` after a framework change): copies in `var/framework-local/`,
-  `composer.local.json` excluded from git. The production image installs from `composer.lock`, so it cannot
-  build on the unpublished version: run the lab with `-f docker-compose.dev.yml` last.
+  `composer.local.json` excluded from git. The compose's production image installs from `composer.lock`, so it
+  cannot build on the unpublished version: run the lab with `-f docker-compose.dev.yml` last.
+- **A measurement on an unpublished framework (D1 a, built 2026-12-11):** the Dockerfile's `builder-export` stage
+  is `builder` with the `waffle-commons` packages from a clean export of the umbrella (path repositories in copy
+  mode; Composer updates only them and their dependencies, the rest follows `composer.lock`).
+  - Export from commits, never the working tree: `{umbrella}/bench/scripts/clean-export.py export --out <U>
+    --only <each waffle-commons package of the gateway's composer.json> --gateway {gateway} --gateway-commit HEAD
+    --gateway-out <G>`.
+  - Build: `docker build -f <G>/docker/Dockerfile --target prod --build-arg APP_BUILDER=builder-export
+    --build-context framework=<U>`, labelled with the umbrella and gateway SHAs from `<G>/EXPORT-MANIFEST.json`;
+    then `clean-export.py check-image <image> --record <file>`.
+  - Run: `GATEWAY_IMAGE=<image>`, with `-f docker-compose.export.yml` last (no build, no pull).
+  - Keep the manifest and the check record with the results. The exact commands are in the gateway's
+    `CONTRIBUTING.md`.
 - After a framework wave (done for beta7 → `0.2.0`; the same for beta8 → `0.3.0`): drop `composer.local.*` and
   `var/framework-local/`, `composer update`, rerun the gates and the lab on the production image, stamp the
   CHANGELOG (`## [0.3.0] — <YYYY-MM>`). Then push, PR (merge commit), the tag and Packagist; the agent does
@@ -126,6 +138,11 @@ Traps specific to this harness, all recorded in `BENCHMARK_RESULTS.md` §8:
 - A saturating subject (high latency, capped rate) is a result; a failing generator (fast subject, rate
   not held) is not. Latency tells them apart.
 - Exclude `pm.max_children`-capped steps from the legacy slope, and only on a series that actually grew.
+- Read the thread pool from Caddy's admin API (`docker exec ecoshield-gateway curl -s
+  http://localhost:2019/frankenphp/threads`), never from the variables. On FrankenPHP 1.13.6, `num_threads`
+  counts the regular threads and the workers come on top: 2 workers with `PHP_NUM_THREADS=4` run 6 threads,
+  16 workers with the default 4 run 20 (measured 2026-12-11). The 0.1.1 campaign verified "4 threads /
+  2 workers" on 1.12.2, where the pool included the workers.
 
 Analyse soaks with `[[soak-endurance]]` and the `soak-analyst` agent.
 

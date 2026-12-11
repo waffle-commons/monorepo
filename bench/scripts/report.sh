@@ -106,18 +106,28 @@ for jf in results.glob('*.json'):
         continue
     loaded.append((data['bench'].get('run_id') or '', jf.name, data))
 
+def run_file(stem, engine, scenario, run_id, suffix):
+    """The run's file by its stem, else by engine, scenario and run id (plan 4.7: before the fix, an
+    inherited WORKLOAD could name the k6 summary differently from the host and memory files)."""
+    exact = results / f'{stem}{suffix}'
+    if exact.is_file() or not run_id:
+        return exact
+    found = sorted(results.glob(f'{engine}-{scenario}-*-{run_id}{suffix}'))
+    return found[0] if len(found) == 1 else exact
+
 # CARRY-02: every file of a run carries its id. Oldest first, unstamped (pre-CARRY-02)
 # runs before any stamped one, so the newest run of a triple is the one the ratio table keeps.
-runs, rows, factors_src, hosts = [], [], {}, []
+runs, rows, factors_src, hosts, paired = [], [], {}, [], set()
 for run_id, _, data in sorted(loaded):
     bench = data['bench']
     engine, scenario, workload = bench['engine'], bench['scenario'], bench['workload']
     stem = f'{engine}-{scenario}-{workload}' + (f'-{run_id}' if run_id else '')
     label = run_id or 'unstamped'
     metrics = data.get('metrics', {})
-    mem = load_mem(results / f'{stem}-mem.csv')
-    host_file = results / f'{stem}-host.json'
+    mem = load_mem(run_file(stem, engine, scenario, run_id, '-mem.csv'))
+    host_file = run_file(stem, engine, scenario, run_id, '-host.json')
     if host_file.is_file():
+        paired.add(host_file.name)
         hosts.append((label, engine, json.loads(host_file.read_text())))
     run_mem_mean, run_mem_peak = mem_stats(mem)
     runs.append({'run': label, 'engine': engine, 'scenario': scenario, 'workload': workload,
@@ -176,6 +186,14 @@ if hosts:
                    f"{fmt((host.get('memory_bytes') or 0) / GB)} | "
                    f"{docker.get('NCPU') or 'n/a'} / {fmt((docker.get('MemTotal') or 0) / GB)} | "
                    f"{fmt(eng.get('cpus'), 2)} / {fmt((eng.get('memory_limit_bytes') or 0) / GB, 2)} | {commit} |")
+    out.append('')
+
+# A host record without a k6 summary is an aborted or remote run: list it, never drop it.
+orphans = sorted(p.name for p in results.glob('*-host.json') if p.name not in paired)
+if orphans:
+    out.append('## Host records without a k6 summary (aborted runs, or a remote run whose summary is elsewhere)\n')
+    for name in orphans:
+        out.append(f'- `{name}`')
     out.append('')
 
 # RAM ratio at PINNED, BOUNDED concurrency — deliberately NOT called a "RAM factor".

@@ -158,8 +158,11 @@ for sub in $submodules; do
   cat >> "$SUB_PRE_COMMIT" <<'EOF'
 
 # BEGIN WAFFLE PRE-COMMIT HOOK
+# Runs from the submodule's working tree, where git starts the hook. git exports GIT_DIR, and for an
+# in-tree .git directory (auth, async, telemetry, telemetry-otel) it is the relative `.git`: a `cd ..`
+# first would point it at the umbrella's repository and hide the submodule's PHP changes.
 if [ -x "../scripts/hooks/pre-commit-mago.sh" ]; then
-  (cd .. && ./scripts/hooks/pre-commit-mago.sh "$@")
+  ../scripts/hooks/pre-commit-mago.sh "$@"
 fi
 # END WAFFLE PRE-COMMIT HOOK
 EOF
@@ -176,8 +179,11 @@ EOF
   cat >> "$SUB_PRE_PUSH" <<'EOF'
 
 # BEGIN WAFFLE PRE-PUSH HOOK
+# Runs from the submodule's working tree, where git starts the hook. git exports GIT_DIR, and for an
+# in-tree .git directory (auth, async, telemetry, telemetry-otel) it is the relative `.git`: a `cd ..`
+# first would point it at the umbrella's repository and hide the submodule's PHP changes.
 if [ -x "../scripts/hooks/pre-push-sanity.sh" ]; then
-  (cd .. && ./scripts/hooks/pre-push-sanity.sh "$@")
+  ../scripts/hooks/pre-push-sanity.sh "$@"
 fi
 # END WAFFLE PRE-PUSH HOOK
 EOF

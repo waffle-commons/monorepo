@@ -9,15 +9,34 @@ import crypto from 'k6/crypto';
 
 export const BASE_URL = __ENV.TARGET || 'http://engine-a';
 
+// A generator on another machine (D4, scripts/run-remote.sh) reaches the engine by address, e.g.
+// TARGET=http://10.0.0.2:8081. HOST_HEADER then sends the Host the engine's trusted-hosts list expects
+// (`engine-a`, `engine-d`, …), and ENGINE keeps the result file names the measured host uses.
+const HOST_HEADER = __ENV.HOST_HEADER || '';
+
 // Trend stats every scenario must expose (options.summaryTrendStats).
 export const TREND_STATS = ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'p(99.9)', 'max'];
 
 // Canonical workload names — keep in sync with run-bench.sh usage text.
 export const WORKLOAD_NAMES = ['json', 'hello', 'greet', 'dbread', 'dbwrite'];
 
-// "engine-a" from "http://engine-a" (also tolerates ports/paths).
+// "engine-a" from "http://engine-a" (also tolerates ports/paths), unless ENGINE names it.
 export function engineName() {
+  if (__ENV.ENGINE) {
+    return __ENV.ENGINE;
+  }
   return BASE_URL.replace(/^https?:\/\//, '').replace(/[:/].*$/, '');
+}
+
+// Request params with the Host override applied; `extra` may carry headers and other k6 params.
+export function requestParams(extra) {
+  const params = Object.assign({}, extra || {});
+  const headers = Object.assign({}, params.headers || {});
+  if (HOST_HEADER) {
+    headers.Host = HOST_HEADER;
+  }
+  params.headers = headers;
+  return params;
 }
 
 // ---------------------------------------------------------------------------
@@ -64,22 +83,22 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 export const workloads = {
   // GET / — static JSON
-  json: () => http.get(`${BASE_URL}/`),
+  json: () => http.get(`${BASE_URL}/`, requestParams()),
 
   // GET /hello/{name} — JSON with routed param
-  hello: () => http.get(`${BASE_URL}/hello/k6`),
+  hello: () => http.get(`${BASE_URL}/hello/k6`, requestParams()),
 
   // POST /greet — JSON body -> validated DTO -> JSON
   greet: () =>
-    http.post(`${BASE_URL}/greet`, JSON.stringify({ name: 'Ada' }), {
+    http.post(`${BASE_URL}/greet`, JSON.stringify({ name: 'Ada' }), requestParams({
       headers: JSON_HEADERS,
-    }),
+    })),
 
   // GET /read/demo?id=<uuid> — SELECT by id from users (seeded ids only)
-  dbread: () => http.get(`${BASE_URL}/read/demo?id=${randomSeededId()}`),
+  dbread: () => http.get(`${BASE_URL}/read/demo?id=${randomSeededId()}`, requestParams()),
 
   // POST /write/demo — INSERT into users, server-generated values (empty body)
-  dbwrite: () => http.post(`${BASE_URL}/write/demo`, null),
+  dbwrite: () => http.post(`${BASE_URL}/write/demo`, null, requestParams()),
 };
 
 export function requireWorkload(name) {
@@ -114,6 +133,7 @@ export function makeHandleSummary(scenario, defaultWorkload) {
       workload: workload,
       run_id: runId,
       target: BASE_URL,
+      host_header: HOST_HEADER || null,
       env: {
         RATES: __ENV.RATES || null,
         STEP_DURATION: __ENV.STEP_DURATION || null,

@@ -1,7 +1,7 @@
 ---
 title: "Waffle Framework - Post-v1.0 Backlog (Vision 2027+)"
 date_created: '2026-04-13'
-date_updated: '2026-10-17'
+date_updated: '2026-12-05'
 type: roadmap
 status: draft
 tags:
@@ -15,7 +15,7 @@ aliases: []
 # 🔮 Waffle Framework: Post-v1.0 Backlog
 
 > **Post-v1.0 era philosophy: "From Kernel to Ecosystem."**
-> Once the core is frozen (beta8) and shipped (`1.0.0` Gold, January 2027), we build the satellites needed to compete with the giants (Symfony/Laravel) on microservice use cases — without ever sacrificing performance.
+> Once the core is frozen (beta8) and shipped (`1.0.0` Gold, late February 2027), we build the satellites needed to compete with the giants (Symfony/Laravel) on microservice use cases — without ever sacrificing performance.
 > 
 > **Refreshed 2026-06-07:** the original 2026-04-13 draft predates RFC-021/022 and the v1 release train (`Roadmap_v1_Master.md`). Most of its content was absorbed into pre-v1 releases — the ledger below keeps the traceability; the backlog that follows is what genuinely remains post-v1.
 > 
@@ -27,8 +27,8 @@ aliases: []
 |---|---|---|
 | Lightweight DBAL, repository pattern, connection pool | ✅ Shipped | RFC-022 (`data/`) + beta5 `[DBAL-01/02]` |
 | Migration manager (CLI, versioned schemas) | 🚆 Scheduled | beta7 `[OPS-03]` |
-| Fiber integration / task runner | 🧪 Spike | beta5 `[ASYNC-01]` (verdict at beta8) + `queue` component (beta7) |
-| Mercure hub wrapper (real-time push) | 🧪 Spike | beta5 `[REACTIVE-01]` (verdict at beta8) |
+| Fiber integration / task runner | ✅ Shipped | beta5 `[ASYNC-01]`, a go at beta8 (2026-12-05, `[SPK-01]`, its throughput measured before the tag) + `queue` component (beta7) |
+| Mercure hub wrapper (real-time push) | 🔮 Post-v1 (1.1 candidate) | beta5 `[REACTIVE-01]`, a no-go at beta8 (2026-12-05, `[SPK-02]`): deprecated in beta8, removed in RC1; a hub-tested design in 1.1 (§2 below) |
 | OpenAPI attributes, auto-discovery, Swagger UI | 🚆 Scheduled | beta7 `[API-01]` |
 | Rate limiter (token bucket) | 🚆 Scheduled | beta7 `[NET-01]` |
 | OIDC / OAuth2 client | ✅ Shipped | RFC-021 (`auth/`) |
@@ -52,9 +52,15 @@ aliases: []
 - **Additional serialization formats / content negotiation** — XML, MessagePack, beyond the committed JSON.
     
 
-### 2. Spike rejects (placeholder — finalized by the beta8 verdicts `[SPK-01..03]`)
+### 2. Spike rejects (the beta8 verdicts `[SPK-01..03]`, 2026-12-05)
 
-- Whatever beta8 cuts among `[ASYNC-01]` (fiber deferral), `[REACTIVE-01]` (write-hook broadcasting), and `[AUTH-01]` (WebAuthn/passkeys) lands here, with its spike report attached as the starting point.
+The maintainer's verdicts of 2026-12-05 (`Roadmap_Beta8.md` AXE 1): `[ASYNC-01]` (fiber deferral) and `[AUTH-01]` (WebAuthn/passkeys) go, `[REACTIVE-01]` (write-hook broadcasting) no-go. Until then this section was a placeholder: "whatever beta8 cuts lands here, with its spike report attached as the starting point."
+
+- **Reactive broadcast, re-added in 1.1 as a hub-tested design** (`[REACTIVE-01]`, no-go for v1.0 on 2026-12-05).
+    - *Why:* a product call. The beta5 go bar was met (enqueue-only write hooks, igor clean), but no subscriber has ever been served: the template apps write the frames to STDOUT and to a log. A symbol added in 1.1 is free, while one removed after the tag waits for 2.0.
+    - *v1.0:* the surface is deprecated in beta8 (`#[Broadcast]`, `BroadcastBufferInterface`, `BroadcastTransportInterface`, `MutationRecord`, and waffle's `RequestBroadcastBuffer`, `SseBroadcastTransport` and `BroadcastFlushListener`; BC ledger D-127 to D-132) and removed in RC1 (`[RC-02]`), with the template demos and the broadcast docs. Until 1.1, SSE goes through explicit event dispatch.
+    - *Starting point:* the beta5 spike (`Roadmap_Beta5.md` `[REACTIVE-01]`, RFC-018), the code beta8 deprecates, and the ledger's go terms for its rows (D-127 to D-132: no `mixed` in `MutationRecord::$value`, `push()` out of the transport contract).
+    - *Acceptance for 1.1:* a hub-tested design, that is, frames that reach a real subscriber through a hub in an end-to-end test; new contracts symbols, landed contracts first; the full Definition of Done, igor 0 KO included.
     
 
 ### 3. New candidates (never in the v1 train)
@@ -71,6 +77,11 @@ aliases: []
     
 - **Web profiler UI** — headers ship in beta7; visual tooling is 1.x.
     
+- **PHP 8.6 as the default runtime (1.1)** — decided 2026-11-22 (the maintainer): v1 stays on PHP 8.5 (8.5.13 on FrankenPHP 1.13.6 at the beta8 audit) through the freeze, the RC1 soak and Gold; the composer floor `^8.5.12` already admits 8.6.
+    - *Measured 2026-11-22:* all 27 suites give a clean `OK` on PHP 8.6.0 (FrankenPHP 1.14.0 image `1.14-php8.6-trixie`), no failure, no PHPUnit issue, no deprecation. APCu, phpredis and ext-yaml have no PHP 8.6 release yet: the probe built them from their development commits; the 8.6 images also drop `mbstring` and PECL, so the images must install them.
+    - *Not measured yet:* worker mode under FrankenPHP 1.14, igor / Mago / Psalm running on 8.6, performance, the EcoShield gateway.
+    - *Acceptance for 1.1:* the extensions released for 8.6; every image on a `php8.6` tag pinned by digest; `wfl dod` green and `wfl igor` 0 KO everywhere on 8.6; the drain check and a benchmark on the production image against the 8.5 baseline (AGENTS.md §7); the floor raised to `^8.6` only in a minor that says so.
+    
 
 ### 4. Ecosystem & business
 
@@ -78,6 +89,30 @@ aliases: []
     
 - **LTS execution & 1.x cadence** — policy defined at Gold (`[GOLD-02]`); execution lives here.
     
+
+### 5. Deferred by the beta8 release audit (`[AUD-01]`, the maintainer's decisions of 2026-12-04 and 2026-12-11)
+
+Five findings of the full-surface audit (four INFO, one LOW), moved to post-v1. Their reason and residual risk are recorded in the run's ledger (`wfl audit:status 0.1.0-beta8`). None changes behaviour or security: each is a maintainability cost. The code stays as audited, except for the part of `M-console-ops-11` that beta8 fixed.
+
+| Finding | Component | What | When it can land |
+|---|---|---|---|
+| `M-foundation-07` | `contracts` | Getter methods on validation contracts where an interface property hook fits | A contract shape change: a major (2.0), or a new interface beside the old one in a 1.x minor. |
+| `M-kernel-04` | `container` | `object\|string\|null` return types that never carry a string or null | Narrowing a public return type waits for a major unless the class is final; PSR-11 lets a factory return a string, and console's compiled container calls `memoise()`. *Amended 2026-12-05 (BC ledger §10.2, D-074):* `ContainerInterface::get()` returns `object` from beta8, and `Container::get()` refuses a factory result that is not an object, which brings this forward for `get()` alone; `memoise()` keeps `object\|string\|null` and stays here. |
+| `M-data-02` | `data` | Seven repositories repeat the same span/try/catch-Throwable/fail/finally wrapper 42 times | A refactor with no public change, in any 1.x release, once a shared form fits the coding rules (the beta8 fix-check found none). |
+| `M-data-04` | `data` | `JsonFileRepository` and `KeyValueRepository` exceed Mago's class thresholds | A refactor with no public change (split under the thresholds), in any 1.x release. |
+| `M-console-ops-11` | `console` | `ContainerCompiler` exceeds Mago's class thresholds: it reads the definitions, decides what to inline and emits the source in one class. `inlinableClass()` catches `Throwable` around the one call that can fail, a reflection. | A refactor with no public change (split the emitter out, narrow the catch), in any 1.x release. *Decided 2026-12-11:* the decided part shipped in beta8: the compiler reads the definitions through the `@internal` `CompilableContainerInterface` (D-077, console `74603e5`). The `memoise()` check by name waits for `M-kernel-04`. |
+
+### 6. Decided at the beta8 freeze (the maintainer's interview of 2026-12-05)
+
+Left out of v1.0 by the `[FRZ-01]` and `[SPK-03]` decisions (BC ledger §10) and by one audit follow-up. Each is additive in a 1.x minor unless its row says otherwise: after 1.0, a frozen interface grows only through a new capability interface checked with `instanceof`, never through an added method (BC ledger §10.2, 8.7).
+
+| Item | Component | What | When it can land |
+|---|---|---|---|
+| WebAuthn Level 3 backup flags | `contracts`, `auth` | v1.0 does not model backup eligibility and backup state. `BC-POLICY.md` says so, and the docs and the verifier's docblock name the check this skips, "backup eligibility unchanged" (`Roadmap_Beta8.md` `[SPK-03]`). | 1.1 may add an optional interface on the stored credential, checked with `instanceof`. |
+| Pool statistics from data's pools | `data` | `PoolStatsInterface` (its `idle()` renamed `idleConnections()` before the tag) has no implementation among data's connection pools, so the tutorial stops promising non-zero pool gauges (BC ledger D-162, D-163). | 1.1: data's pools implement `PoolStatsInterface`. |
+| OAuth token refresh and userinfo | `contracts`, `auth` | No `refresh()` or `userinfo()` on `OauthClientInterface` in v1.0 (BC ledger D-010, §10.2). | A 1.x minor, through a new capability interface beside `OauthClientInterface`. |
+| The queue's Mago score | `queue` | Measured with Mago's default limits, which queue's `mago.toml` turns off: `RedisFailedMessageStore` scores 1.82 on the kan-defect metric (limit 1.6) since the pilot's `M-api-async-14` fix, and the `RedisStreamsQueue` constructor takes 7 parameters, its internal dispatcher's 6 (limit 5). | The store and the internal dispatcher: a refactor with no public change, in any 1.x release. The public `RedisStreamsQueue` constructor: fewer parameters wait for 2.0, or come through an added factory in a minor. |
+
 
 ## 📊 PRIORITY MATRIX (Impact vs Effort) — to re-rank after the beta8 verdicts
 

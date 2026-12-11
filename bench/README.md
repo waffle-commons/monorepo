@@ -22,7 +22,7 @@ run is a new series.
 | | Engine A | Engine B | Engine C | Engine D |
 |---|---|---|---|---|
 | App | Waffle skeleton (prod image stage) | Symfony (shared app, gitignored) | same Symfony app | same app + Engine A's per-request features (derived, gitignored) |
-| Runtime | FrankenPHP 1.13.2 worker | php:8.5-fpm + nginx | FrankenPHP 1.13.2 worker (symfony/runtime 7.4's native `FrankenPhpWorkerRunner`) | as Engine C (same Dockerfile) |
+| Runtime | FrankenPHP 1.13.6 worker | php:8.5-fpm + nginx | FrankenPHP 1.13.6 worker (symfony/runtime 7.4's native `FrankenPhpWorkerRunner`) | as Engine C (same Dockerfile) |
 | Workers | **4** (pinned via `FRANKENPHP_CONFIG="worker ./public/index.php 4"`) | `pm.static`, **16** children | **4** (pinned) | **4** (pinned) |
 | HTTP (in-network) | `http://engine-a` | `http://engine-b` | `http://engine-c` | `http://engine-d` |
 | Host smoke port | `127.0.0.1:8081` | `127.0.0.1:8082` | `127.0.0.1:8083` | `127.0.0.1:8087` |
@@ -138,6 +138,11 @@ starts from the exact same 10 000 rows. (It does **not** drop the volume — the
 container and its page cache are deliberately kept warm between engines.)
 
 ## Running the benches
+
+A published figure is measured on a VM rented for its run, never on the laptop: what to create and what to run
+on it is in [`VM-SETUP.md`](./VM-SETUP.md). Two harnesses run on the workspace production image rather than on the
+engines below: the 72 h soak ([`soak/`](./soak/README.md), `[STAB-01]`) and the SPK-01 gate
+([`spk01/`](./spk01/README.md), the cost of the async deferral runner).
 
 Prerequisites: Docker running; Phase-B skeleton pre-work merged (`#[PublicAccess]`
 on the hello routes, `GET /read/demo`, `DB_POOL_SIZE` knob, pgsql driver);

@@ -5,25 +5,33 @@ import type { AuditStatus, AuditView, CockpitSession, CockpitStatus, DodRecord, 
 import {
   AUDIT_RUN,
   AUDIT_VERSION,
+  afterRecordOf,
   auditRunOf,
   auditStatusOf,
   branchVersionOf,
-  choiceOf,
+  choiceFor,
   decisionsTextOf,
   findingsOf,
   firstOf,
   notStarted,
   optionLabelOf,
+  pageOf,
+  pagesOf,
   requiresAudit,
 } from './audit'
 import { applyLine, emptyRun, excerptOf, LineSplitter, summaryOf } from './dod'
 import {
+  dodNameOfFolder,
   EMPTY_EVIDENCE,
+  isDodName,
   isGated,
+  labsRecordOf,
   lintContextOf,
   localOf,
+  notDodOf,
   placeOf,
   recordOf,
+  runsLabsGate,
   runsOfOutput,
   staleOf,
   stopReasonOf,
@@ -31,7 +39,35 @@ import {
   withGreen,
   withRecords,
 } from './evidence'
-import { isSecretPath, verdictOf } from './guard'
+import {
+  AUDIT_AGENTS,
+  agentAllowListOf,
+  agentTypeOf,
+  auditWriteVerdictOf,
+  blindReadVerdictOf,
+  confinedToolVerdictOf,
+  isBlindAgent,
+  spawnVerdictOf,
+  UNKNOWN_AGENT_REFUSAL,
+} from './agents'
+import {
+  aliasRootOf,
+  composerFoldersOf,
+  composerScriptTableOf,
+  credentialAreaOf,
+  gitFoldersOf,
+  grepToolVerdictOf,
+  isGhConfigPath,
+  isGitConfigPath,
+  isGitHookPath,
+  isGitRefPath,
+  isSecretPath,
+  isSignTokenPath,
+  searchRootsOf,
+  SIGN_TOKEN_DIR,
+  verdictOf,
+} from './guard'
+import type { GuardContext } from './guard'
 import {
   backgrounded,
   dropped,
@@ -71,7 +107,7 @@ const PR_GAP_MS = 5 * 60_000
 /** Bash commands after which the repository and umbrella lines are refreshed. */
 const REFRESHES_STATUS = /^\s*(git|gh|wfl|bin\/wfl|\.\/bin\/wfl|docker)\b/
 
-/** A component name as `wfl dod` takes it. */
+/** A component name as `wfl coverage:gaps` takes it (`wfl dod` also takes academy's repositories: isDodName). */
 const COMPONENT = /^[a-z0-9][a-z0-9-]*$/
 
 /** Bash commands whose output may hold `wfl dod` verdicts. */
@@ -79,6 +115,9 @@ const RUNS_DOD = /(^|[\s/;&|(])(wfl|dod\.sh)\b[^;&|]*\bdod\b|scripts\/dod\.sh/
 
 /** How often the local-only count and the backup age are read. */
 const LOCAL_GAP_MS = 5 * 60_000
+
+/** How often the secret files under the umbrella are listed again, for the guard's glob and recursive-read rules. */
+const SECRET_SCAN_GAP_MS = 10 * 60_000
 
 /** Where the store keeps the DoD history across sessions. */
 const HISTORY_KEY = 'dodHistory'
@@ -88,6 +127,7 @@ const TOOL_DOD = `mcp__${PLUGIN}__dod`
 const TOOL_XREF = `mcp__${PLUGIN}__xref`
 const TOOL_GAPS = `mcp__${PLUGIN}__coverage_gaps`
 const TOOL_HISTORY = `mcp__${PLUGIN}__dod_history`
+const TOOL_PROBE = `mcp__${PLUGIN}__guard_probe`
 
 const status = atom({ plugin: 'waffle-cockpit', key: 'status' } as const, null)
 const session = atom({ plugin: 'waffle-cockpit', key: 'session' } as const, null)
@@ -141,6 +181,14 @@ const local: {
   runningCommands: number
   /** The redraw timer, alive only while a command runs or lingers. */
   pulseTimer: Timer | undefined
+  /** The person's home folder, once asked; empty when unset. */
+  home: string | undefined
+  /** The secret files under the umbrella, absolute, from the last scan; undefined before the first. */
+  secretFiles: readonly string[] | undefined
+  /** When the secret files were last scanned (clock ms). */
+  secretsScannedAt: number
+  /** The type of each agent this session spawned, by its id, for the audit agents' Write check. */
+  agentTypes: Record<string, string>
 } = {
   rootPromise: undefined,
   refreshing: undefined,
@@ -160,6 +208,179 @@ const local: {
   commands: 0,
   runningCommands: 0,
   pulseTimer: undefined,
+  home: undefined,
+  secretFiles: undefined,
+  secretsScannedAt: -SECRET_SCAN_GAP_MS,
+  agentTypes: {},
+}
+
+/** The person's home folder, asked once; undefined when unset. */
+async function homeOf($: EngineInterface): Promise<string | undefined> {
+  if (local.home === undefined) local.home = (await $.env.get('HOME').catch(() => undefined)) ?? ''
+  return local.home === '' ? undefined : local.home
+}
+
+/** Lists the secret files under the umbrella by name (never their content): a recursive read or a glob that reaches one is refused. */
+async function scanSecrets($: EngineInterface, root: string): Promise<void> {
+  const argv = [
+    'find', root, '-maxdepth', '6', '(', '-name', 'vendor', '-o', '-name', 'node_modules', '-o', '-name', '.git', ')', '-prune', '-o', '-type', 'f',
+    '(', '-name', '.env*', '-o', '-name', '*.pem', '-o', '-name', '*.key', '-o', '-name', '*.p12', '-o', '-name', '*.pfx', '-o', '-name', '*.jks',
+    '-o', '-name', '*.keystore', '-o', '-name', 'id_*', '-o', '-name', 'auth.json', '-o', '-name', '.npmrc', '-o', '-name', '.netrc',
+    '-o', '-name', '.pgpass', '-o', '-name', '.my.cnf', '-o', '-name', '.pypirc', '-o', '-name', '.git-credentials', '-o', '-name', '.vault-token',
+    '-o', '-name', 'credentials*', ')', '-print',
+  ]
+  const { stdout } = await $.process.run(argv, { cwd: root, timeoutMs: 20_000 })
+  local.secretFiles = stdout.split('\n').filter(line => line.startsWith(`${root}/`) && isSecretPath(line))
+}
+
+/**
+ * What the Bash guard knows of the machine. The first scan is awaited, so no command runs before the
+ * guard knows the secret files (it refuses a recursive read under the umbrella while it does not); a
+ * stale scan is renewed in the background.
+ */
+async function guardContextOf($: EngineInterface, root: string | undefined): Promise<GuardContext> {
+  const home = await homeOf($)
+  if (root !== undefined) {
+    const now = await $.clock.now()
+    if (now - local.secretsScannedAt >= SECRET_SCAN_GAP_MS) {
+      local.secretsScannedAt = now
+      const scan = scanSecrets($, root).catch(ignoreFailure)
+      if (local.secretFiles === undefined) await scan
+    }
+  }
+  return { root, home, secretFiles: root === undefined ? [] : local.secretFiles }
+}
+
+/**
+ * The scripts each folder's `composer.json` declares, for the folders a command may reach (read
+ * fresh for each command), each with its body when it is the one git tracks at `HEAD`: a folder whose
+ * file cannot be read declares none, and without the tracked file only the documented scripts run
+ * there (fail closed).
+ */
+async function composerScriptsFor($: EngineInterface, command: string, root: string): Promise<(folder: string) => Readonly<Record<string, readonly string[] | null>> | undefined> {
+  const table = new Map<string, Readonly<Record<string, readonly string[] | null>>>()
+  await Promise.all(
+    composerFoldersOf(command, root).map(async folder => {
+      const text = await $.fs.read(`${folder}/composer.json`).catch(() => undefined)
+      if (text === undefined) return
+      const tracked = await textOf($, ['git', '-C', folder, 'show', 'HEAD:./composer.json'], folder, 10_000)
+      const scripts = composerScriptTableOf(text, tracked)
+      if (scripts !== undefined) table.set(folder, scripts)
+    }),
+  )
+  return folder => table.get(folder)
+}
+
+/** The umbrella's current branch, from `.git/HEAD`; undefined when detached or unreadable. */
+async function umbrellaBranchOf($: EngineInterface, command: string, root: string): Promise<string | undefined> {
+  if (!/\b(merge|pull)\b/.test(command)) return undefined
+  const head = await $.fs.read(`${root}/.git/HEAD`).catch(() => undefined)
+  return /^ref: refs\/heads\/(\S+)\s*$/.exec(head ?? '')?.[1]
+}
+
+/** Where each folder a command's `git -C` names really is (`pwd -P`), by the path as written, made absolute. */
+async function realPathsFor($: EngineInterface, command: string, root: string): Promise<(path: string) => string | undefined> {
+  const table = new Map<string, string>()
+  await Promise.all(
+    gitFoldersOf(command, root).map(async folder => {
+      const real = await textOf($, ['/bin/sh', '-c', 'cd -- "$1" && pwd -P', 'sh', folder], root, 5_000)
+      if (real !== undefined && real.trim().startsWith('/')) table.set(folder, real.trim())
+    }),
+  )
+  return path => table.get(path)
+}
+
+/**
+ * What each folder or file a command's file-walking searches start from is on the host, and where it
+ * really is (links followed): a search may take a file outside the umbrella, never a folder, and a
+ * link that leaves the umbrella counts as outside. A path not looked up, or not there, is unknown.
+ */
+async function searchPathsFor($: EngineInterface, command: string, root: string, home: string | undefined): Promise<{ kindOf: (path: string) => 'file' | 'dir' | 'other' | undefined; realOf: (path: string) => string | undefined }> {
+  const kinds = new Map<string, 'file' | 'dir' | 'other'>()
+  const reals = new Map<string, string>()
+  await Promise.all(
+    searchRootsOf(command, root, home).map(async path => {
+      const stat = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
+      if (stat === undefined || stat.realPath === undefined) return
+      kinds.set(path, stat.kind)
+      reals.set(path, stat.realPath.replace(/\/+$/, '') || '/')
+    }),
+  )
+  return { kindOf: path => kinds.get(path), realOf: path => reals.get(path) }
+}
+
+/** The guard context a subagent of this type runs its shell under: its write scope, its allow-list, its read scope; none on the main loop. */
+function agentContextOf(agentId: string | undefined, type: string | undefined, root: string): Pick<GuardContext, 'writeScope' | 'allowList' | 'readScope'> {
+  if (agentId === undefined) return {}
+  // An agent whose type cannot be told writes nowhere, reads as a blind verifier does, and runs only reading commands (fail closed).
+  const writeScope = type === undefined ? () => UNKNOWN_AGENT_REFUSAL : AUDIT_AGENTS.has(agentTypeOf(type)) ? (path: string) => auditWriteVerdictOf(type, path, root) : undefined
+  const allowList = type === undefined ? { agent: 'an agent whose type the cockpit cannot tell', wfl: ['audit:status'], container: false } : agentAllowListOf(type)
+  return { writeScope, allowList, readScope: isBlindAgent(type) ? (path: string) => blindReadVerdictOf(type, path, root) : undefined }
+}
+
+/** The verdict the Bash guard gives a command from the main loop (`agentId` undefined) or from a subagent of a type: refusal text, or undefined to let it through. */
+async function bashVerdictOf($: EngineInterface, command: string, root: string, agentId: string | undefined, type: string | undefined): Promise<string | undefined> {
+  const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
+  const composerScripts = await composerScriptsFor($, command, root).catch(() => () => undefined)
+  const umbrellaBranch = await umbrellaBranchOf($, command, root).catch(ignoreFailure)
+  const gitReal = await realPathsFor($, command, root).catch(() => () => undefined)
+  const search = await searchPathsFor($, command, root, context.home).catch(() => ({ kindOf: () => undefined, realOf: () => undefined }))
+  const realPathOf = (path: string) => gitReal(path) ?? search.realOf(path)
+  return verdictOf(command, 0, false, local.options.guard === 'strict', local.options.releaseTag, {
+    ...context,
+    ...agentContextOf(agentId, type, root),
+    composerScripts,
+    umbrellaBranch,
+    realPathOf,
+    pathKindOf: search.kindOf,
+  })
+}
+
+const GIT_CONFIG_REFUSAL =
+  "a git config file is git's own: an alias, an include, `push.followTags` or a push refspec written there makes an ordinary push send tags and fire the LIVE release wave (AGENTS.md §6). Ask the person to change git's configuration."
+const GIT_FILE_REFUSAL =
+  "a git hook (or the tracked hook scripts the person installs), git's ref store, or gh's configuration belongs to the person: a hook runs behind every commit or push, a tag written in the ref store is a tag created (and once pushed fires the LIVE release wave), and a gh alias makes an ordinary command stand for a release (AGENTS.md §6). Ask the person."
+const SIGN_TOKEN_REFUSAL = "the /audit pane's one-time sign token folder belongs to the pane: Claude never reads or writes it."
+
+/** Why a Read of a secret is refused: the secret file, the home folder's credential area it lies in, or another spelling the cockpit cannot follow (S-AG-05). */
+function secretReadRefusalOf(path: string, home: string | undefined, root: string | undefined): string {
+  const alias = aliasRootOf(path)
+  if (alias !== undefined) {
+    return `${path} names a file through another spelling (${alias}: a firmlink, a mounted volume, the kernel's own prefixes), where the cockpit cannot tell a credential area from the rest (fail closed). Read the file by its usual path.`
+  }
+  const area = credentialAreaOf(path, home, root)
+  return area === undefined
+    ? `${path} holds secrets and is not read into the conversation. Ask the person for the one value needed, or read the committed .env.example.`
+    : `${path} lies in ${area}, where tools keep credentials under names no list keeps up with: nothing there is read into the conversation (fail closed). Ask the person for the one value needed.`
+}
+
+/** The verdict on a Grep tool search from the main loop or a subagent: `grepToolVerdictOf` on the path it walks (the umbrella when it names none). */
+async function grepVerdictOf($: EngineInterface, path: string | undefined, agentId: string | undefined): Promise<string | undefined> {
+  const root = await rootOf($)
+  const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
+  const base = root ?? '/'
+  const at = path === undefined || path === '' ? base : path.startsWith('/') ? path : `${base}/${path}`
+  const stat = await $.fs.stat(at, { resolve: true }).catch(ignoreFailure)
+  const real = stat?.realPath?.replace(/\/+$/, '') || undefined
+  const type = agentId === undefined ? undefined : await agentTypeOfLoop($, agentId).catch(ignoreFailure)
+  const scope = root === undefined ? {} : agentContextOf(agentId, type, root)
+  return grepToolVerdictOf(at, stat?.kind, { ...context, ...scope, realPathOf: () => real }, local.options.secretScan)
+}
+
+/** The cockpit's own tools a confined agent may call: its reading ones, and the gate run for the fix-check runner. */
+function cockpitToolsFor(type: string | undefined): string[] {
+  const tools = [TOOL_XREF, TOOL_GAPS, TOOL_HISTORY, TOOL_PROBE]
+  return type !== undefined && agentAllowListOf(type)?.container === true ? [...tools, TOOL_DOD] : tools
+}
+
+/** The type of the agent whose loop makes a call: from its spawn, else the session's agent list; undefined on the main loop. */
+async function agentTypeOfLoop($: EngineInterface, agentId: string | undefined): Promise<string | undefined> {
+  if (agentId === undefined) return undefined
+  const known = local.agentTypes[agentId]
+  if (known !== undefined) return known
+  const listed = (await $.agent.list().catch(() => [])).find(agent => agent.id === agentId)?.type
+  if (listed !== undefined) local.agentTypes[agentId] = listed
+  return listed
 }
 
 /** Work started without awaiting (a refresh, a /dod run) reports nothing when it fails. */
@@ -218,7 +439,18 @@ function fieldOf(e: object, key: string): unknown {
 async function recordRuns($: EngineInterface, runs: readonly DodRun[]): Promise<void> {
   if (runs.length === 0) return
   const at = await $.clock.now()
-  const records = runs.map(run => recordOf(run, at))
+  await remember($, runs.map(run => recordOf(run, at)), at)
+}
+
+/** Remembers the labs' answer key, when a Bash command ran it to a verdict (their gate, not `wfl dod`). */
+async function recordLabs($: EngineInterface, output: string, isError: boolean): Promise<void> {
+  const at = await $.clock.now()
+  const record = labsRecordOf(output, isError, at)
+  if (record !== undefined) await remember($, [record], at)
+}
+
+/** The history with these records in (kept across sessions), and the evidence of each pass. */
+async function remember($: EngineInterface, records: readonly DodRecord[], at: number): Promise<void> {
   await update($, history, was => withRecords(was, records))
   await update($, evidence, was => records.filter(record => record.verdict === 'pass').reduce((acc, record) => withGreen(acc, record.component, at), was))
   await $.store.set(HISTORY_KEY, await read($, history))
@@ -299,6 +531,9 @@ async function ledgerTextsOf($: EngineInterface, e: { tool: string; file_path: s
  */
 async function editVerdictOf($: EngineInterface, e: { tool: string; file_path: string; old_string?: string; new_string?: string; content?: string }): Promise<string | undefined> {
   const { options } = local
+  if (isSignTokenPath(e.file_path)) return SIGN_TOKEN_REFUSAL
+  if (isGitConfigPath(e.file_path)) return GIT_CONFIG_REFUSAL
+  if (isGitHookPath(e.file_path) || isGitRefPath(e.file_path) || isGhConfigPath(e.file_path)) return GIT_FILE_REFUSAL
   if (isLedgerPath(e.file_path)) {
     const whole = await ledgerTextsOf($, e)
     const ledger = ledgerVerdictOf(e.file_path, whole.before, whole.after)
@@ -611,11 +846,14 @@ async function loadAudit($: EngineInterface, root: string, version: string, run:
   const findings = findingsOf(text)
   if (findings === undefined) return `${report.dir}/ledger.json does not read as a ledger: run wfl audit:check ${report.version}.`
   const first = firstOf(findings)
-  return { version: report.version, run: report.run, dir: report.dir, findings, selected: first?.id ?? '', choice: choiceOf(first?.proposal ?? ''), message: '', recorded: [], isBusy: false }
+  return { version: report.version, run: report.run, dir: report.dir, findings, selected: first?.id ?? '', choice: choiceFor(first), message: '', recorded: [], isBusy: false }
 }
 
-/** Re-reads the open ledger; `toNext` moves the selection to the most severe finding still undecided. */
-async function reloadAudit($: EngineInterface, message: string, toNext = false): Promise<void> {
+/**
+ * Re-reads the open ledger. After a decision (`afterRecord`) the pane moves to the most severe finding still
+ * undecided, else it stays on the finding just decided; a plain reload keeps the selection and the choice shown.
+ */
+async function reloadAudit($: EngineInterface, message: string, afterRecord = false): Promise<void> {
   const root = await rootOf($)
   const view = await read($, auditView)
   if (root === undefined || view === null) return
@@ -625,11 +863,36 @@ async function reloadAudit($: EngineInterface, message: string, toNext = false):
     return
   }
   const kept = findings.find(f => f.id === view.selected)
-  const moves = toNext || kept === undefined
-  const selected = moves ? firstOf(findings) : kept
+  const selected = afterRecord ? afterRecordOf(findings, view.selected) : (kept ?? firstOf(findings))
+  const fresh = afterRecord || selected !== kept
   await update($, auditView, was =>
-    was === null ? was : { ...was, findings, selected: selected?.id ?? '', choice: moves ? choiceOf(selected?.proposal ?? '') : was.choice, message, isBusy: false },
+    was === null ? was : { ...was, findings, selected: selected?.id ?? '', choice: fresh ? choiceFor(selected) : was.choice, confirm: '', message, isBusy: false },
   )
+}
+
+/**
+ * A one-time sign token for `wfl audit:sign`: 32 random bytes, written by the pane as a mode-0600 file
+ * named by its value in a mode-0700 folder of the home folder (outside the repository), and handed to
+ * the one child it starts. The script finds, matches and deletes it before it accepts the pane's
+ * `WFL_AUDIT_SIGNER`, so the variable alone records nothing; the guard keeps Claude away from the
+ * token, its variables and its folder. The file also names this session and the engine's process:
+ * the script refuses a token for another session (`WFL_AUDIT_SIGN_SESSION`), or one whose engine
+ * process is not its own live ancestor.
+ */
+async function signTokenOf($: EngineInterface): Promise<{ value: string; path: string; session: string }> {
+  const home = await homeOf($)
+  if (home === undefined) throw new Error('HOME is unset, so the one-time sign token has no folder')
+  const session = await $.session.id()
+  const engine = (await $.process.hookEnv()).CLAUDE_PID ?? ''
+  if (!/^[\w-]+$/.test(session) || !/^\d+$/.test(engine)) throw new Error('the session has no id or process to bind the one-time sign token to')
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const value = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
+  const folder = `${home}/${SIGN_TOKEN_DIR}`
+  const script = 'umask 077 && mkdir -p "$1" && chmod 700 "$1" && set -C && cat > "$1/$2"'
+  const content = `${value}\n${session}\n${engine}\n`
+  const wrote = await $.process.run(['/bin/sh', '-c', script, 'sh', folder, value], { stdin: content, timeoutMs: 5_000 })
+  if (wrote.exitCode !== 0) throw new Error(`the one-time sign token could not be written (${wrote.stderr.trim() || `exit ${wrote.exitCode}`})`)
+  return { value, path: `${folder}/${value}`, session }
 }
 
 /**
@@ -654,17 +917,33 @@ async function recordDecision($: EngineInterface, typed: { reason?: string; resi
     await update($, auditView, was => (was === null ? was : { ...was, message: `✗ ${what} also needs its residual risk: what stays exposed, and to whom. Type it, then Enter.` }))
     return
   }
+  // A decision recorded again unchanged (same choice, nothing typed) takes a second press: on 2026-12-04 the pane
+  // re-signed one finding's "fix" at every press while the maintainer believed another finding was selected.
+  const pending = `${view.selected} ${view.choice}`
+  const current = view.findings.find(f => f.id === view.selected)
+  if (why === '' && risk === '' && (current?.decidedChoice ?? '') === view.choice && view.confirm !== pending) {
+    await update($, auditView, was =>
+      was === null
+        ? was
+        : { ...was, confirm: pending, message: `${view.selected} already reads "${view.choice}": press Record again (d) to record it again, or pick another finding (↑↓, then Enter).` },
+    )
+    return
+  }
   await update($, auditView, was => (was === null ? was : { ...was, isBusy: true, message: `recording ${view.selected} ${view.choice}…` }))
+  const token = await signTokenOf($).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
+  if (token instanceof Error) {
+    await update($, auditView, was => (was === null ? was : { ...was, isBusy: false, message: `✗ ${token.message}: nothing recorded` }))
+    return
+  }
   const argv = [
     `${root}/bin/wfl`, 'audit:sign', view.version, view.selected, view.choice,
     ...(why === '' ? [] : [why]),
     ...(view.choice === 'fix' ? [] : ['--residual', risk]),
     ...(view.run === 'release-audit' ? [] : ['--run', view.run]),
   ]
-  const done = await collect($, argv, root, { WFL_AUDIT_SIGNER: 'cockpit' }).catch((error: unknown) => ({
-    code: null,
-    output: error instanceof Error ? error.message : String(error),
-  }))
+  const done = await collect($, argv, root, { WFL_AUDIT_SIGNER: 'cockpit', WFL_AUDIT_SIGN_TOKEN: token.value, WFL_AUDIT_SIGN_SESSION: token.session })
+    .catch((error: unknown) => ({ code: null, output: error instanceof Error ? error.message : String(error) }))
+    .finally(() => $.process.run(['rm', '-f', token.path], { timeoutMs: 5_000 }).catch(ignoreFailure))
   const last = done.output.trim().split('\n').filter(line => line.trim() !== '').pop() ?? ''
   if (done.code === 0) {
     const entry = `${view.selected} ${view.choice}`
@@ -685,7 +964,7 @@ async function registerTools($: EngineInterface): Promise<void> {
       'Run the waffle-commons definition-of-done gate (wfl dod: Mago zero output, clean PHPUnit OK, coverage, igor 0 KO) for one or more components and get a structured verdict per gate, with the failing excerpt. Use it instead of parsing `wfl dod` output. Pass ["--changed"] for every component with uncommitted changes.',
     inputSchema: {
       type: 'object',
-      properties: { components: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Component names (contracts, security, …), or ["--changed"].' } },
+      properties: { components: { type: 'array', items: { type: 'string' }, minItems: 1, description: "Component names (contracts, security, …; academy's sandbox by its path, academy/sandbox), or [\"--changed\"]." } },
       required: ['components'],
     },
   })
@@ -707,6 +986,19 @@ async function registerTools($: EngineInterface): Promise<void> {
     name: 'dod_history',
     description: 'The last wfl dod verdict per component (pass/fail, age, coverage, failed gates), kept across sessions, and which components were edited since their last green run.',
     inputSchema: { type: 'object', properties: {} },
+  })
+  await $.tool.register({
+    name: 'guard_probe',
+    description:
+      "Ask the cockpit's guard what it would do with a Bash command, or with a path the Read tool would open, WITHOUT running anything: as the main loop, or as a subagent of a given type (finding-verifier, owasp-finder, modernization-finder, audit-triager, general-purpose, …). Returns allowed or refused, with the reason. Use it to test a guard rule or a fix empirically.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'The Bash command line to judge.' },
+        path: { type: 'string', description: 'Instead of a command: an absolute path the Read tool would open.' },
+        agent: { type: 'string', description: 'The subagent type to judge it for; omit for the main loop.' },
+      },
+    },
   })
 }
 
@@ -781,15 +1073,42 @@ export const register: Register = (on, options) => {
     return done
   })
 
+  // A confined agent (the audit agents, the soak analyst) calls only its reading tools, its scoped Write and
+  // Bash, and the cockpit's reading tools: never another agent, a message, a schedule, a monitor or the web,
+  // which would work outside its scope (S-AG-09). One whose type cannot be told keeps its tools (`isConfinedAgent`).
+  on('tool.call', async ($, e, next) => {
+    if (e.agentId === undefined || (await rootOf($)) === undefined) return next(e)
+    const type = await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+    const refusal = confinedToolVerdictOf(type, e.tool, cockpitToolsFor(type))
+    return refusal === undefined ? next(e) : { deny: `${PLUGIN}: ${refusal}` }
+  })
+
+  // Each spawned agent's type, by its id: the Write check reads it (a workflow's agents included).
+  on('agent.spawn', async ($, e, next) => {
+    // A confined agent works alone: what it spawned, a fork included, would run free of its scope (S-AG-09).
+    if (e.parentAgentId !== undefined && (await rootOf($)) !== undefined) {
+      const parent = await agentTypeOfLoop($, e.parentAgentId).catch(ignoreFailure)
+      const refusal = spawnVerdictOf(parent)
+      if (refusal !== undefined) return { deny: `${PLUGIN}: ${refusal}` }
+    }
+    const started = await next(e)
+    if (started.deny === undefined && started.agentId !== undefined) local.agentTypes[started.agentId] = e.subagentType
+    return started
+  })
+
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const root = await rootOf($)
     if (root !== undefined) {
-      const verdict = verdictOf(e.command, 0, false, local.options.guard === 'strict', local.options.releaseTag)
+      // A subagent the cockpit confines writes through the shell only where its Write may, runs only its
+      // allow-list, and (the blind verifier) reads none of the audit's run files; one whose type cannot be told, the strictest.
+      const type = e.agentId === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+      const verdict = await bashVerdictOf($, e.command, root, e.agentId, type)
       if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
     } else if (local.options.secretScan) {
       // Outside the umbrella only the secret-file rule applies.
-      const verdict = verdictOf(e.command, 0, true, false)
-      if (verdict !== undefined && /holds secrets/.test(verdict)) return { deny: `${PLUGIN}: ${verdict}` }
+      const context = await guardContextOf($, root).catch((): GuardContext => ({ root }))
+      const verdict = verdictOf(e.command, 0, true, false, '', context)
+      if (verdict !== undefined && /holds secrets|^guard error/.test(verdict)) return { deny: `${PLUGIN}: ${verdict}` }
     }
 
     // A foreground command is on the work line while it runs; a backgrounded one joins it by its task id.
@@ -802,6 +1121,10 @@ export const register: Register = (on, options) => {
     if (root !== undefined && RUNS_DOD.test(e.command) && ran.deny === undefined) {
       const output = ran.text ?? (ran.isError === true ? '' : `${ran.result?.stdout ?? ''}\n${ran.result?.stderr ?? ''}`)
       void recordRuns($, runsOfOutput(output)).catch(ignoreFailure)
+    }
+    if (root !== undefined && runsLabsGate(e.command) && ran.deny === undefined) {
+      if (ran.isError === true) void recordLabs($, ran.text ?? '', true).catch(ignoreFailure)
+      else if (ran.result?.interrupted !== true) void recordLabs($, ran.text ?? `${ran.result?.stdout ?? ''}\n${ran.result?.stderr ?? ''}`, false).catch(ignoreFailure)
     }
     // run_in_background, or Ctrl+B on a running command: either way the result names the task.
     const taskId = ran.deny === undefined && ran.isError !== true ? ran.result?.backgroundTaskId : undefined
@@ -831,6 +1154,13 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'Write' }, async ($, e, next) => {
+    // A release audit's report-only agents write their run's files and nothing else.
+    const root = await rootOf($)
+    const type = root === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+    // A subagent whose type cannot be told is held to nothing: fail closed.
+    if (root !== undefined && e.agentId !== undefined && type === undefined) return { deny: `${PLUGIN}: ${UNKNOWN_AGENT_REFUSAL}` }
+    const confined = root === undefined || type === undefined ? undefined : auditWriteVerdictOf(type, e.file_path, root)
+    if (confined !== undefined) return { deny: `${PLUGIN}: ${confined}` }
     const verdict = await editVerdictOf($, e).catch(ignoreFailure)
     if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
     const ran = await next(e)
@@ -840,10 +1170,33 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'Read' }, async ($, e, next) => {
-    if (local.options.secretScan && isSecretPath(e.file_path)) {
-      return { deny: `${PLUGIN}: ${e.file_path} holds secrets and is not read into the conversation. Ask the person for the one value needed, or read the committed .env.example.` }
+    if (isSignTokenPath(e.file_path)) return { deny: `${PLUGIN}: ${SIGN_TOKEN_REFUSAL}` }
+    const agentId = e.agentId
+    const root = await rootOf($)
+    // Where the path really leads, so a link into the run files or a credential area counts as one.
+    const real = await $.fs.stat(e.file_path, { resolve: true }).then(stat => stat.realPath, () => undefined)
+    // The finding verifier verifies blind: never the candidates, the other verdicts, the ledger or the issues.
+    if (agentId !== undefined && root !== undefined) {
+      const type = await agentTypeOfLoop($, agentId).catch(ignoreFailure)
+      if (isBlindAgent(type)) {
+        const blind = blindReadVerdictOf(type, e.file_path, root) ?? (real === undefined ? undefined : blindReadVerdictOf(type, real, root))
+        if (blind !== undefined) return { deny: `${PLUGIN}: ${blind}` }
+      }
+    }
+    if (local.options.secretScan) {
+      const home = await homeOf($).catch(ignoreFailure)
+      const secret = [e.file_path, real].find(p => p !== undefined && (isSecretPath(p) || credentialAreaOf(p, home, root) !== undefined))
+      if (secret !== undefined) return { deny: `${PLUGIN}: ${secretReadRefusalOf(e.file_path, home, root)}` }
     }
     return next(e)
+  })
+
+  // The Grep tool walks folders as rg does: the shell search's rules, on the path it walks. Builds that
+  // search through Bash have no Grep tool, hence the pattern and the field read by name.
+  on('tool.call', { tool: /^Grep$/ }, async ($, e, next) => {
+    const path = fieldOf(e, 'path')
+    const verdict = await grepVerdictOf($, typeof path === 'string' ? path : undefined, e.agentId)
+    return verdict === undefined ? next(e) : { deny: `${PLUGIN}: ${verdict}` }
   })
 
   // Done means evidence: a turn that edited a component does not end on silence about its gate.
@@ -864,10 +1217,12 @@ export const register: Register = (on, options) => {
     if (components.length === 1 && components[0] === '--changed') {
       components = dirtyComponentsOf((await textOf($, [`${root}/scripts/changed-components.sh`], root, 30_000)) ?? '')
     }
-    const invalid = components.filter(component => !COMPONENT.test(component))
+    const invalid = components.filter(component => !isDodName(component))
     if (components.length === 0 || invalid.length > 0) return { result: `Give one or more component names (or ["--changed"]). Not valid: ${invalid.join(', ') || '(none given)'}` }
+    // academy's root and its labs are gated elsewhere: say where, and run (and record) nothing for them.
+    const elsewhere = components.map(notDodOf).filter((where): where is string => where !== undefined)
     const runs: DodRun[] = []
-    for (const component of components) {
+    for (const component of components.filter(one => notDodOf(one) === undefined)) {
       try {
         const out = await tracked($, `wfl dod ${component}`, () => collect($, [`${root}/bin/wfl`, 'dod', component], root), done => done.code === 0)
         const parsed = runsOfOutput(out.output)[0]
@@ -883,7 +1238,8 @@ export const register: Register = (on, options) => {
       error: run.error || undefined,
       gates: run.steps.filter(step => step.state !== 'pending').map(step => ({ gate: step.name, state: step.state, message: step.message, excerpt: step.excerpt.length > 0 ? step.excerpt : undefined })),
     }))
-    return { result: JSON.stringify({ summary: summaryOf(runs), runs: report }, null, 2) }
+    const summary = [summaryOf(runs), ...elsewhere].filter(line => line !== '').join('\n')
+    return { result: JSON.stringify({ summary, runs: report }, null, 2) }
   })
 
   on('tool.call', { tool: TOOL_XREF }, async ($, e) => {
@@ -913,6 +1269,27 @@ export const register: Register = (on, options) => {
     return { result: out.output.trim() || `wfl coverage:gaps ${component} printed nothing or failed (is waffle-dev running?)` }
   })
 
+  on('tool.call', { tool: TOOL_PROBE }, async ($, e) => {
+    const root = await rootOf($)
+    if (root === undefined) return { result: 'The guard judges commands only inside the waffle-commons umbrella.' }
+    const command = fieldOf(e, 'command')
+    const path = fieldOf(e, 'path')
+    const agent = fieldOf(e, 'agent')
+    const type = typeof agent === 'string' && agent.trim() !== '' ? agent.trim() : undefined
+    const as = type ?? 'main loop'
+    const answer = (tool: string, verdict: string | undefined) => ({ result: JSON.stringify({ tool, as, verdict: verdict === undefined ? 'allowed' : 'refused', reason: verdict }, null, 2) })
+    if (typeof path === 'string' && path !== '') {
+      if (isSignTokenPath(path)) return answer('Read', SIGN_TOKEN_REFUSAL)
+      const blind = type === undefined ? undefined : blindReadVerdictOf(type, path, root)
+      if (blind !== undefined) return answer('Read', blind)
+      const home = await homeOf($).catch(ignoreFailure)
+      const isSecret = local.options.secretScan && (isSecretPath(path) || credentialAreaOf(path, home, root) !== undefined)
+      return answer('Read', isSecret ? secretReadRefusalOf(path, home, root) : undefined)
+    }
+    if (typeof command !== 'string' || command.trim() === '') return { result: 'Give a command (or a path) to judge.' }
+    return answer('Bash', await bashVerdictOf($, command, root, type === undefined ? undefined : 'guard-probe', type))
+  })
+
   on('tool.call', { tool: TOOL_HISTORY }, async $ => {
     const now = await $.clock.now()
     const rows = Object.values(await read($, history))
@@ -923,6 +1300,13 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    // A monitor runs a shell command: the Bash guard judges it as it judges the Bash tool's (S-AG-09).
+    const root = typeof e.command === 'string' ? await rootOf($) : undefined
+    if (root !== undefined && typeof e.command === 'string') {
+      const type = e.agentId === undefined ? undefined : await agentTypeOfLoop($, e.agentId).catch(ignoreFailure)
+      const verdict = await bashVerdictOf($, e.command, root, e.agentId, type)
+      if (verdict !== undefined) return { deny: `${PLUGIN}: ${verdict}` }
+    }
     const ran = await next(e)
     const taskId = ran.deny === undefined && ran.isError !== true ? ran.result?.taskId : undefined
     if (taskId !== undefined) {
@@ -1008,18 +1392,22 @@ export const register: Register = (on, options) => {
       components = dirtyComponentsOf((await textOf($, [`${root}/scripts/changed-components.sh`], root, 30_000)) ?? '')
       if (components.length === 0) return { text: 'No component has uncommitted changes.' }
     } else if (words.length === 0) {
-      const inside = (await $.session.cwd()).slice(root.length + 1).split('/')[0] ?? ''
+      const inside = dodNameOfFolder((await $.session.cwd()).slice(root.length + 1))
       if (inside === '') return { text: 'Usage: /dod <component…> | --changed' }
       components = [inside]
     } else {
       components = words
     }
-    const invalid = components.filter(component => !COMPONENT.test(component))
+    const invalid = components.filter(component => !isDodName(component))
     if (invalid.length > 0) return { text: `Not a component name: ${invalid.join(', ')}` }
+    // academy's root and its labs are gated elsewhere: say where, and run nothing for them.
+    const elsewhere = components.map(notDodOf).filter((where): where is string => where !== undefined)
+    const runnable = components.filter(component => notDodOf(component) === undefined)
+    if (runnable.length === 0) return { text: elsewhere.join('\n') }
 
-    void runDod($, root, components).catch(ignoreFailure)
+    void runDod($, root, runnable).catch(ignoreFailure)
     await $.ui.open({ id: PANE, title: 'DoD' })
-    return { text: `Running wfl dod for ${components.join(', ')} in the DoD pane.` }
+    return { text: [`Running wfl dod for ${runnable.join(', ')} in the DoD pane.`, ...elsewhere].join('\n') }
   })
 
   on('command.run', { command: 'audit' }, async ($, e) => {
@@ -1173,18 +1561,27 @@ export const register: Register = (on, options) => {
 
     const decided = view.findings.filter(f => f.decision !== '').length
     const finding = view.findings.find(f => f.id === view.selected)
+    // A Select takes at most 64 options: past that the picker pages, and the page follows the selected finding.
+    const pages = pagesOf(view.findings)
+    const page = pageOf(pages, view.selected)
     const toneOf = (severity: string) => (severity === 'CRITICAL' ? 'red' : severity === 'HIGH' ? 'yellow' : undefined)
     const select = (id: string) =>
       void update($, auditView, was => {
         if (was === null) return was
         const picked = was.findings.find(f => f.id === id)
-        return picked === undefined ? was : { ...was, selected: id, choice: choiceOf(picked.proposal), reason: '', residual: '', message: '' }
+        return picked === undefined ? was : { ...was, selected: id, choice: choiceFor(picked), reason: '', residual: '', message: '', confirm: '' }
       }).catch(ignoreFailure)
+    // Turning the page selects its first undecided finding (else its first).
+    const turn = (value: string) => {
+      const target = pages.find(p => p.value === value)
+      const first = target === undefined ? undefined : (target.findings.find(f => f.decision === '') ?? target.findings[0])
+      if (first !== undefined) select(first.id)
+    }
     const choose = (value: string) =>
       void update($, auditView, was =>
         was === null || !isChoice(value)
           ? was
-          : { ...was, choice: value, message: `decision: ${value}${value === 'fix' ? '' : ' (a reason and the residual risk are required)'} · press Record decision (d) to record it` },
+          : { ...was, choice: value, confirm: '', message: `decision: ${value}${value === 'fix' ? '' : ' (a reason and the residual risk are required)'} · press Record (d) to record it` },
       ).catch(ignoreFailure)
     const typed = (value: string) => void update($, auditView, was => (was === null ? was : { ...was, reason: value })).catch(ignoreFailure)
     const typedRisk = (value: string) => void update($, auditView, was => (was === null ? was : { ...was, residual: value })).catch(ignoreFailure)
@@ -1192,9 +1589,13 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column">
         <Text bold>{`Release audit ${view.version} (${view.run}) · ${view.findings.length} finding(s) · decided ${decided}/${view.findings.length}`}</Text>
+        <Text dimColor>↑↓ moves the highlight, Enter picks it · Tab moves to the next control · Record signs the finding its button names</Text>
         {view.findings.length === 0 && <Text dimColor>The ledger holds no finding: nothing to decide.</Text>}
-        {view.findings.length > 0 && (
-          <Select key="audit-finding" label="Finding " options={view.findings.map(f => ({ value: f.id, label: optionLabelOf(f) }))} value={view.selected} onSelect={select} />
+        {pages.length > 1 && page !== undefined && (
+          <Select key="audit-page" label="Page " options={pages.map(p => ({ value: p.value, label: p.label }))} value={page.value} onSelect={turn} />
+        )}
+        {page !== undefined && page.findings.length > 0 && (
+          <Select key="audit-finding" label="Finding " options={page.findings.map(f => ({ value: f.id, label: optionLabelOf(f) }))} value={view.selected} onSelect={select} />
         )}
         {finding !== undefined && (
           <Box flexDirection="column">
@@ -1217,7 +1618,7 @@ export const register: Register = (on, options) => {
             <Input
               key="audit-reason"
               label="Reason "
-              placeholder={view.choice === 'fix' ? 'optional · then Record decision (d), or Enter here' : 'required · then Record decision (d), or Enter here'}
+              placeholder={view.choice === 'fix' ? 'optional · then Record (d), or Enter here' : 'required · then Record (d), or Enter here'}
               submitLabel="record"
               value={view.reason ?? ''}
               onInput={typed}
@@ -1227,14 +1628,14 @@ export const register: Register = (on, options) => {
               <Input
                 key="audit-residual"
                 label="Residual risk "
-                placeholder="required · what stays exposed, and to whom · then Record decision (d), or Enter here"
+                placeholder="required · what stays exposed, and to whom · then Record (d), or Enter here"
                 submitLabel="record"
                 value={view.residual ?? ''}
                 onInput={typedRisk}
                 onSubmit={residual => void recordDecision($, { residual }).catch(ignoreFailure)}
               />
             )}
-            <Button key="audit-record" label={view.isBusy ? 'Recording…' : 'Record decision'} hotkey="d" onPress={() => void recordDecision($).catch(ignoreFailure)} />
+            <Button key="audit-record" label={view.isBusy ? 'Recording…' : `Record ${view.selected} → ${view.choice}`} hotkey="d" onPress={() => void recordDecision($).catch(ignoreFailure)} />
           </Box>
         )}
         {view.message !== '' && <Text color={view.message.startsWith('✓') ? 'green' : view.message.startsWith('✗') ? 'red' : undefined}>{view.message}</Text>}

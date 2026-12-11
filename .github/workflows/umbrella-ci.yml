@@ -3,7 +3,8 @@
 # ----------------------------------------------------------------------------
 # Detects which submodule component changed in the umbrella diff, then fans
 # out a parallel matrix of composer install + mago lint + mago analyze +
-# phpunit + a strict 95% clover-coverage gate per component.
+# phpunit + a strict 95% clover-coverage gate per component. The skeleton,
+# released with every wave, gets the same gates against the pinned components.
 # ============================================================================
 
 name: umbrella-ci
@@ -15,6 +16,13 @@ on:
 
 permissions:
   contents: read
+
+# The auditor pin, for every job that runs igor (check, skeleton): the bootstrapper takes its
+# version from IGOR_VERSION, else from composer.lock. Keep it equal to .igor-version, and the hash
+# equal to the release's linux_amd64 archive (wfl ci:check enforces both).
+env:
+  IGOR_VERSION: '0.11.0'
+  IGOR_SHA256_LINUX_AMD64: 'c799c02830eeb3e91cb9fcfeb6a2ec8da34ebcade27d6d55496f93253cc866c5'
 
 concurrency:
   group: umbrella-ci-${{ github.ref }}
@@ -31,15 +39,17 @@ jobs:
       components: ${{ steps.matrix.outputs.components }}
       any:        ${{ steps.matrix.outputs.any }}
       workspace:  ${{ steps.filter.outputs.workspace }}
+      skeleton:   ${{ steps.matrix.outputs.skeleton }}
     steps:
       - name: Checkout umbrella
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Filter changed paths
         id: filter
-        uses: dorny/paths-filter@v4
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           list-files: none
           filters: |
@@ -63,6 +73,7 @@ jobs:
             runtime:          'runtime/**'
             security:         'security/**'
             serializer:       'serializer/**'
+            skeleton:         'skeleton/**'
             telemetry:        'telemetry/**'
             telemetry-otel:   'telemetry-otel/**'
             testing:          'testing/**'
@@ -78,14 +89,22 @@ jobs:
           set -euo pipefail
           echo "Raw changes JSON: $CHANGES"
           # 'workspace' has its own dedicated job (it needs all 21 path-repo
-          # submodules) — strip it from the per-component check matrix.
-          COMPONENTS=$(jq -c 'map(select(. != "workspace"))' <<< "$CHANGES")
+          # submodules), and so has 'skeleton' (it needs the components it
+          # requires) — strip both from the per-component check matrix.
+          COMPONENTS=$(jq -c 'map(select(. != "workspace" and . != "skeleton"))' <<< "$CHANGES")
           echo "Component matrix JSON: $COMPONENTS"
           echo "components=$COMPONENTS" >> "$GITHUB_OUTPUT"
           if [ "$COMPONENTS" = "[]" ] || [ -z "$COMPONENTS" ]; then
             echo "any=false" >> "$GITHUB_OUTPUT"
           else
             echo "any=true"  >> "$GITHUB_OUTPUT"
+          fi
+          # The skeleton job runs when the skeleton or any component moves: it
+          # tests the skeleton against the components this commit pins.
+          if jq -e 'any(.[]; . != "workspace")' <<< "$CHANGES" > /dev/null; then
+            echo "skeleton=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skeleton=false" >> "$GITHUB_OUTPUT"
           fi
 
   # --------------------------------------------------------------------------
@@ -117,8 +136,9 @@ jobs:
 
     steps:
       - name: Checkout umbrella (no submodules)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       # Init ONLY the component under test — never the private 'academy' submodule
@@ -140,15 +160,22 @@ jobs:
           fi
 
       - name: Setup PHP 8.5 + Xdebug
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
-          tools: composer:v2
+          tools: composer:2.11.2@sha256:dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028
           coverage: xdebug
           extensions: mbstring, intl, opcache, xml, dom, tokenizer
 
+      # composer.json requires php ^8.5.13: stop here, before anything installs, when
+      # setup-php resolves an older 8.5 release.
+      - name: Assert the PHP floor
+        run: |
+          php -r 'exit(PHP_VERSION_ID >= 80513 ? 0 : 1);' \
+            || { echo "::error::PHP 8.5.13 or later is required; setup-php gave $(php -r 'echo PHP_VERSION;')"; exit 1; }
+
       - name: Cache composer
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.component }}/vendor
           key:  composer-${{ runner.os }}-${{ matrix.component }}-${{ hashFiles(format('{0}/composer.lock', matrix.component)) }}
@@ -179,22 +206,24 @@ jobs:
         working-directory: ${{ matrix.component }}
         run: composer audit
 
-      # The composer package is only a bootstrapper: bin/igor-php resolves
-      # releases/latest from the GitHub API and downloads THAT binary, so the
-      # composer constraint and composer.lock pin nothing. vendor/ is cached
-      # above, so a restored binary of any version may already sit there: drop
-      # it, seed the version file, then assert against the BINARY's own banner
-      # (`--version` prints to stderr; the bootstrapper's download message also
-      # contains the version, so only an exact-line match proves it).
-      # Keep IGOR_VERSION equal to .igor-version (wfl ci:check enforces it).
-      - name: Pin the Igor auditor
+      # The composer package is only a bootstrapper: vendor/bin/igor-php runs the binary in
+      # resources/bin/<x-y-z>_<os>_<arch>/ and, when that is missing, downloads it unverified.
+      # So drop whatever a cache or an earlier run left there, fetch the release archive,
+      # check it against the committed SHA-256, and extract it where the bootstrapper looks.
+      # Then assert the binary's own banner: `--version` prints to stderr, so only an
+      # exact-line match on the merged stream proves the version.
+      - name: Pin and verify the Igor auditor
         working-directory: ${{ matrix.component }}
-        env:
-          IGOR_VERSION: '0.10.1'
         run: |
+          [ "$RUNNER_OS" = Linux ] && [ "$RUNNER_ARCH" = X64 ] || { echo "::error::the pinned igor hash covers linux_amd64 only"; exit 1; }
           bin_dir=vendor/igor-php/igor-php/resources/bin
-          rm -rf "$bin_dir" && mkdir -p "$bin_dir"
-          printf '%s' "$IGOR_VERSION" > "$bin_dir/.version"
+          dest="$bin_dir/$(printf '%s' "$IGOR_VERSION" | tr . -)_linux_amd64"
+          archive="$RUNNER_TEMP/igor-php.tar.gz"
+          rm -rf "$bin_dir" && mkdir -p "$dest"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/igor-php/igor-php/releases/download/v${IGOR_VERSION}/igor-php_${IGOR_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$IGOR_SHA256_LINUX_AMD64" "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$dest" igor-php
           vendor/bin/igor-php --version 2>&1 | tee /dev/stderr | grep -qFx "igor-php version $IGOR_VERSION"
 
       - name: igor-php
@@ -213,8 +242,10 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: hashFiles(format('{0}/src/**/*.php', matrix.component)) != ''
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
+          # The Codecov CLI release the action downloads (it defaults to latest).
+          version: v11.3.2
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./var/data/phpunit-coverage/clover.xml
 
@@ -258,8 +289,9 @@ jobs:
           --health-retries 15
     steps:
       - name: Checkout umbrella (no submodules)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       # workspace/composer.json declares one path repository per component it
@@ -286,15 +318,15 @@ jobs:
           git submodule update --init --depth=1 -- "${COMPONENTS[@]}"
 
       - name: Setup PHP 8.5
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
-          tools: composer:v2
+          tools: composer:2.11.2@sha256:dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028
           coverage: none
           extensions: mbstring, intl, opcache, xml, dom, tokenizer, yaml, redis, pdo_pgsql
 
       - name: Cache composer
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: workspace/vendor
           key:  composer-${{ runner.os }}-workspace-${{ hashFiles('workspace/composer.lock') }}
@@ -348,7 +380,169 @@ jobs:
         run: composer audit
 
   # --------------------------------------------------------------------------
-  # 4. SEC-03 timing-safe comparison gate (cross-component, autoload-free).
+  # 4. Skeleton — the create-project target, released with every wave
+  #    (release-wave.yml RELEASE_INCLUDE). The component bar, as `wfl dod
+  #    skeleton` holds it locally: Mago, composer audit, igor 0 KO, and PHPUnit
+  #    with a clean "OK (…)" verdict and line coverage ≥ 95 % and ≥ its floor.
+  #    It runs when the skeleton or any component moves, against the
+  #    components this commit pins: the set the wave tags together.
+  # --------------------------------------------------------------------------
+  skeleton:
+    name: skeleton
+    needs: detect-changes
+    if: needs.detect-changes.outputs.skeleton == 'true'
+    runs-on: ubuntu-latest
+    # The tests that need a live Redis read REDIS_DSN (phpunit.xml's default names the
+    # dev stack's host, and a variable set here wins); without one they skip, which is
+    # no clean verdict. Same image and pin as skeleton/docker-compose.yml.
+    services:
+      waffle-redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+    env:
+      REDIS_DSN: redis://127.0.0.1:6379
+
+    steps:
+      - name: Checkout umbrella (no submodules)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      # Every waffle-commons package the skeleton requires (require and require-dev)
+      # is the submodule of the same name, checked out at the commit this umbrella
+      # pins. Never the private 'academy' submodule (the default GITHUB_TOKEN is
+      # repo-scoped and can't clone it). Rewrite the SSH remote to HTTPS so the
+      # runner reads the public repos anonymously.
+      - name: Init skeleton + the components it requires
+        run: |
+          set -euo pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync -- skeleton
+          git submodule update --init --depth=1 -- skeleton
+          mapfile -t COMPONENTS < <(jq -r '(.require // {}) + (."require-dev" // {}) | keys[]
+            | select(startswith("waffle-commons/")) | ltrimstr("waffle-commons/")' skeleton/composer.json)
+          if [ "${#COMPONENTS[@]}" -eq 0 ]; then
+            echo "::error::skeleton/composer.json requires no waffle-commons package"
+            exit 1
+          fi
+          echo "Components (${#COMPONENTS[@]}): ${COMPONENTS[*]}"
+          git submodule sync -- "${COMPONENTS[@]}"
+          git submodule update --init --depth=1 -- "${COMPONENTS[@]}"
+          printf '%s\n' "${COMPONENTS[@]}" > "$RUNNER_TEMP/skeleton-components"
+
+      - name: Setup PHP 8.5 + Xdebug
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          tools: composer:2.11.2@sha256:dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028
+          coverage: xdebug
+          extensions: mbstring, intl, opcache, xml, dom, tokenizer, yaml, redis, pdo_pgsql
+
+      # composer.json requires php ^8.5.13: stop here, before anything installs, when
+      # setup-php resolves an older 8.5 release.
+      - name: Assert the PHP floor
+        run: |
+          php -r 'exit(PHP_VERSION_ID >= 80513 ? 0 : 1);' \
+            || { echo "::error::PHP 8.5.13 or later is required; setup-php gave $(php -r 'echo PHP_VERSION;')"; exit 1; }
+
+      # On the composer.json as Packagist publishes it, before the next step adds
+      # its repositories.
+      - name: composer validate (strict)
+        working-directory: skeleton
+        run: composer validate --strict --no-check-all
+
+      # The skeleton tracks no composer.lock (it is the create-project target), so
+      # the install resolves. A path repository per component makes it take the
+      # pinned checkouts instead of Packagist's, all under one version label: every
+      # waffle-commons requirement is `self.version`, the root's included
+      # (COMPOSER_ROOT_VERSION).
+      - name: Resolve the framework from the pinned components
+        working-directory: skeleton
+        run: |
+          set -euo pipefail
+          label=dev-main
+          while IFS= read -r c; do
+            name="$(jq -r .name "../$c/composer.json")"
+            if [ "$name" != "waffle-commons/$c" ]; then
+              echo "::error::../$c/composer.json names '$name', not waffle-commons/$c"
+              exit 1
+            fi
+            composer config --no-interaction "repositories.$c" \
+              "{\"type\": \"path\", \"url\": \"../$c\", \"options\": {\"versions\": {\"$name\": \"$label\"}, \"symlink\": true}}"
+          done < "$RUNNER_TEMP/skeleton-components"
+          echo "COMPOSER_ROOT_VERSION=$label" >> "$GITHUB_ENV"
+
+      - name: composer install
+        working-directory: skeleton
+        run: composer install --no-interaction --no-progress --prefer-dist
+
+      - name: mago fmt (check)
+        working-directory: skeleton
+        run: vendor/bin/mago fmt --check
+
+      - name: mago lint
+        working-directory: skeleton
+        run: vendor/bin/mago lint
+
+      - name: mago analyze
+        working-directory: skeleton
+        run: vendor/bin/mago analyze
+
+      - name: mago guard
+        working-directory: skeleton
+        run: vendor/bin/mago guard
+
+      - name: composer audit (DEP-04)
+        working-directory: skeleton
+        run: composer audit
+
+      # As in the check job: the bootstrapper would download the auditor unverified.
+      - name: Pin and verify the Igor auditor
+        working-directory: skeleton
+        run: |
+          [ "$RUNNER_OS" = Linux ] && [ "$RUNNER_ARCH" = X64 ] || { echo "::error::the pinned igor hash covers linux_amd64 only"; exit 1; }
+          bin_dir=vendor/igor-php/igor-php/resources/bin
+          dest="$bin_dir/$(printf '%s' "$IGOR_VERSION" | tr . -)_linux_amd64"
+          archive="$RUNNER_TEMP/igor-php.tar.gz"
+          rm -rf "$bin_dir" && mkdir -p "$dest"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/igor-php/igor-php/releases/download/v${IGOR_VERSION}/igor-php_${IGOR_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$IGOR_SHA256_LINUX_AMD64" "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$dest" igor-php
+          vendor/bin/igor-php --version 2>&1 | tee /dev/stderr | grep -qFx "igor-php version $IGOR_VERSION"
+
+      - name: igor-php
+        working-directory: skeleton
+        run: vendor/bin/igor-php .
+
+      # Exit 0 is not green: only a clean "OK (…)" verdict is (scripts/phpunit-verdict.sh).
+      # The coverage holds the released-component bar, as `wfl dod skeleton` does:
+      # ≥ 95 % and never below the skeleton's floor in .coverage-floors.
+      - name: composer tests (clean verdict, coverage ≥ 95 % and ≥ floor)
+        working-directory: skeleton
+        env:
+          XDEBUG_MODE: coverage
+        run: |
+          set -euo pipefail
+          vendor/bin/phpunit --coverage-clover ./var/data/phpunit-coverage/clover.xml | tee "$RUNNER_TEMP/phpunit.log"
+          ../scripts/phpunit-verdict.sh "$RUNNER_TEMP/phpunit.log"
+          pct="$(php ../scripts/coverage-percent.php ./var/data/phpunit-coverage/clover.xml)"
+          floor="$(awk '$1 == "skeleton" { print $2 }' ../.coverage-floors)"
+          echo "line coverage ${pct}% (threshold 95%, floor ${floor:-none})"
+          if ! awk -v p="$pct" -v f="${floor:-0}" 'BEGIN { exit !(p >= 95 && p + 0.005 >= f) }'; then
+            echo "::error::the skeleton's line coverage ${pct}% is below 95% or its floor ${floor:-none}%"
+            exit 1
+          fi
+
+  # --------------------------------------------------------------------------
+  # 5. SEC-03 timing-safe comparison gate (cross-component, autoload-free).
   #    Bans naive === / !== between two runtime secrets that must use
   #    hash_equals(); Mago has no custom-rule API to express this.
   # --------------------------------------------------------------------------
@@ -357,8 +551,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout umbrella (no submodules)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       # 'console' holds the SensitiveComparisonScanner sources the audit require()s;
@@ -373,10 +568,10 @@ jobs:
           git submodule update --init --depth=1 -- console auth security http http-client data cache telemetry
 
       - name: Setup PHP 8.5
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.5'
-          tools: composer:v2
+          tools: composer:2.11.2@sha256:dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028
           extensions: mbstring, tokenizer
 
       - name: SEC-03 audit (security-sensitive components)
@@ -392,8 +587,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout umbrella (no submodules)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Lint skills, agents, plugins and references

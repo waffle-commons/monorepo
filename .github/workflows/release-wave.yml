@@ -6,6 +6,12 @@
 # branch, create + push the same tag in the component repo, then create a
 # GitHub Release with auto-generated notes. Packagist webhooks pick up the tags.
 #
+# D15 (decided 2026-12-05): pushing the umbrella tag runs the DRY run only. The
+# LIVE wave is a separate run: a workflow_dispatch with dry_run=false on the
+# tag already pushed, once the tag's dry run came back clean. Any other event or
+# value, a missing input included, stays a dry run (fail closed), and the script
+# re-checks it before any network call.
+#
 # Hardened after the v0.1.0-beta1 post-mortem (failed on component 1/20 with a
 # swallowed `exit 128`). Key changes vs. the failed run:
 #   R1  Per-component work is now `( … ) || rc=$?` and the log is ALWAYS printed.
@@ -20,15 +26,18 @@
 #       accident. The exclusion of 'academy' is load-bearing: it is the only
 #       private repo, so the allowlist gate is what keeps the wave from needing
 #       a token that can read it.
-#   R3  Token pre-flight fails fast with a clear message if the token is
-#       invalid/expired or lacks org access.
+#   R3  Token pre-flight fails fast with a clear message when the token does
+#       not authenticate (invalid, expired or revoked). It proves nothing about
+#       repository access (R5): a token without it fails at that component's
+#       first fetch, reported as a failed component.
 #   R4  Canonical tag-format gate: a non-conforming umbrella tag (e.g. a 'v'
 #       prefix, or junk like 'tmp') aborts before any network call, so it can
 #       never be pushed or mis-classified as a stable "Latest" release.
 #   R5  Token pre-flight is token-type-agnostic (`gh api rate_limit`), so a
 #       GitHub App installation token (which has no `user`) is not rejected.
-#   --  workflow_dispatch + DRY_RUN: validate and show exactly what WOULD happen
-#       (git push --dry-run, no release creation) without touching any remote.
+#   --  DRY_RUN (every tag push, and a dispatch with dry_run=true): validate and
+#       show exactly what WOULD happen (git push --dry-run, no release creation)
+#       without changing any remote.
 #   --  Auth via `http.extraheader` (masked Basic), not token-in-URL.
 #   --  Default-branch detection (origin/HEAD), not hardcoded main/master.
 #   --  Sequential back-off between live components (secondary-rate-limit safe).
@@ -42,24 +51,29 @@
 # ============================================================================
 
 name: release-wave
+# The run list tells the two runs of a release apart: the tag push's dry run, then the
+# dispatched LIVE wave. Same condition as DRY_RUN below (wfl ci:check holds both to it).
+run-name: >-
+  release-wave ${{ github.event.inputs.tag || github.ref_name }}
+  ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false') && '(LIVE)' || '(dry run)' }}
 
 on:
   push:
     tags:
       # Canonical release tags ONLY (no 'v' prefix): 0.1.0 / 0.1.0-beta2 / 1.2.3-rc.4.
-      # A stray/test tag (e.g. 'tmp') no longer triggers a live fan-out. The
-      # workflow_dispatch path below still accepts any pre-existing tag for dry runs,
-      # and the R4 tag-format gate re-validates it before any network call.
+      # A stray/test tag (e.g. 'tmp') does not trigger the workflow, and a canonical
+      # one runs the DRY run only (D15). The R4 tag-format gate re-validates every
+      # tag, a dispatched one included, before any network call.
       - '[0-9]+.[0-9]+.[0-9]+'
       - '[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Umbrella tag to fan out (must already exist on the umbrella repo).'
+        description: 'Umbrella tag to fan out. It must already be pushed: the run checks out refs/tags/<tag>.'
         required: true
         type: string
       dry_run:
-        description: 'Dry run — validate + show what would happen; push nothing, create no releases.'
+        description: 'Dry run: validate and show what would happen, push nothing, create no release. Untick only for the LIVE wave, once the dry run of the tag push came back clean.'
         required: true
         type: boolean
         default: true
@@ -83,22 +97,26 @@ jobs:
     env:
       UMBRELLA_TAG:  ${{ github.event.inputs.tag || github.ref_name }}
       RELEASE_TOKEN: ${{ secrets.WAFFLE_RELEASE_TOKEN }}
-      # 'true' only for a manual workflow_dispatch with dry_run=true; tag pushes are always live.
-      DRY_RUN:       ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'true' || 'false' }}
+      # D15: a tag push only ever runs the DRY run. 'false' (the LIVE wave) only for a manual
+      # workflow_dispatch with dry_run=false. The string compare on github.event.inputs fails
+      # closed: any other event or value, a missing input included, gives 'true'.
+      DRY_RUN:       ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false') && 'false' || 'true' }}
       # Fail-closed ALLOWLIST — ONLY these submodule paths are tagged/released.
       # Anything in .gitmodules but not listed here is reported as "skipped (not releasable)".
       # Verify the set with a DRY_RUN before a live wave; add/remove entries as the org evolves.
       RELEASE_INCLUDE: 'async,auth,cache,config,console,container,contracts,data,documentation,error-handler,event-dispatcher,http,http-client,log,openapi,pipeline,queue,routing,runtime,security,serializer,skeleton,telemetry,telemetry-otel,testing,utils,waffle'
       # POSIX ERE (grep -E): umbrella-style pre-release tags like '0.1.0-beta1.0' or '1.2.3-rc.4'.
-      PRERELEASE_REGEX: '^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc|dev|pre)([0-9.]*)?$'
+      PRERELEASE_REGEX: '^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc|RC|dev|pre)([0-9.]*)?$'
       # Seconds to wait between LIVE components (abuse/secondary-rate-limit guard). 0 to disable.
       BACKOFF_SECONDS: '2'
 
     steps:
+      # refs/tags/ in full: a branch named like the tag can never stand in for it, and a
+      # dispatch on a tag that was never pushed fails here, before anything else runs.
       - name: Checkout umbrella at the target tag (no submodule content needed)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
           submodules: false
           fetch-depth: 1
 
@@ -112,13 +130,27 @@ jobs:
         run: |
           set -euo pipefail
 
+          # ---- D15: LIVE only from a dispatch (fail closed) ------------------
+          # DRY_RUN is 'true', or 'false' for a workflow_dispatch with dry_run=false.
+          # Re-checked here, before any network call, against the runner's own
+          # GITHUB_EVENT_NAME (no workflow env can override it): any other pair,
+          # such as a tag push that would run LIVE, stops the run.
+          case "${DRY_RUN}:${GITHUB_EVENT_NAME}" in
+            true:*|false:workflow_dispatch) ;;
+            *)
+              echo "::error::DRY_RUN='${DRY_RUN}' on a '${GITHUB_EVENT_NAME}' event. The LIVE wave runs only from a workflow_dispatch with dry_run=false; a tag push runs the dry run (D15). Refusing to fan out."
+              exit 1 ;;
+          esac
+
           # ---- canonical tag-format gate (R4) --------------------------------
-          # No 'v' prefix; SemVer with an optional -alpha/-beta/-rc/-dev/-pre suffix.
+          # No 'v' prefix; SemVer with an optional -alpha/-beta/-rc/-RC/-dev/-pre suffix (1.0.0-RC1).
           # Runs for BOTH push and workflow_dispatch (the on.push glob does not apply
           # to a dispatch-supplied tag), so a 'v'-prefixed or junk tag aborts here —
           # before any network call — instead of being pushed or mis-marked stable.
-          TAG_FORMAT_REGEX='^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|dev|pre)[0-9.]*)?$'
-          if ! printf '%s' "$UMBRELLA_TAG" | grep -qE "$TAG_FORMAT_REGEX"; then
+          TAG_FORMAT_REGEX='^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|RC|dev|pre)[0-9.]*)?$'
+          # A here-string, not a pipe: no producer that pipefail could read as failed
+          # when grep -q exits on its first match.
+          if ! grep -qE "$TAG_FORMAT_REGEX" <<<"$UMBRELLA_TAG"; then
             echo "::error::Umbrella tag '$UMBRELLA_TAG' is not a canonical release tag."
             echo "::error::Expected SemVer without a 'v' prefix — e.g. 0.1.0, 0.1.0-beta2, 1.2.3-rc.4. Refusing to fan out."
             exit 1
@@ -151,12 +183,15 @@ jobs:
           # ---- token pre-flight: fail fast with a clear message (R3/R5) ------
           # `gh api rate_limit` authenticates BOTH a fine-grained PAT and a GitHub App
           # installation token. (`gh api user` would 403 on a valid App token, which
-          # has no associated user — the cause of a false-negative abort.)
-          if ! GH_TOKEN="$RELEASE_TOKEN" gh api rate_limit >/dev/null 2>&1; then
-            echo "::error::WAFFLE_RELEASE_TOKEN failed authentication (gh api rate_limit). The token is invalid, expired, or lacks access. Aborting before any tagging."
+          # has no associated user — the cause of a false-negative abort.) It proves
+          # authentication only: repository access shows per component, below. gh's
+          # own message says which failed (the token is masked above).
+          if ! preflight="$(GH_TOKEN="$RELEASE_TOKEN" gh api rate_limit 2>&1 >/dev/null)"; then
+            echo "::error::WAFFLE_RELEASE_TOKEN failed the pre-flight (gh api rate_limit): it does not authenticate (invalid, expired or revoked), or the GitHub API could not be reached. Aborting before any tagging."
+            printf 'gh: %s\n' "${preflight:-no message}"
             exit 1
           fi
-          echo "token pre-flight OK"
+          echo "token pre-flight OK (it authenticates; each component's fetch and push check its access)"
 
           # ---- parse .gitmodules → path<TAB>url manifest ---------------------
           if [ ! -f .gitmodules ]; then
@@ -193,7 +228,7 @@ jobs:
           }
 
           PRERELEASE_FLAG=""
-          if printf '%s' "$UMBRELLA_TAG" | grep -qE "$PRERELEASE_REGEX"; then
+          if grep -qE "$PRERELEASE_REGEX" <<<"$UMBRELLA_TAG"; then
             PRERELEASE_FLAG="--prerelease"
             echo "Tag '$UMBRELLA_TAG' matches PRERELEASE_REGEX → releases marked pre-release"
           else

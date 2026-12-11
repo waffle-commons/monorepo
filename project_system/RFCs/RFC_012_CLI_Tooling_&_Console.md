@@ -9,7 +9,7 @@ aliases: []
 
 # RFC-012: CLI Tooling & Console
 
-**Status:** Planned for Beta 0 **Components:** `waffle-commons/console` **Author:** DevSecOps Lead **Tags:** cli, dx, security-audit
+**Status:** Shipped in `0.1.0-beta0` with the three commands of §3.2. The command set grew with later releases: the Maker's `make:*` commands (RFC-020) from `0.1.0-beta1`; `db:migrate`, `data:warmup` and `igor:audit` in `0.1.0-beta3`; `security:compare-audit` in `0.1.0-beta4`; `container:compile` and `route:compile` (RFC-019) in `0.1.0-beta5`; `queue:work`, `db:status`, `db:rollback` and `make:migration` in `0.1.0-beta7`; `queue:failed` in beta8. *Amended 2026-12-05 (beta8 `[FRZ-01]`, BC ledger §10.2 point 8.9 and §10.5):* a `help <command>` built-in, an unknown command exits 64 (the usage code), and `security:audit` and `security:compare-audit` exit 1 when they report a finding. **Components:** `waffle-commons/console` **Author:** DevSecOps Lead **Tags:** cli, dx, security-audit
 
 ## 1. Summary
 

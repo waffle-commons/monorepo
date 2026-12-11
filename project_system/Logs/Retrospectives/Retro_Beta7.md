@@ -1,7 +1,7 @@
 ---
 title: Retrospective Beta 7
 date_created: 2026-11-02
-date_updated: 2026-11-05
+date_updated: 2026-12-04
 type: project
 status: archived
 tags:
@@ -191,8 +191,9 @@ OPS surface, the stretch tier and every carry-over, without taking a day from th
 point was not the code but the distance between the gates and the people who will use it. CI first
 ran two days before the tag, and the path a newcomer takes had never been tested. Both were closed
 before the tag: the workspace's CI job runs its whole suite on GitHub, and the skeleton was created,
-committed, cloned and booted from what Packagist serves. Beta 8 starts from a release whose public
-face has been tried, not assumed.
+committed, cloned and booted from a `git archive` of its tree, the files Packagist would serve once
+tagged. The path ran from Packagist itself on release day (below). Beta 8 starts from a release whose
+public face has been tried, not assumed.
 
 **Release day.** The wave tagged the 27 repositories without a failure, Packagist serves the 26
 packages at the commits the tag pins, and the newcomer path ran from Packagist itself: created,

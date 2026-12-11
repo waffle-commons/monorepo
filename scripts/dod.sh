@@ -18,9 +18,16 @@
 # Steps 2–3 are N/A only while the component holds no PHP outside tests/ (a
 # fresh scaffold); the first class switches the full bar on.
 #
+# academy holds no gate of its own: it is a submodule whose own submodules are
+# an application and a course. Its sandbox takes this gate by its path, as
+# igor.sh names it (`scripts/dod.sh academy/sandbox`). Its labs are a TDD course
+# whose tests fail until each lesson is solved, so their answer key is their
+# gate (`composer verify` in academy/labs: Mago and PHPUnit over the solutions);
+# `wfl academy:test` runs the students' suite.
+#
 # Everything runs inside the dev container (waffle-dev) via docker exec.
 #
-# Usage:   scripts/dod.sh <component> [--compare-audit]
+# Usage:   scripts/dod.sh <component|academy/<name>> [--compare-audit]
 # Exit:    0 if every gate passes, 1 otherwise.
 # =============================================================================
 set -uo pipefail
@@ -57,11 +64,30 @@ for a in "$@"; do
   esac
 done
 
-# Validate the component against the single source of truth.
-if ! "$REPO_ROOT/scripts/list-components.sh" | grep -qx "$COMP"; then
+# Validate the component against the single source of truth: a listed component,
+# or one of academy's repositories, named by its path (academy/<name>).
+listed="$COMP"
+if [[ "$COMP" == */* ]]; then
+  [[ "$COMP" =~ ^academy/[a-z0-9][a-z0-9-]*$ ]] \
+    || die "unknown component: '$COMP' (a nested repository is named academy/<name>)"
+  listed="academy"
+fi
+if ! "$REPO_ROOT/scripts/list-components.sh" | grep -qx "$listed"; then
   die "unknown component: '$COMP' (see: scripts/list-components.sh)"
 fi
 [ -d "$REPO_ROOT/$COMP" ] || die "component directory missing: $REPO_ROOT/$COMP"
+if [ "$listed" != "$COMP" ] && [ ! -f "$REPO_ROOT/$COMP/composer.json" ]; then
+  die "'$COMP' is not one of academy's repositories (no composer.json): nothing to gate"
+fi
+
+# academy's root and its labs have no gate here (see the header): say where
+# their gate is, instead of failing on scripts that do not exist.
+if [ "$COMP" = "academy" ] && [ ! -f "$REPO_ROOT/academy/composer.json" ]; then
+  die "academy holds no gate of its own: run 'wfl dod academy/sandbox' for its sandbox; its labs are gated by their answer key ('composer verify' in academy/labs)"
+fi
+if [ "$COMP" = "academy/labs" ]; then
+  die "academy/labs is a course whose tests fail until each lesson is solved, so it is gated by its answer key: run 'composer verify' in academy/labs (Mago and PHPUnit over the solutions); 'wfl academy:test' runs the students' suite"
+fi
 
 # Container must be running.
 state="$(docker inspect -f '{{.State.Status}}' "$CONTAINER" 2>/dev/null)" || state='absent'
@@ -151,20 +177,20 @@ fi
 rm -f /tmp/dod-cov.$$
 
 # --- 4. igor (0 KO; "not defined" tolerated) -----------------------------
-# The bootstrapper downloads releases/latest unless its version file says
-# otherwise, so seed the pinned auditor (.igor-version, as igor.sh and CI do)
-# and refuse to trust a result produced by any other binary.
+# The bootstrapper takes its version from IGOR_VERSION, else from composer.lock,
+# so pass the pinned auditor (.igor-version, as igor.sh and CI do) into every
+# igor call and refuse to trust a result produced by any other binary.
 IGOR_VERSION="${IGOR_VERSION:-$(tr -d '[:space:]' < "$REPO_ROOT/.igor-version")}"
+dxi() { docker exec -e IGOR_VERSION="$IGOR_VERSION" -w "$WORKDIR" "$CONTAINER" "$@"; }
 info "4/6 composer igor (0 KO, auditor ${IGOR_VERSION})…"
 igor_bin_dir="vendor/igor-php/igor-php/resources/bin"
 igor_version_out=""
 if dx test -x vendor/bin/igor-php 2>/dev/null; then
-  dx sh -c "mkdir -p '$igor_bin_dir' && printf '%s' '$IGOR_VERSION' > '$igor_bin_dir/.version'" >/dev/null 2>&1
-  igor_version_out="$(dx vendor/bin/igor-php --version 2>&1 || true)"
+  igor_version_out="$(dxi vendor/bin/igor-php --version 2>&1 || true)"
 fi
-igor_out="$(dx composer igor 2>&1)"; igor_code=$?
+igor_out="$(dxi composer igor 2>&1)"; igor_code=$?
 if [ -n "$igor_version_out" ] && ! printf '%s\n' "$igor_version_out" | grep -qFx "igor-php version $IGOR_VERSION"; then
-  fail=1; warn "igor auditor is not ${IGOR_VERSION} — a stale binary sits in $igor_bin_dir (delete it to re-fetch)"
+  fail=1; warn "igor auditor is not ${IGOR_VERSION}: the binary under $igor_bin_dir/<x-y-z>_linux_<arch>/ reports another version (delete that folder to fetch it again)"
   printf '%s\n' "$igor_version_out" | sed 's/^/      /' >&2
 elif printf '%s' "$igor_out" | grep -qiE 'not defined|no such|script .* is not'; then
   ok "igor not defined for '$COMP' (tolerated — no worker-safety surface)"

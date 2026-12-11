@@ -48,6 +48,11 @@ def candidate(cid: str, severity: str = 'MEDIUM', where: str = 'alpha/src/Foo.ph
 class AuditTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        # The pane's folder is under the account's home (the password database); the tests lay it under $HOME.
+        self.real_sign_token_home = ra.sign_token_home
+        patcher = mock.patch.object(ra, 'sign_token_home', lambda: Path(os.environ['HOME']))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         root = Path(self.tmp.name)
         self.alpha_sha = repo(root / 'alpha', {'composer.json': '{}', 'src/Foo.php': '<?php\n// one\n// two\n// three\n'})
         repo(root / 'beta', {'composer.json': '{}', 'src/Bar.php': '<?php\n'})
@@ -121,9 +126,25 @@ class AuditTest(unittest.TestCase):
     def ledger(self, rd: Path | None = None) -> dict:
         return json.loads(((rd or self.rd()) / 'ledger.json').read_text())
 
+    def pane_token(self, mode: int = 0o600, folder_mode: int = 0o700, content: str | None = None,
+                   session: str = 'session-1', engine: int | None = None) -> dict[str, str]:
+        """What the /audit pane hands its child: a one-time token file, mode 0600, in a mode-0700 folder of HOME."""
+        if not hasattr(self, 'home'):
+            self.home = tempfile.TemporaryDirectory()  # outside the repository, as the pane's folder is
+            self.addCleanup(self.home.cleanup)
+        home = Path(self.home.name)
+        folder = home / '.local' / 'state' / 'waffle-cockpit' / 'sign-tokens'
+        folder.mkdir(parents=True, exist_ok=True)
+        folder.chmod(folder_mode)
+        token = os.urandom(32).hex()
+        path = folder / token
+        path.write_text(f'{token}\n{session}\n{os.getppid() if engine is None else engine}\n' if content is None else content)
+        path.chmod(mode)
+        return {'HOME': str(home), 'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': token, 'WFL_AUDIT_SIGN_SESSION': 'session-1'}
+
     def sign(self, *args: str, typed: str | None = None, via: str = 'terminal') -> tuple[int, str, str]:
         if via == 'cockpit':
-            with mock.patch.dict(os.environ, {'WFL_AUDIT_SIGNER': 'cockpit', 'AI_AGENT': 'claude-code_2-1-318_agent'}):
+            with mock.patch.dict(os.environ, {**self.pane_token(), 'AI_AGENT': 'claude-code_2-1-318_agent'}):
                 return self.run_cli('sign', '0.1.0-beta8', *args)
         stdin = mock.MagicMock()
         stdin.isatty.return_value = True
@@ -308,6 +329,87 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('not a candidate of S-B1: S-B1-1', err)
 
+    def test_claims_keep_a_claim_that_continues_on_indented_lines(self) -> None:
+        # A finder may write its claim as a list under the field (the beta8 run's M-http-10): the verifier must get
+        # all of it, and the evidence that follows, indented or not, must still stay withheld.
+        self.init()
+        (self.rd() / 'candidates' / 'S-B1.md').write_text(
+            'Status: complete\n\n## Candidates\n\n'
+            '### S-B1-01 · HIGH · Two paths disagree\n- lens: A05\n- component: alpha\n- where: alpha/src/Foo.php:3\n'
+            '- claim: they are not equivalent for the same path:\n'
+            '  1. trailing slashes differ\n  2. empty segments differ\n'
+            '- evidence: SECRET-EVIDENCE\n  SECRET-EVIDENCE-CONTINUED\n- fix: SECRET-FIX\n\n'
+            '```php\n$x = 1;\n```\n')
+        code, out, _ = self.run_cli('claims', '0.1.0-beta8', 'S-B1')
+        self.assertEqual(code, 0)
+        self.assertIn('- claim: they are not equivalent for the same path:\n  1. trailing slashes differ\n'
+                      '  2. empty segments differ', out)
+        for hidden in ('SECRET-EVIDENCE', 'SECRET-EVIDENCE-CONTINUED', 'SECRET-FIX', '$x = 1'):
+            self.assertNotIn(hidden, out)
+
+    def test_assemble_merges_the_ledger_parts_and_never_overwrites_a_decision(self) -> None:
+        # A ledger too large for one Write (beta8: 177 findings, 224 KB) is written in parts the tool merges; the
+        # merge never replaces a ledger that already holds a decision, nor carries one in.
+        self.init()
+        parts = self.rd() / 'ledger.parts'
+        parts.mkdir()
+        (parts / '01.json').write_text(json.dumps({'schema': 1, 'version': '0.1.0-beta8', 'run': 'release-audit',
+                                                   'findings': [self.finding(id='S-A05-01')], 'refuted': ['S-A05-09']}))
+        (parts / '02.json').write_text(json.dumps({'findings': [self.finding(id='S-A05-02')], 'refuted': []}))
+        code, out, err = self.run_cli('assemble', '0.1.0-beta8')
+        self.assertEqual(code, 0, err)
+        self.assertIn('2 findings from 2 parts', out)
+        merged = self.ledger()
+        self.assertEqual([f['id'] for f in merged['findings']], ['S-A05-01', 'S-A05-02'])
+        self.assertEqual((merged['schema'], merged['run'], merged['refuted']), (1, 'release-audit', ['S-A05-09']))
+
+        signed = self.finding(id='S-A05-01', status='fixing',
+                              decision={'choice': 'fix', 'reason': '', 'by': 'm', 'at': 't'})
+        self.write_ledger(signed)
+        code, _, err = self.run_cli('assemble', '0.1.0-beta8')
+        self.assertEqual(code, 1)
+        self.assertIn('already holds a decision', err)
+        self.assertEqual(self.ledger()['findings'][0]['decision']['choice'], 'fix', 'The signed ledger is untouched.')
+
+        (self.rd() / 'ledger.json').unlink()
+        (parts / '02.json').write_text(json.dumps({'findings': [signed]}))
+        code, _, err = self.run_cli('assemble', '0.1.0-beta8')
+        self.assertEqual(code, 1)
+        self.assertIn('carries a decision', err)
+
+        (parts / '02.json').write_text(json.dumps({'findings': [self.finding(id='S-A05-01')]}))
+        code, _, err = self.run_cli('assemble', '0.1.0-beta8')
+        self.assertEqual(code, 1)
+        self.assertIn('S-A05-01 appears twice', err)
+        self.assertFalse((self.rd() / 'ledger.json').exists(), 'A refused merge writes nothing.')
+
+    def test_link_sets_roadmap_and_ticket_from_the_tickets_and_nothing_else(self) -> None:
+        # Integration (skill §6): every decided fix gets its roadmap item and its ticket from the ticket files'
+        # Finding lines, matched on the id AND the run; a decision is never touched, nor a finding not decided fix.
+        self.init()
+        fix = {'choice': 'fix', 'reason': '', 'by': 'm', 'at': 't'}
+        self.write_ledger(self.finding(id='S-A05-01', decision=fix), self.finding(id='S-A05-02'))
+        tickets = Path(self.tmp.name) / 'issues'
+        tickets.mkdir()
+        (tickets / '032-a.md').write_text('# a\nRoadmap: [AUD-01]\nFinding: S-A05-01 (MEDIUM) · release audit 0.1.0-beta8, run release-audit\n')
+        (tickets / '033-b.md').write_text('# b\nRoadmap: [AUD-01]\nFinding: S-A05-02 (MEDIUM) · release audit 0.1.0-beta8, run release-audit\n')
+        (tickets / '001-pilot.md').write_text('# p\nRoadmap: [AUD-01]\nFinding: S-A05-01 (LOW) · release audit 0.1.0-beta8, run pilot\n')
+        code, out, err = self.run_cli('link', '0.1.0-beta8', '--tickets', str(tickets))
+        self.assertEqual(code, 0, err)
+        self.assertIn('1 finding(s) linked', out)
+        linked, undecided = self.ledger()['findings']
+        self.assertEqual(linked['roadmap'], '[AUD-01]')
+        self.assertTrue(linked['ticket'].endswith('issues/032-a.md'))
+        self.assertEqual(linked['decision'], fix)
+        self.assertNotIn('ticket', {k for k, v in undecided.items() if v})  # not decided fix: left alone
+        code, out, _ = self.run_cli('link', '0.1.0-beta8', '--tickets', str(tickets))
+        self.assertEqual(code, 0)
+        self.assertIn('0 finding(s) linked', out)  # idempotent
+        (tickets / '034-c.md').write_text('# c\nRoadmap: [AUD-02]\nFinding: S-A05-01 (MEDIUM) · release audit 0.1.0-beta8, run release-audit\n')
+        code, _, err = self.run_cli('link', '0.1.0-beta8', '--tickets', str(tickets))
+        self.assertEqual(code, 1)
+        self.assertIn('S-A05-01 has two tickets', err)
+
     # --- the ledger and the gate -------------------------------------------------------
     def test_validate_rules(self) -> None:
         m = self.init()
@@ -383,6 +485,7 @@ class AuditTest(unittest.TestCase):
         code, _, err = self.sign('S-A05-01', 'fix', typed='S-A05-02')
         self.assertEqual(code, 1)
         self.assertIn('does not match', err)
+        self.assertIn('("S-A05-02")', err)  # the refusal says what was typed: the choice, more often than not
         code, _, err = self.sign('S-A05-01', 'accept', 'demo code path only')
         self.assertEqual(code, 1)
         self.assertIn('needs its residual risk', err)
@@ -400,6 +503,64 @@ class AuditTest(unittest.TestCase):
         changed['findings'][0]['severity'] = 'CRITICAL'
         m = json.loads((self.rd() / 'manifest.json').read_text())
         self.assertIn('changed after its decision', ' '.join(ra.validate(changed, m, gate=False)[0]))
+
+    def test_the_pane_path_needs_its_one_time_token(self) -> None:
+        # S-AG-01: WFL_AUDIT_SIGNER=cockpit alone, as a child of Claude's shell could set it, records nothing.
+        self.init()
+        self.write_ledger(self.finding())
+        agent = {'AI_AGENT': 'claude-code_2-1-318_agent'}
+        # Each case lays its token when it runs: they share one folder, whose mode the last one set.
+        cases = [
+            (lambda: {'WFL_AUDIT_SIGNER': 'cockpit'}, 'one-time token'),
+            (lambda: {'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': 'not-hex'}, 'one-time token'),
+            (lambda: {**self.pane_token(), 'WFL_AUDIT_SIGN_TOKEN': os.urandom(32).hex()}, 'no one-time token'),
+            (lambda: self.pane_token(mode=0o644), 'mode 0600'),
+            (lambda: self.pane_token(folder_mode=0o755), 'mode 0700'),
+            (lambda: self.pane_token(content='forged'), 'does not match'),
+            (lambda: self.pane_token(session='session-2'), 'another Claude Code session'),
+            (lambda: {**self.pane_token(), 'WFL_AUDIT_SIGN_SESSION': ''}, 'another Claude Code session'),
+            (lambda: self.pane_token(engine=os.getpid()), 'live ancestor'),
+            (lambda: self.pane_token(engine=999999), 'live ancestor'),
+        ]
+        inside = Path(self.tmp.name) / 'inside'
+        (inside / '.local/state/waffle-cockpit/sign-tokens').mkdir(parents=True)
+        (inside / '.local/state/waffle-cockpit/sign-tokens').chmod(0o700)
+        planted = os.urandom(32).hex()
+        (inside / '.local/state/waffle-cockpit/sign-tokens' / planted).write_text(f'{planted}\nsession-1\n{os.getppid()}\n')
+        (inside / '.local/state/waffle-cockpit/sign-tokens' / planted).chmod(0o600)
+        cases.append((lambda: {'HOME': str(inside), 'WFL_AUDIT_SIGNER': 'cockpit', 'WFL_AUDIT_SIGN_TOKEN': planted,
+                               'WFL_AUDIT_SIGN_SESSION': 'session-1'}, 'inside the repository'))
+        for env_of, expected in cases:
+            with mock.patch.dict(os.environ, {**env_of(), **agent}):
+                code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'fix')
+            self.assertEqual(code, 1, expected)
+            self.assertIn(expected, err)
+            self.assertIsNone(self.ledger()['findings'][0]['decision'])
+        env = self.pane_token()
+        stale = Path(env['HOME']) / '.local/state/waffle-cockpit/sign-tokens' / env['WFL_AUDIT_SIGN_TOKEN']
+        os.utime(stale, (0, 0))
+        with mock.patch.dict(os.environ, {**env, **agent}):
+            code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'fix')
+        self.assertEqual(code, 1)
+        self.assertIn('older than', err)
+        self.assertFalse(stale.exists())  # consumed even when refused
+        env = self.pane_token()
+        token = Path(env['HOME']) / '.local/state/waffle-cockpit/sign-tokens' / env['WFL_AUDIT_SIGN_TOKEN']
+        with mock.patch.dict(os.environ, {**env, **agent}):
+            code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'fix')
+            self.assertEqual(code, 0, err)
+            self.assertFalse(token.exists())  # one time: deleted before the decision is written
+            code, _, err = self.run_cli('sign', '0.1.0-beta8', 'S-A05-01', 'accept', 'r', '--residual', 'x')
+        self.assertEqual(code, 1)
+        self.assertIn('no one-time token', err)
+        self.assertEqual(self.ledger()['findings'][0]['decision']['choice'], 'fix')
+
+    def test_the_token_folder_is_under_the_account_home_whatever_home_says(self) -> None:
+        # S-AG-01: a caller that picks $HOME does not pick the folder the script reads.
+        with mock.patch.dict(os.environ, {'HOME': '/tmp/fake'}):
+            self.assertEqual(self.real_sign_token_home(), Path(ra.pwd.getpwuid(os.getuid()).pw_dir))
+        self.assertIn(os.getppid(), ra.ancestors_of(os.getpid()))
+        self.assertNotIn(os.getpid(), ra.ancestors_of(os.getpid()))
 
     def test_fixed_needs_a_later_released_commit_and_a_fix_check(self) -> None:
         self.init()
@@ -443,7 +604,7 @@ class AuditTest(unittest.TestCase):
         (pilot / 'verdicts' / 'S-B1.md').write_text('Status: complete\n\n### S-B1-01 · CONFIRMED · MEDIUM\n')
         self.write_ledger(self.finding(id='S-B1-01'), rd=pilot, run='pilot')
         (pilot / 'consolidated.md').write_text('report')
-        with mock.patch.dict(os.environ, {'WFL_AUDIT_SIGNER': 'cockpit'}):
+        with mock.patch.dict(os.environ, self.pane_token()):
             self.assertEqual(self.run_cli('sign', '0.1.0-beta8', 'S-B1-01', 'fix', '--run', 'pilot')[0], 0)
         m = self.init('--no-calibration')
         self.complete(m, self.rd())

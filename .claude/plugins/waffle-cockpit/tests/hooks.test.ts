@@ -3,6 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { commandOf, inUmbrella, PANE, ROOT, SESSION, textOf, until } from './fixtures'
 
 const DOD_PASS = '═══ Definition of Done — security ═══\n→ 1/5 composer mago…\n✓ mago clean (zero diagnostics)\n→ 3/5 line coverage (≥ 95%)…\n✓ coverage 97.4% (≥ 95%)\n✓ DoD PASS — security\n'
+const SANDBOX_PASS = '═══ Definition of Done — academy/sandbox ═══\n→ 1/6 composer mago…\n✓ mago clean (zero diagnostics)\n→ 3/6 line coverage (≥ 95%)…\n✓ coverage 100.00% (≥ 95%)\n✓ DoD PASS — academy/sandbox\n'
 
 describe('Edit and Write checks', () => {
   test('an Edit that adds mixed to umbrella PHP is refused before it runs', async ($, on) => {
@@ -112,6 +113,39 @@ describe('done means evidence', () => {
     expect(pane).toContain('coverage 97.4%')
   })
 
+  test("academy's sandbox is cleared by its own run, and the labs by their answer key", async ($, on) => {
+    const labs = `${ROOT}/academy/labs/composer.json`
+    const world = inUmbrella(on, { components: 'security\nacademy\n', files: { [labs]: '{"scripts": {"verify": "vendor/bin/phpunit"}}' } })
+    on('agent.list', () => ({ value: [] }))
+    on('classic.Stop', () => ({}))
+    on('tool.call', ($, e) => {
+      if (e.tool !== 'Bash') return { result: { filePath: '', oldString: '', newString: '', originalFile: '', structuredPatch: [], userModified: false, replaceAll: false } }
+      const stdout = e.command.includes('composer verify') ? 'OK (54 tests, 122 assertions)\n' : SANDBOX_PASS
+      return { result: { stdout, stderr: '', interrupted: false } }
+    })
+    await $.session.start(SESSION)
+
+    await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/academy/sandbox/src/A.php`, old_string: 'a', new_string: 'b' })
+    await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/academy/labs/solutions/Lesson0101/A.php`, old_string: 'a', new_string: 'b' })
+    await $.tool.call({ tool: 'Bash', command: `${ROOT}/bin/wfl dod academy/sandbox` })
+    await until(world, () => false, 20)
+    const held = await $.classic.Stop({ stop_hook_active: false })
+    expect(held.block).toContain('academy/labs changed since its last green gate')
+    expect(held.block).not.toContain('academy/sandbox')
+    expect(held.block).toContain('composer verify')
+
+    await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/academy/labs/solutions/Lesson0101/B.php`, old_string: 'a', new_string: 'b' })
+    const verified = await $.tool.call({ tool: 'Bash', command: 'docker exec -w /waffle-commons/academy/labs waffle-dev composer verify' })
+    expect(verified.deny).toBeUndefined()
+    await until(world, () => false, 20)
+    expect((await $.classic.Stop({ stop_hook_active: false })).block).toBeUndefined()
+
+    const history = await $.tool.call({ tool: 'mcp__waffle-cockpit__dod_history' })
+    expect(String(history.result)).toContain('"component": "academy/sandbox"')
+    expect(String(history.result)).toContain('"component": "academy/labs"')
+    expect(String(history.result)).toContain('"editedSinceGreen": []')
+  })
+
   test('an edit of docs or of the umbrella holds nothing', async ($, on) => {
     inUmbrella(on)
     on('classic.Stop', () => ({}))
@@ -147,8 +181,30 @@ describe('the model-callable tools', () => {
     await $.session.start(SESSION)
 
     const ran = await $.tool.call({ tool: 'mcp__waffle-cockpit__dod', components: ['../etc'] })
+    const nested = await $.tool.call({ tool: 'mcp__waffle-cockpit__dod', components: ['auth/src'] })
 
     expect(String(ran.result)).toContain('Not valid: ../etc')
+    expect(String(nested.result)).toContain('Not valid: auth/src')
+  })
+
+  test("dod takes academy's sandbox by its path, and names the labs' answer key without a run", async ($, on) => {
+    const world = inUmbrella(on, { components: 'security\nacademy\n' })
+    on('process.spawn', async function* ($, e) {
+      world.runs.push([...e.argv])
+      yield { stream: 'stdout' as const, text: SANDBOX_PASS }
+      return { value: { code: 0, signal: null } }
+    })
+    await $.session.start(SESSION)
+
+    const ran = await $.tool.call({ tool: 'mcp__waffle-cockpit__dod', components: ['academy/sandbox', 'academy/labs'] })
+    const history = await $.tool.call({ tool: 'mcp__waffle-cockpit__dod_history' })
+
+    expect(world.runs).toContainEqual([`${ROOT}/bin/wfl`, 'dod', 'academy/sandbox'])
+    expect(world.runs.some(argv => argv.includes('academy/labs'))).toBe(false)
+    expect(String(ran.result)).toContain('wfl dod academy/sandbox: PASS')
+    expect(String(ran.result)).toContain('composer verify')
+    expect(String(history.result)).toContain('"component": "academy/sandbox"')
+    expect(String(history.result)).not.toContain('"component": "academy/labs"')
   })
 })
 
@@ -160,5 +216,17 @@ describe('the local-only segment', () => {
     await $.command.run(commandOf('cockpit'))
 
     expect(textOf(await $.ui.render({ ...PANE, component: 'PromptHint', requestId: 'prompt-hint', props: { isDraft: false, isWorking: false, hint: '' } }))).toContain('⇡91 · backup 2h00 ago')
+  })
+})
+
+describe('git config files (0.7.3)', () => {
+  test('an Edit or Write of a git config file is refused', async ($, on) => {
+    inUmbrella(on)
+    await $.session.start(SESSION)
+
+    for (const file_path of [`${ROOT}/.git/config`, `${ROOT}/http/.git/config`, `${ROOT}/.git/modules/http/config`, '/h/.gitconfig']) {
+      const ran = await $.tool.call({ tool: 'Write', file_path, content: '[push]\n\tfollowTags = true\n' })
+      expect(ran.deny).toContain('git config')
+    }
   })
 })

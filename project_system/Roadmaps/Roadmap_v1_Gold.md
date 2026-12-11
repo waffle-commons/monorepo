@@ -1,7 +1,7 @@
 ---
 title: "Waffle Ecosystem Roadmap: (v1.0 Gold)"
 date_created: 2026-06-07
-date_updated: 2026-10-21
+date_updated: 2026-12-05
 type: project
 status: pending
 tags:
@@ -15,7 +15,7 @@ aliases: []
 
 > **Status:** Pending Validation — Draft
 > 
-> **Target Release:** late January 2027 — re-dated 2026-09-06 for the one-month train slip, and narrowed to late January on 2026-10-21 (beta7 slip of one week: RC1 ~12 December, soak to ~9 January); see `Roadmap_v1_Master.md`
+> **Target Release:** late February 2027 — re-dated 2026-12-05, when the beta8 tag was set to Tuesday 29 December 2026 (RC1 ~7 January 2027, soak to ~4 February); earlier late January 2027: re-dated 2026-09-06 for the one-month train slip, and narrowed to late January on 2026-10-21 (beta7 slip of one week: RC1 ~12 December, soak to ~9 January); see `Roadmap_v1_Master.md`
 > 
 > **Core Mandate:** The launch itself. No engineering scope — every line of code shipped in RC1. Gold is packaging, publication, policy, and announcement.
 
@@ -25,7 +25,7 @@ aliases: []
 
 - Tag `1.0.0` on the soaked RC SHA set (zero code delta from the certified RC — if there is a delta, you are not at Gold, you are at RC2).
     
-- Full wave: umbrella tag → dry-run → LIVE across every repo in the `RELEASE_INCLUDE` allow-list (27 with the four beta7 newcomers); verify Packagist stable channel for each.
+- Full wave: umbrella tag pushed (it runs the dry run) → LIVE by a `workflow_dispatch` with `dry_run=false` on that tag (D15, decided 2026-12-05), across every repo in the `RELEASE_INCLUDE` allow-list (27 with the four beta7 newcomers); verify Packagist stable channel for each.
     
 
 ### `[GOLD-02]` Support & Versioning Policy
