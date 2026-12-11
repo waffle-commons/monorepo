@@ -825,6 +825,36 @@ nothing pushed.
   - the push of the umbrella's commits from `0a5ecd7` on, with waffle, documentation, skeleton and workspace;
   - step 2: the blind fix-check of the seven FRZ-01 findings, then S-A06-02.
 
+### 2026-12-11 (afternoon) — step 2: the fix-check of the FRZ-01 findings
+
+On the maintainer's word ("continue"). Local commits, nothing pushed. The audit gate went from 12 problems to 6;
+the ledger has 160 of its 166 fixes recorded.
+
+- **S-A06-02 (MEDIUM, security, S):** the gate compared the ledger's `security@54b0529` with the first verdict in
+  `verdicts/fix-S-A06-02.md`, the skeleton pass B check (`skeleton@152090b`). Both verdicts HOLD; the file now puts
+  the framework one first, with a dated note, and no verdict text changed.
+- **Before the check**, the claim locations were read at the umbrella's pins. Of the seven, one fix lacked a
+  decided part: M-kernel-23's data half. Decision 8.5 (BC ledger §10.2) keeps data's `ValidationException`, and the
+  data position it adopts makes the class pass 422, like every other validation failure; it passed 0. Done tests
+  first (data `ed3d169`, documentation `bdccdfb`, umbrella `b574550`); `wfl dod data`: pass, coverage 96.54 %.
+- **One blind `finding-verifier`** (opus, effort high; 198,570 tokens, 97 tool calls, about 8 minutes) checked the
+  seven against the claims, the fix commits and the maintainer's recorded decisions:
+  - HOLDS, recorded with `wfl audit:fixed`: M-foundation-01 (LOW, contracts, M) and M-foundation-06 (INFO,
+    contracts, S) at `contracts@5e6f05f`; M-kernel-03 (LOW, waffle, S), M-kernel-20 (MEDIUM, waffle, S) and
+    M-kernel-23 (LOW, waffle, M) at `waffle@e66ae34`. Their residuals are the ones the decisions keep (§10.1:
+    `MutationRecord` leaves at RC1; §10.2 8.5 and D-078: the component exception classes callers catch through the
+    contracts' interfaces).
+  - FAILS: M-security-01 (LOW, security, M). The decided narrowing holds, but the regression test the decision
+    asked for did not exist. Written since (security `3e4c37e`, umbrella `628a86b`; `wfl dod security`: pass,
+    coverage 99.28 %); its re-check is pending.
+  - FAILS: M-console-ops-11 (LOW, console, M). The decided remedy holds, with a test that fails on its parent. Two
+    other parts of the claim are outside the decision. The maintainer chooses: fix them, or record them with the
+    finding's decision.
+  - The two failed rounds are kept as `fix-<ID>.2026-12-11.md`, and M-kernel-03's 2026-11-22 round as
+    `fix-M-kernel-03.2026-11-22.md`.
+- **For the maintainer:** M-console-ops-11's call. One verifier then re-checks it with M-security-01. The other
+  four open problems are S-AG-02, -03, -05 and -09 (the cockpit steps in the vault TODO).
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
