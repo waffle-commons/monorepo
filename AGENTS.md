@@ -133,8 +133,10 @@ FrankenPHP keeps services resident, so state that leaks across requests is a bug
 | `1.0.0-RC1` → `1.0.0` | Freeze cert + EcoShield-Gateway soak → Gold | `Roadmap_RC1.md` / `Roadmap_v1_Gold.md` |
 
 - **Dates:** beta6 **Sep 2026** · beta7 **Nov** (shipped 5 Nov, on the date set on 2026-10-21) ·
-  beta8 **Dec** (tag Tue 29 Dec, set on 2026-12-05) · RC1 **Jan 2027** (~7 Jan) · Gold **late Feb 2027**
-  (the post-BBL pivot of 2026-07 pulled the audit into beta6; the train slipped one month on 2026-09-06).
+  beta8 **Jan 2027** (after the January measurement runs, re-planned 2026-12-16; the tag of Tue 29 Dec,
+  set on 2026-12-05, moved) · RC1 after the beta8 tag, once its soak's VM is provisioned (late Jan 2027 at
+  the earliest) · Gold **Mar 2027** at the earliest (the post-BBL pivot of 2026-07 pulled the audit into
+  beta6; the train slipped one month on 2026-09-06).
 - **Version stamps:** `0.1.0-betaN` — **no `v` prefix** (the tag gate rejects it). Fix the *current*
   stamp; never bulk-bump historical CHANGELOGs. See the `roadmap-steward` skill.
 - **Release dates are month-precision:** `YYYY-MM`, never `YYYY-MM-DD` — a CHANGELOG heading reads
@@ -152,10 +154,11 @@ FrankenPHP keeps services resident, so state that leaks across requests is a bug
     compressed.
   - **beta8 (freeze), the current phase:** the tag *is* the feature freeze. The release holds the spike verdicts, the
     contracts BC review + `contracts/BC-POLICY.md`, deprecations, the naming pass, the 72 h soak, the
-    final security re-audit and the docs. Runtime-final is Tue 22 Dec: a runtime change after it voids
-    the soak. After the tag, bug fixes only; an item that slips leaves v1 (`api-freeze` skill).
-  - **RC1 (certification):** tagged `1.0.0-RC1` (never `0.1.0-RC1`) by ~7 January 2027 (`rc-certification`
-    skill).
+    final security re-audit and the docs. Runtime changes aim to land by Tue 22 Dec; the formal
+    runtime-final is the eve of the January shakedown, and a runtime change after it voids the soak. After
+    the tag, bug fixes only; an item that slips leaves v1 (`api-freeze` skill).
+  - **RC1 (certification):** tagged `1.0.0-RC1` (never `0.1.0-RC1`) after the beta8 tag, once its soak's
+    VM is provisioned: late January 2027 at the earliest (`rc-certification` skill).
     - Zero features; the beta8 deprecations are removed.
     - A ≥4-week EcoShield soak that is never shortened.
     - RC2 only on a critical defect, and it restarts the soak clock.

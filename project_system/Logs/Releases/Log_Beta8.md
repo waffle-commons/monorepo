@@ -1082,6 +1082,43 @@ The maintainer's go that night: "yes to both, fix 16.4 then dod.sh".
   - 11 new cockpit tests, 326 pass; `claude plugin validate --strict` passes; `wfl ai:check` is clean. The new
     version loads on `/reload-plugins`.
 
+### 2026-12-16 — the validation re-plan (interview): no measurement VM before January
+
+No code changed. The maintainer re-planned the beta8 validation by interview, from two notes of the same morning
+(the minimal configuration for runs a–d, and client-like VM profiles).
+
+- **Why:** no measurement VM can be provisioned before January. The free options were checked that day and none
+  applies. The three exit-gate points that need the runs (#1 through `[SPK-01]`'s figure, #3 the soak, #5 the
+  gateway benchmark) cannot be met before Tuesday 29 December.
+- **The tag (D2):** it moves after the January runs. Beta8 tags only when all seven points hold, and the soak is never
+  shortened. Not taken: a 29 December tag with those points moved to RC1's entry gate.
+  - The schedule, from the first measurement VM: runs a and b and `[GATE-03]`'s baseline, the formal runtime-final,
+    the shakedown, the 72 h soak, the exit-gate check, then the tag, about ten days after the first VM.
+  - That day is not known yet, so the roadmaps give the month only: January 2027.
+- **Runtime-final:** runtime changes still aim to land by Tuesday 22 December. The formal runtime-final is the eve of
+  the January shakedown, after SPK-01's figure.
+- **Machines (D4):** client-like VMs replace host 1 and host 2 for every beta8 figure.
+  - The baseline is one 2 vCPU / 4 GB dedicated VM holding the whole subject stack.
+  - G keeps its spec and drives every run, the soak included. No CPU sets.
+  - Run a: the baseline. Run b: the baseline, and PostgreSQL on a VM of its own. Run c: the baseline gates the tag,
+    and eight single changes follow, beside or after the soak, before the gateway's 0.3.0. Run d: the baseline, one
+    client VM per stack.
+- **`[GATE-03]`:** the ladder climbs to each client VM's breaking point. "≥ 1000 rps" becomes the reach G must
+  offer, so the subject, never G, ends the ladder.
+- **The soak (D5):** each stack runs at half the breaking point measured on its client VM.
+  - Every baseline and the soak keep the two recorded overrides.
+  - The simulated legacy's PHP-FPM pool is sized to its VM; the gateway keeps its shipped `WORKER_COUNT`.
+  - The shipped settings without the overrides are one of GATE-03's single changes.
+- **RC1 and Gold:** RC1 follows the beta8 tag once RC-04's VM is provisioned (late January 2027 at the earliest);
+  Gold is March 2027 at the earliest. RC-04's machine is open.
+- **Recorded:** `Roadmap_Beta8.md` (D2, D4, D5, D6, `[X-DB-PATH-GAP]`, `[X-PREREQ-INFRA]`, `[SPK-01]`, `[STAB-01]`,
+  `[GATE-03]`), `Roadmap_RC1.md`, `Roadmap_v1_Gold.md`, `Roadmap_v1_Master.md` and AGENTS.md §5b, in one umbrella
+  commit.
+- **Follows, each on the maintainer's word:**
+  - the client-like mode of the harnesses and `bench/VM-SETUP.md`, before the January runs;
+  - the CHANGELOG stamp `2026-12` → `2027-01` at the tag;
+  - the 33 milestones' due date (2026-12-29), once the tag's day is known.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
