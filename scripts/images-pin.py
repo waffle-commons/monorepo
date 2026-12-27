@@ -21,8 +21,9 @@ and `--write` re-pins a stale digest where it is written: the `FROM` or `image:`
 line, or the `ARG` line that carries it.
 
 Skipped, and said so: images built locally (`waffle-commons:workspace`,
-`waffle-app:dev`, `waffle-bench-engine-a`), build stages (`FROM base AS dev`)
-and build arguments without a default.
+`waffle-app:dev`, `waffle-bench-engine-a`), build stages (`FROM base AS dev`),
+build arguments without a default, and an image the caller must give
+(`image: ${WORKSPACE_IMAGE:?…}`).
 
 Usage:   scripts/images-pin.py [--write] [--pull] [--verify] [file…]
 Exit:    0 when every pinnable reference has a digest (or was pinned), and with
@@ -45,6 +46,8 @@ FROM = re.compile(r"^(\s*FROM\s+(?:--platform=\S+\s+)?)(\S+)(.*)$", re.IGNORECAS
 # stage name or a stage index after `--from=` names no image and is skipped below.
 COPY_FROM = re.compile(r"^(\s*COPY\s+(?:--(?!from=)\S+\s+)*--from=)(\S+)(.*)$", re.IGNORECASE)
 IMAGE = re.compile(r"^(\s*image:\s*)(['\"]?)([^'\"\s#]+)\2(.*)$")
+# `image: ${NAME:?message}`: the caller gives the image, and compose refuses to start without it.
+REQUIRED = re.compile(r"^\s*image:\s*['\"]?\$\{(\w+):?\?")
 ARG = re.compile(r"^\s*ARG\s+(\w+)(?:=(['\"]?)(.*?)\2)?\s*$", re.IGNORECASE)
 VARIABLE = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}|\$(\w+)")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -145,6 +148,10 @@ def main() -> int:
                 if arg.group(3) is not None:
                     defaults[arg.group(1)] = arg.group(3)
                     arg_lines[arg.group(1)] = i
+                continue
+            required = None if dockerfile else REQUIRED.match(line)
+            if required is not None:
+                print(f"  · {rel}:{i + 1}  {required.group(1)}: given at run time, compose refuses to start without it")
                 continue
             from_line = FROM.match(line) if dockerfile else None
             copy_line = COPY_FROM.match(line) if dockerfile and from_line is None else None
