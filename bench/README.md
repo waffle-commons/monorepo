@@ -22,7 +22,7 @@ run is a new series.
 | | Engine A | Engine B | Engine C | Engine D |
 |---|---|---|---|---|
 | App | Waffle skeleton (prod image stage) | Symfony (shared app, gitignored) | same Symfony app | same app + Engine A's per-request features (derived, gitignored) |
-| Runtime | FrankenPHP 1.13.6 worker | php:8.5-fpm + nginx | FrankenPHP 1.13.6 worker (symfony/runtime 7.4's native `FrankenPhpWorkerRunner`) | as Engine C (same Dockerfile) |
+| Runtime | FrankenPHP 1.14.3 worker | php:8.5-fpm + nginx | FrankenPHP 1.14.3 worker (symfony/runtime 7.4's native `FrankenPhpWorkerRunner`) | as Engine C (same Dockerfile) |
 | Workers | **4** (pinned via `FRANKENPHP_CONFIG="worker ./public/index.php 4"`) | `pm.static`, **16** children | **4** (pinned) | **4** (pinned) |
 | HTTP (in-network) | `http://engine-a` | `http://engine-b` | `http://engine-c` | `http://engine-d` |
 | Host smoke port | `127.0.0.1:8081` | `127.0.0.1:8082` | `127.0.0.1:8083` | `127.0.0.1:8087` |
@@ -53,8 +53,10 @@ best under the same 1 G", not a strawman.
 - `app.bench.yaml` over `/app/config/app.yaml` — adds `engine-a` to
   `trusted_hosts` (the allow-list is YAML-only; without it TrustedHostMiddleware
   400s every k6 request), switches cache to the in-memory `array` adapter (no
-  Redis in the rig; comparable to Symfony's in-process compiled caches), pgsql →
-  `bench-postgres`.
+  Redis in the rig; comparable to Symfony's in-process compiled caches), turns
+  the limiter, the breaker and the passkeys off (they need that Redis), lets the
+  loopback read `/waffle-metrics`, pgsql → `bench-postgres`. Every other setting
+  must equal the skeleton's: `bench/tests/test_engine_config.py` checks it.
 - `Caddyfile` over `/etc/caddy/Caddyfile` — the skeleton's own
   (`skeleton/docker/frankenphp/Caddyfile`), which interpolates `{$FRANKENPHP_CONFIG}`
   (the 4-worker pin) and carries the OPS-02 drain block. The bench copy it replaced
