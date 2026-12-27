@@ -1,4 +1,4 @@
-"""Tests for two rules of scripts/ci-check.py (`wfl ci:check`): D15 and GW-09.
+"""Tests for three rules of scripts/ci-check.py (`wfl ci:check`): D15, GW-09 and the igor runner.
 
   * dry run (D15, decided 2026-12-05): release-wave.yml as committed passes, and each way back to a LIVE tag
     push is reported: the old DRY_RUN expression, a run-name on another condition, a dispatch input that
@@ -6,19 +6,25 @@
     comes after its first network call, or lets another pair through;
   * gateway pin (GW-09): the EcoShield gateway's FrankenPHP, Composer, Redis and PostgreSQL images are the
     skeleton's, tag and digest, in a temporary umbrella; no gateway checkout, or a kind it never names, is a
-    note, never a finding.
+    note, never a finding;
+  * igor runner: .igor-version, .igor-sha256, scripts/igor-pinned.sh and every repository's copy pin one release,
+    and `composer igor` runs that copy, never the bootstrapper. The umbrella's own files are checked as committed.
 
 stdlib unittest; no Docker, no network. Run: python3 -m unittest discover -s scripts/tests (wfl ai:check runs it too)
 """
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'ci-check.py'
-RELEASE_WAVE = SCRIPT.parent.parent / '.github' / 'workflows' / 'release-wave.yml'
+UMBRELLA = SCRIPT.parent.parent
+RELEASE_WAVE = UMBRELLA / '.github' / 'workflows' / 'release-wave.yml'
 
 
 def load_module():
@@ -107,6 +113,79 @@ services:
   db:
     image: postgres:17-alpine@sha256:dddd # the skeleton's pin
 """
+
+
+class IgorRunnerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for name in ('.igor-version', '.igor-sha256', ci_check.IGOR_RUNNER):
+            self.write(name, (UMBRELLA / name).read_text(encoding='utf-8'))
+        self.runner = (UMBRELLA / ci_check.IGOR_RUNNER).read_text(encoding='utf-8')
+        self.repository('cache', self.runner)
+        self.repository('skeleton', self.french(self.runner))
+
+    def write(self, name: str, text: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+
+    def repository(self, name: str, runner: str, script: str = 'bash scripts/igor-pinned.sh .') -> None:
+        self.write(f'{name}/composer.json', json.dumps({'scripts': {'igor': script}}))
+        self.write(f'{name}/{ci_check.IGOR_RUNNER}', runner)
+
+    @staticmethod
+    def french(text: str) -> str:
+        """The runner as a template app carries it: other comments, other messages, the same commands."""
+        text = re.sub(r'^#(?!!).*$', '# En français.', text, flags=re.MULTILINE)
+        return re.sub(r'\b(note|fail) "[^"]*"', r'\1 "Un message en français : $VERSION"', text)
+
+    def problems(self) -> str:
+        return '\n'.join(f'{where}: {detail}' for where, _, detail
+                         in ci_check.igor_problems(str(self.root), ['cache'], ['skeleton']))
+
+    def test_the_committed_runner_pins_the_umbrellas_release(self) -> None:
+        self.assertEqual(ci_check.igor_problems(str(UMBRELLA), [], []), [])
+
+    def test_equal_copies_pass_and_an_app_may_write_french(self) -> None:
+        self.assertEqual(self.problems(), '')
+
+    def test_a_library_copy_that_differs_by_a_comment_is_reported(self) -> None:
+        self.repository('cache', self.runner + '# local note\n')
+        self.assertIn('cache/scripts/igor-pinned.sh: differs', self.problems())
+
+    def test_an_app_copy_whose_commands_differ_is_reported(self) -> None:
+        self.repository('skeleton', self.french(self.runner).replace('[ "$got" = "$sha256" ] ||', 'true ||'))
+        self.assertIn('skeleton/scripts/igor-pinned.sh: its commands differ', self.problems())
+
+    def test_a_missing_copy_is_reported(self) -> None:
+        (self.root / 'cache' / ci_check.IGOR_RUNNER).unlink()
+        self.assertIn('cache/scripts/igor-pinned.sh: missing', self.problems())
+
+    def test_a_copy_that_git_ignores_is_reported(self) -> None:
+        subprocess.run(['git', 'init', '-q', str(self.root / 'cache')], check=True)
+        self.write('cache/.gitignore', 'scripts/\n')
+        self.assertIn('cache/scripts/igor-pinned.sh: ignored by git', self.problems())
+        self.write('cache/.gitignore', 'scripts/*\n!scripts/igor-pinned.sh\n')
+        self.assertEqual(self.problems(), '')
+
+    def test_a_composer_script_that_runs_the_bootstrapper_is_reported(self) -> None:
+        self.repository('cache', self.runner, 'vendor/bin/igor-php .')
+        self.assertIn("cache/composer.json: scripts.igor is 'vendor/bin/igor-php .'", self.problems())
+
+    def test_a_runner_with_another_sum_or_version_is_reported(self) -> None:
+        pinned = re.search(r"sha256='([0-9a-f]{64})'", self.runner)
+        assert pinned is not None
+        self.write(ci_check.IGOR_RUNNER, self.runner.replace(pinned.group(1), 'f' * 64))
+        self.assertIn('scripts/igor-pinned.sh: its sums are not those of .igor-sha256', self.problems())
+        self.write('.igor-version', '9.9.9\n')
+        self.assertIn('scripts/igor-pinned.sh: pins', self.problems())
+
+    def test_a_sum_file_without_one_of_the_platforms_is_reported(self) -> None:
+        lines = (UMBRELLA / '.igor-sha256').read_text(encoding='utf-8').splitlines()
+        self.write('.igor-sha256', '\n'.join(lines[1:]) + '\n')
+        self.assertIn('.igor-sha256: needs one checksums.txt line', self.problems())
 
 
 class GatewayPinTest(unittest.TestCase):

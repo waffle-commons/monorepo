@@ -53,7 +53,7 @@ That `$(basename "$PWD")` trick reads the component directory name from the curr
 
 ## The memory-neutrality gate (Igor-PHP)
 
-Worker-mode memory safety has its own gate — [Igor-PHP](../explanation/mago-purge-protocol.md#the-memory-neutrality-companion-gate-igor-php) — a static `ΔM = 0` audit. Unlike `composer mago`, it is defined **only** on the components that hold resident state, so it must not be fanned across every component with `loop.sh` (the rest have no `igor` script). The root **`igor.sh`** handles that for you: it dynamically scans each component's `composer.json` for `igor-php/igor-php` and audits only the candidates. academy's nested repositories are scanned too, and named by their path: today that audits the Academy sandbox, a worker application, as `academy/sandbox`.
+Worker-mode memory safety has its own gate — [Igor-PHP](../explanation/mago-purge-protocol.md#the-memory-neutrality-companion-gate-igor-php) — a static `ΔM = 0` audit. The root **`igor.sh`** runs it everywhere: it dynamically scans each component's `composer.json` for `igor-php/igor-php` and audits only the candidates. academy's nested repositories are scanned too, and named by their path: today that audits the Academy sandbox, a worker application, as `academy/sandbox`.
 
 ```bash
 ./igor.sh            # audit every Igor-enabled component (docker mode auto-detected)
@@ -63,7 +63,17 @@ wfl igor             # same, via the developer CLI
 ./igor.sh -c academy/sandbox   # a nested academy repository, by its path
 ```
 
-`igor.sh` runs each candidate's `vendor/bin/igor-php .` (auto-loading that component's `igor.json`), never halts early, prints a summary table (DANGEROUS = Igor's "KO (Dangerous State)" count), and exits non-zero if any audit fails. On the host it wraps each run in `docker exec` into `waffle-dev`; pass `--local` when you are already inside the container. Components scaffolded from `component-template` declare the dependency, so they are picked up automatically.
+`igor.sh` runs the pinned igor-php release from each candidate's root (auto-loading that component's `igor.json`), never halts early, prints a summary table (DANGEROUS = Igor's "KO (Dangerous State)" count), and exits non-zero if any audit fails. On the host it wraps each run in `docker exec` into `waffle-dev`; pass `--local` when you are already inside the container. Components scaffolded from `component-template` declare the dependency, so they are picked up automatically.
+
+The release is the one in `.igor-version`. `vendor/bin/igor-php` would download it and run it as it comes, so `igor.sh`, `wfl dod` and each component's `composer igor` go through `scripts/igor-pinned.sh` instead: it checks the release's archive against its SHA-256 (`.igor-sha256`), puts the archive's binary in the component's `vendor/` and runs that. Only the first run after a `composer install` needs the network.
+
+To try another release without pinning it, give its version and the sum of its archive for the container's platform, from its `checksums.txt`:
+
+```bash
+IGOR_VERSION=x.y.z IGOR_SHA256=<sum> ./igor.sh -c runtime
+```
+
+To move the ecosystem to another release: `.igor-version`, `.igor-sha256`, `VERSION` and the four sums in `scripts/igor-pinned.sh`, its copies, `IGOR_VERSION` and `IGOR_SHA256_LINUX_AMD64` in every CI workflow, and the constraint in every `composer.json`. `wfl ci:check` names what is left; `wfl ci:check --online` compares the sums with the published ones.
 
 > The same audit is also available from the application console as **`igor:audit`** (`Waffle\Commons\Console\Command\MemoryAuditCommand`), a thin command whose `proc_open` engine lives in `waffle-commons/runtime`. See the [Console reference](../../documentation/reference/console.md#igoraudit).
 

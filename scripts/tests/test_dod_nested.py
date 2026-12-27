@@ -18,8 +18,8 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent
 LIST_STUB = '#!/bin/sh\nprintf "%s\\n" academy auth\n'
 # `docker inspect` reports the container running. `docker exec` logs "<workdir> <command>", then answers
-# each gate as clean: Mago and PHPUnit pass, coverage is 100 %, igor finds nothing, and there is no igor
-# binary to version-check and no lock file to audit.
+# each gate as clean: Mago and PHPUnit pass, coverage is 100 %, igor finds nothing, and there is no lock file
+# to audit. igor-php is installed only when $IGOR_INSTALLED is set; the runner then answers $IGOR_BANNER.
 DOCKER_STUB = r'''#!/bin/sh
 if [ "$1" = inspect ]; then echo running; exit 0; fi
 shift
@@ -39,7 +39,9 @@ case "$*" in
   "composer tests") echo "OK (1 test, 1 assertion)" ;;
   "php scripts/coverage-percent.php "*) echo "100.00" ;;
   "composer igor") echo "KO (Dangerous State): 0" ;;
-  "test -x vendor/bin/igor-php"|"test -f composer.lock") exit 1 ;;
+  "test -x vendor/bin/igor-php") [ -n "$IGOR_INSTALLED" ] || exit 1 ;;
+  "bash /waffle-commons/scripts/igor-pinned.sh --version") echo "$IGOR_BANNER" >&2 ;;
+  "test -f composer.lock") exit 1 ;;
 esac
 exit 0
 '''
@@ -69,10 +71,11 @@ class DodNestedTest(unittest.TestCase):
             write(self.root / name / 'composer.json', '{}\n')
         write(self.root / name / 'src/Example.php', '<?php\n')
 
-    def dod(self, name: str) -> subprocess.CompletedProcess[str]:
+    def dod(self, name: str, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if k != 'IGOR_VERSION'}
         env['PATH'] = f'{self.root / "bin"}{os.pathsep}{env.get("PATH", "")}'
         env['DOCKER_LOG'] = str(self.log)
+        env |= extra
         return subprocess.run([str(self.root / 'scripts/dod.sh'), name], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
@@ -99,6 +102,26 @@ class DodNestedTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn('DoD PASS — auth', done.stdout)
         self.assertIn('/waffle-commons/auth composer mago', self.calls())
+
+    def test_the_auditor_is_put_in_place_by_the_pinned_runner_before_the_gate(self) -> None:
+        self.repository('auth')
+
+        done = self.dod('auth', IGOR_INSTALLED='1', IGOR_BANNER='igor-php version 0.11.0')
+
+        self.assertEqual(done.returncode, 0, done.stdout)
+        calls = self.calls()
+        self.assertLess(calls.index('/waffle-commons/auth bash /waffle-commons/scripts/igor-pinned.sh --version'),
+                        calls.index('/waffle-commons/auth composer igor'))
+        self.assertNotIn('/waffle-commons/auth vendor/bin/igor-php --version', calls)
+
+    def test_an_auditor_that_does_not_check_out_fails_the_gate_and_runs_no_audit(self) -> None:
+        self.repository('auth')
+
+        done = self.dod('auth', IGOR_INSTALLED='1', IGOR_BANNER='✗ not the pinned sum: nothing was run')
+
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('not the pinned sum: nothing was run', done.stdout)
+        self.assertNotIn('/waffle-commons/auth composer igor', self.calls())
 
     def test_academy_alone_names_where_its_gates_are(self) -> None:
         self.repository('academy/sandbox')

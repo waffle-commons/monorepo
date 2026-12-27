@@ -78,7 +78,7 @@ Igor is an ultra-fast Go static linter purpose-built for FrankenPHP worker mode.
 | Incomplete reset | A service implementing `ResettableInterface` whose `reset()` leaves a mutable property set. |
 | Dangerous globals | Superglobals (`$_GET`, `$_SERVER`), `exit`/`die`, and ambient mutations (`date_default_timezone_set`) that poison the resident worker. |
 
-It runs exactly like the Mago phases — a `composer igor` script (`vendor/bin/igor-php .`, configured per component in `igor.json`):
+It runs exactly like the Mago phases — a `composer igor` script (`bash scripts/igor-pinned.sh .`, which runs the pinned release once its archive is checked), configured per component in `igor.json`:
 
 ```bash
 docker exec -w /waffle-commons/<component> waffle-dev composer igor

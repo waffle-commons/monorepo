@@ -13,6 +13,10 @@
 # The loop never halts on the first failure — every candidate is audited, and
 # the script exits non-zero if ANY audit failed.
 #
+# The auditor is the release pinned in .igor-version, run by
+# scripts/igor-pinned.sh once its archive matches .igor-sha256. To try another
+# one: IGOR_VERSION=x.y.z IGOR_SHA256=<its archive's sum> ./igor.sh
+#
 # Usage:
 #   ./igor.sh [options] [-- <extra igor-php args>]
 #
@@ -39,16 +43,15 @@ cd "$SCRIPT_DIR"
 CONTAINER_NAME="${WAFFLE_CONTAINER:-waffle-dev}"
 WORK_DIR_BASE="/waffle-commons"
 IGOR_BIN="vendor/bin/igor-php"
-# The composer package is only a BOOTSTRAPPER: vendor/bin/igor-php runs the
-# binary in resources/bin/<x-y-z>_<os>_<arch>/, downloading it when missing, and
-# takes the version from the IGOR_VERSION environment variable, else from
-# composer.lock. So every igor call below gets IGOR_VERSION (inside the
-# container too), and the version is proven from the binary's own banner. The
-# single source of truth is .igor-version at the umbrella root (CI workflows
-# repeat it; `wfl ci:check` fails if they disagree); override with
-# IGOR_VERSION=x.y.z to try another auditor.
+# The composer package is only a BOOTSTRAPPER: vendor/bin/igor-php downloads the
+# release's binary when it is missing and runs it unchecked. So no call below
+# goes through it: scripts/igor-pinned.sh checks the release's archive, puts its
+# binary in the component's vendor/ and runs that. The version is then proven
+# from the binary's own banner. The single source of truth is .igor-version and
+# .igor-sha256 at the umbrella root (the runner, its copies and the CI workflows
+# repeat them; `wfl ci:check` fails if they disagree).
 IGOR_VERSION="${IGOR_VERSION:-$(tr -d '[:space:]' < "$SCRIPT_DIR/.igor-version")}"
-IGOR_BOOTSTRAP_DIR="vendor/igor-php/igor-php/resources/bin"
+IGOR_RUNNER="scripts/igor-pinned.sh"
 OUTPUT_MODE="VERBOSE"        # VERBOSE | SILENT
 MODE=""                      # docker | local (auto-detected when empty)
 
@@ -157,25 +160,32 @@ igor_installed() {
     fi
 }
 
-# pin_auditor <component> — run the pinned auditor's `--version` and PROVE the
-# binary reports exactly that version. Without IGOR_VERSION in its environment
-# the bootstrapper would follow composer.lock, and a developer and CI could
-# silently run different auditors against the same code.
-pin_auditor() {
-    local comp="$1" reported=""
+# igor_run <component> [igor-php arguments] — the pinned release, once checked,
+# from the component's root.
+igor_run() {
+    local comp="$1"
+    shift
     if [ "$MODE" = "docker" ]; then
-        reported="$(docker exec -e IGOR_VERSION="$IGOR_VERSION" -w "$WORK_DIR_BASE/$comp" "$CONTAINER_NAME" \
-            "$IGOR_BIN" --version 2>&1 || true)"
+        docker exec -e IGOR_VERSION="$IGOR_VERSION" -e IGOR_SHA256="${IGOR_SHA256:-}" \
+            -w "$WORK_DIR_BASE/$comp" "$CONTAINER_NAME" bash "$WORK_DIR_BASE/$IGOR_RUNNER" "$@"
     else
-        reported="$( ( cd "$comp" && IGOR_VERSION="$IGOR_VERSION" "$IGOR_BIN" --version 2>&1 ) || true )"
+        ( cd "$comp" && IGOR_VERSION="$IGOR_VERSION" bash "$SCRIPT_DIR/$IGOR_RUNNER" "$@" )
     fi
+}
 
+# pin_auditor <component> — run the pinned auditor's `--version` and PROVE the
+# binary reports exactly that version. AUDITOR_SAID keeps what came back, which
+# names the reason when nothing ran.
+AUDITOR_SAID=""
+pin_auditor() {
+    local comp="$1"
     # `--version` is written to STDERR, so stderr is merged in, not discarded.
-    # Match the banner as a whole line: the bootstrapper's download message also
-    # names the version. Capture, never pipe: `grep -q` closes the pipe on its
-    # first match, and under `set -o pipefail` the SIGPIPE that gives the
-    # producer would read as a failed version check.
-    case $'\n'"$reported"$'\n' in
+    # Match the banner as a whole line: the runner's download message also names
+    # the version. Capture, never pipe: `grep -q` closes the pipe on its first
+    # match, and under `set -o pipefail` the SIGPIPE that gives the producer
+    # would read as a failed version check.
+    AUDITOR_SAID="$(igor_run "$comp" --version 2>&1 || true)"
+    case $'\n'"$AUDITOR_SAID"$'\n' in
         *$'\n'"igor-php version $IGOR_VERSION"$'\n'*) return 0 ;;
         *) return 1 ;;
     esac
@@ -186,20 +196,10 @@ run_audit() {
     local comp="$1" logfile="$2" rc=0
     set +o errexit
     if [ "$OUTPUT_MODE" = "VERBOSE" ]; then
-        if [ "$MODE" = "docker" ]; then
-            docker exec -e IGOR_VERSION="$IGOR_VERSION" -w "$WORK_DIR_BASE/$comp" "$CONTAINER_NAME" \
-                "$IGOR_BIN" . ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} 2>&1 | tee "$logfile"
-        else
-            ( cd "$comp" && IGOR_VERSION="$IGOR_VERSION" "$IGOR_BIN" . ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} ) 2>&1 | tee "$logfile"
-        fi
+        igor_run "$comp" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} . 2>&1 | tee "$logfile"
         rc=${PIPESTATUS[0]}
     else
-        if [ "$MODE" = "docker" ]; then
-            docker exec -e IGOR_VERSION="$IGOR_VERSION" -w "$WORK_DIR_BASE/$comp" "$CONTAINER_NAME" \
-                "$IGOR_BIN" . ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} >"$logfile" 2>&1
-        else
-            ( cd "$comp" && IGOR_VERSION="$IGOR_VERSION" "$IGOR_BIN" . ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} ) >"$logfile" 2>&1
-        fi
+        igor_run "$comp" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} . >"$logfile" 2>&1
         rc=$?
     fi
     set -o errexit
@@ -315,11 +315,12 @@ while IFS= read -r comp; do
         FAILED_LIST="$FAILED_LIST $comp"
         printf 'ERROR\t%s\t%s\n' "$comp" "auditor-version" >>"$SUMMARY_FILE"
         if [ "$OUTPUT_MODE" = "VERBOSE" ]; then
-            warn "$comp: auditor is not v$IGOR_VERSION. The binary under $comp/$IGOR_BOOTSTRAP_DIR/<x-y-z>_linux_<arch>/ reports another version — delete that folder and re-run to fetch it again."
+            warn "$comp: the pinned auditor (v$IGOR_VERSION) did not run:"
         else
             printf '\r[%2d/%2d] %-20s %s[ERROR]%s auditor != v%s\n' \
                 "$INDEX" "$TOTAL" "$comp" "$RED" "$NC" "$IGOR_VERSION"
         fi
+        printf '%s\n' "$AUDITOR_SAID" | sed 's/^/    /' >&2
         continue
     fi
 

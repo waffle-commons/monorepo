@@ -27,13 +27,18 @@ and, for the umbrella:
   images      every container image a workflow runs (`docker://` steps, `image:` of services and
               containers, a job-level `container:` string, `docker run` / `docker pull` in a script)
               is pinned by `@sha256:` digest
-  igor hash   ... and that hash equals `.igor-sha256` at the umbrella root
+  igor hash   ... and that hash equals the linux_amd64 one of `.igor-sha256` at the umbrella root
+  igor runner scripts/igor-pinned.sh pins the release of `.igor-version` with the sums of `.igor-sha256`
+              (one per supported platform). Every library and component-template carry the same file,
+              skeleton, workspace and academy/sandbox the same commands with French comments and
+              messages, and `composer igor` runs that copy, never vendor/bin/igor-php, which downloads
+              the auditor unchecked
   composer    every setup-php `tools:` names Composer as `composer:X.Y.Z@sha256:<hash>`, one value
               in every workflow (setup-php checks the download only when the hash is given)
   codecov     codecov-action runs a fixed CLI release (`version: vX.Y.Z`), not `latest`
 
 With `--online` (network), also: every pinned action SHA is the commit its version comment names
-(git ls-remote, tags peeled); `.igor-sha256` matches the igor release's checksums.txt; the Composer
+(git ls-remote, tags peeled); every line of `.igor-sha256` is in the igor release's checksums.txt; the Composer
 hash matches getcomposer.org's; the TruffleHog image digest is what its tag resolves to on ghcr.io;
 the Codecov CLI release exists.
   checkout    every actions/checkout of the component workflows, umbrella-ci and fresh-install sets
@@ -177,6 +182,66 @@ def release_wave_problems(text):
     return problems
 
 
+IGOR_RUNNER = "scripts/igor-pinned.sh"
+IGOR_SCRIPT = f"bash {IGOR_RUNNER} ."
+IGOR_PLATFORMS = ["darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"]
+
+
+def igor_sums(root):
+    """(version, {platform: SHA-256}) from .igor-version and .igor-sha256, whose lines are the release's
+    own checksums.txt lines; a line that names another version or no archive is left out."""
+    with open(os.path.join(root, ".igor-version"), encoding="utf-8") as fh:
+        version = fh.read().strip()
+    path = os.path.join(root, ".igor-sha256")
+    text = ""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    archive = re.compile(rf"^([0-9a-f]{{64}})  igor-php_{re.escape(version)}_(\w+)\.tar\.gz$", re.MULTILINE)
+    return version, {platform: digest for digest, platform in archive.findall(text)}
+
+
+def runner_commands(text):
+    """The runner without comments, blank lines and the text of its messages, which a template app writes in French."""
+    kept = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+    return [re.sub(r'\b(note|fail) "[^"]*"', r'\1 ""', line) for line in kept]
+
+
+def igor_problems(root, libraries, apps):
+    """What would let `composer igor` or `wfl igor` run another igor-php than the one release pinned."""
+    problems = []
+    version, sums = igor_sums(root)
+    if sorted(sums) != IGOR_PLATFORMS:
+        problems.append((".igor-sha256", "igor hash", f"needs one checksums.txt line of igor-php {version} per platform "
+                                                      f"({', '.join(IGOR_PLATFORMS)}), has {', '.join(sorted(sums)) or 'none'}"))
+    with open(os.path.join(root, IGOR_RUNNER), encoding="utf-8") as fh:
+        runner = fh.read()
+    pinned = re.findall(r"^VERSION='([^']+)'$", runner, re.MULTILINE)
+    if pinned != [version]:
+        problems.append((IGOR_RUNNER, "igor runner", f"pins {pinned or 'no version'}, .igor-version is {version}"))
+    if dict(re.findall(r"platform='(\w+)'\s+sha256='([0-9a-f]{64})'", runner)) != sums:
+        problems.append((IGOR_RUNNER, "igor runner", "its sums are not those of .igor-sha256"))
+    for repository in libraries + apps:
+        copy = os.path.join(root, repository, IGOR_RUNNER)
+        if not os.path.isfile(copy):
+            problems.append((f"{repository}/{IGOR_RUNNER}", "igor runner", f"missing: copy {IGOR_RUNNER}"))
+        else:
+            if subprocess.run(["git", "-C", os.path.join(root, repository), "check-ignore", "-q", IGOR_RUNNER],
+                              capture_output=True).returncode == 0:
+                problems.append((f"{repository}/{IGOR_RUNNER}", "igor runner", "ignored by git: only this checkout has it"))
+            with open(copy, encoding="utf-8") as fh:
+                text = fh.read()
+            if repository in libraries and text != runner:
+                problems.append((f"{repository}/{IGOR_RUNNER}", "igor runner", f"differs from {IGOR_RUNNER}"))
+            elif runner_commands(text) != runner_commands(runner):
+                problems.append((f"{repository}/{IGOR_RUNNER}", "igor runner", f"its commands differ from {IGOR_RUNNER}"))
+        with open(os.path.join(root, repository, "composer.json"), encoding="utf-8") as fh:
+            script = json.load(fh).get("scripts", {}).get("igor")
+        if script != IGOR_SCRIPT:
+            problems.append((f"{repository}/composer.json", "igor runner", f"scripts.igor is {script!r}, needs {IGOR_SCRIPT!r}"))
+    return problems
+
+
 GATEWAY = "contributions/ecoshield-gateway"
 # GW-09: the gateway runs the framework's stack, so it pins these images as the skeleton does.
 STACK_IMAGES = (("FrankenPHP", "dunglas/frankenphp"), ("Composer", "composer"),
@@ -291,7 +356,7 @@ def main(argv):
     tpl_dependabot = read(f"{TEMPLATE}/.github/dependabot.yml")
     tpl_dev = json.loads(read(f"{TEMPLATE}/composer.json"))["require-dev"]
     tpl_php = php_version(f"{TEMPLATE}/mago.toml")
-    igor_pin = read(".igor-version").strip()
+    igor_pin, igor_archives = igor_sums(ROOT)
 
     problems = []
 
@@ -362,11 +427,10 @@ def main(argv):
             igor_hashes.update(found)
     if len(igor_hashes) > 1:
         problems.append(("workflows", "igor hash", f"{len(igor_hashes)} different igor archive hashes"))
-    igor_sha256 = read(".igor-sha256").strip() if exists(".igor-sha256") else ""
-    if not re.fullmatch(r"[0-9a-f]{64}", igor_sha256):
-        problems.append((".igor-sha256", "igor hash", "missing, or not a SHA-256"))
-    elif igor_hashes and igor_hashes != {igor_sha256}:
-        problems.append(("workflows", "igor hash", f"IGOR_SHA256_LINUX_AMD64 differs from .igor-sha256 ({igor_sha256[:12]}…)"))
+    if igor_hashes and igor_hashes != {igor_archives.get("linux_amd64")}:
+        problems.append(("workflows", "igor hash", "IGOR_SHA256_LINUX_AMD64 differs from .igor-sha256's linux_amd64 line"))
+    problems += igor_problems(ROOT, [TEMPLATE] + libraries,
+                              [r for r in ("skeleton", "workspace", "academy/sandbox") if exists(f"{r}/composer.json")])
 
     # Composer and the Codecov CLI are fixed releases; images run by digest wherever they appear.
     COMPOSER = re.compile(r"composer:(\d+\.\d+\.\d+)@sha256:([0-9a-f]{64})")
@@ -416,11 +480,11 @@ def main(argv):
             commit = refs.get(f"refs/tags/{version}^{{}}", refs.get(f"refs/tags/{version}"))
             if commit != sha:
                 problems.append((repo, "online pin", f"{version} is {commit or 'missing'}, the workflows pin {sha[:12]}"))
-        igor_version = read(".igor-version").strip()
-        _, body = fetch(f"https://github.com/igor-php/igor-php/releases/download/v{igor_version}/checksums.txt")
-        listed = [l.split()[0] for l in body.splitlines() if l.strip().endswith(f"_{igor_version}_linux_amd64.tar.gz")]
-        if listed != [igor_sha256]:
-            problems.append((".igor-sha256", "online igor", f"checksums.txt lists {listed}, .igor-sha256 is {igor_sha256[:12]}…"))
+        _, body = fetch(f"https://github.com/igor-php/igor-php/releases/download/v{igor_pin}/checksums.txt")
+        published = {line.strip() for line in body.splitlines()}
+        for platform, digest in igor_archives.items():
+            if f"{digest}  igor-php_{igor_pin}_{platform}.tar.gz" not in published:
+                problems.append((".igor-sha256", "online igor", f"checksums.txt does not list {digest[:12]}… for {platform}"))
         for spec in composer_specs:
             version, digest = COMPOSER.fullmatch(spec).groups()
             _, body = fetch(f"https://getcomposer.org/download/{version}/composer.phar.sha256sum")
@@ -443,7 +507,7 @@ def main(argv):
             code, _ = fetch(f"https://cli.codecov.io/{version}/linux/codecov", head=True)
             if code != 0:
                 problems.append(("workflows", "online codecov", f"cli.codecov.io has no {version} (curl exit {code})"))
-        print(f"online: {len(pins)} action pins, igor {igor_version}, {len(composer_specs)} Composer pin(s), "
+        print(f"online: {len(pins)} action pins, igor {igor_pin}, {len(composer_specs)} Composer pin(s), "
               f"{len(codecov_versions)} Codecov CLI version(s) checked")
     for wf in COMPONENT_WORKFLOWS:
         if not re.search(r"^permissions:\n  contents: read\n", read(wf), re.MULTILINE):

@@ -44,6 +44,8 @@
 | `scripts/init.sh`, `scripts/doctor.sh` | `wfl init` (fresh clone → working checkout) and `wfl doctor` (readiness report). |
 | `scripts/ai-check.py`, `scripts/claude/` | `wfl ai:check` (lints the Claude Code layer), the SessionStart context hook and the `mattpocock-skills` vendoring script. |
 | `.igor-version` | The single igor-php auditor version, read by `igor.sh`, `wfl dod` and `wfl ci:check`. |
+| `.igor-sha256` | The SHA-256 of that release's archives, one line per supported platform, as its `checksums.txt` lists them. |
+| `scripts/igor-pinned.sh` | Runs that release once its archive matches its sum, never the binary `vendor/bin/igor-php` would download. Every repository carries a copy for its own `composer igor`; `wfl ci:check` compares them. |
 | `keystore.jks` | Java keystore used by signing tooling (rare; see your team's release docs). |
 | `TODO.md` | Working notes. Not authoritative. |
 | `.gitmodules` | The canonical list of submodule paths + remote URLs (one entry per submodule, including `academy`); `scripts/list-components.sh` parses it. |
@@ -62,7 +64,9 @@ security/
 ├── SECURITY.md
 ├── composer.json        ← Packagist manifest, "require waffle-commons/contracts"
 ├── mago.toml            ← Mago config: formatter / linter / analyzer / guard rules
-├── igor.json            ← Igor-PHP memory-neutrality config (resident-state components only)
+├── igor.json            ← Igor-PHP memory-neutrality config
+├── scripts/
+│   └── igor-pinned.sh   ← what `composer igor` runs: the pinned auditor, its archive checked
 ├── phpunit.xml          ← PHPUnit 12 config
 ├── src/                 ← production code
 ├── tests/               ← PHPUnit test suite

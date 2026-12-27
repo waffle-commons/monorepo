@@ -177,21 +177,23 @@ fi
 rm -f /tmp/dod-cov.$$
 
 # --- 4. igor (0 KO; "not defined" tolerated) -----------------------------
-# The bootstrapper takes its version from IGOR_VERSION, else from composer.lock,
-# so pass the pinned auditor (.igor-version, as igor.sh and CI do) into every
-# igor call and refuse to trust a result produced by any other binary.
+# scripts/igor-pinned.sh puts the pinned release (.igor-version, .igor-sha256) in
+# the component's vendor/ once its archive is checked, whatever binary stood
+# there, and its banner proves the version. When that fails, no audit runs.
 IGOR_VERSION="${IGOR_VERSION:-$(tr -d '[:space:]' < "$REPO_ROOT/.igor-version")}"
-dxi() { docker exec -e IGOR_VERSION="$IGOR_VERSION" -w "$WORKDIR" "$CONTAINER" "$@"; }
+dxi() { docker exec -e IGOR_VERSION="$IGOR_VERSION" -e IGOR_SHA256="${IGOR_SHA256:-}" -w "$WORKDIR" "$CONTAINER" "$@"; }
 info "4/6 composer igor (0 KO, auditor ${IGOR_VERSION})…"
-igor_bin_dir="vendor/igor-php/igor-php/resources/bin"
-igor_version_out=""
+auditor="igor-php version $IGOR_VERSION"
 if dx test -x vendor/bin/igor-php 2>/dev/null; then
-  igor_version_out="$(dxi vendor/bin/igor-php --version 2>&1 || true)"
+  auditor="$(dxi bash /waffle-commons/scripts/igor-pinned.sh --version 2>&1 || true)"
 fi
-igor_out="$(dxi composer igor 2>&1)"; igor_code=$?
-if [ -n "$igor_version_out" ] && ! printf '%s\n' "$igor_version_out" | grep -qFx "igor-php version $IGOR_VERSION"; then
-  fail=1; warn "igor auditor is not ${IGOR_VERSION}: the binary under $igor_bin_dir/<x-y-z>_linux_<arch>/ reports another version (delete that folder to fetch it again)"
-  printf '%s\n' "$igor_version_out" | sed 's/^/      /' >&2
+igor_out=""; igor_code=1
+if printf '%s\n' "$auditor" | grep -qFx "igor-php version $IGOR_VERSION"; then
+  igor_out="$(dxi composer igor 2>&1)"; igor_code=$?
+fi
+if [ -z "$igor_out" ]; then
+  fail=1; warn "the pinned igor auditor (${IGOR_VERSION}) did not run"
+  printf '%s\n' "$auditor" | sed 's/^/      /' >&2
 elif printf '%s' "$igor_out" | grep -qiE 'not defined|no such|script .* is not'; then
   ok "igor not defined for '$COMP' (tolerated — no worker-safety surface)"
 elif [ "$igor_code" -eq 0 ] && ! printf '%s' "$igor_out" | grep -qiE 'mutation of state|KO \(Dangerous State\): *[1-9]'; then
