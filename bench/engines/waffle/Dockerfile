@@ -27,12 +27,13 @@
 # Runtime posture is otherwise identical to skeleton's shipped prod stage:
 # non-root user, opcache preload, validate_timestamps=0 (via jit-bench.ini).
 # =============================================================================
-ARG FRANKEN_VERSION='1.13.6'
-ARG PHP_VERSION='8'
+ARG FRANKEN_VERSION='1.14.3'
+# 8.5, never `8`: since FrankenPHP 1.14.0 the `php8` tag is PHP 8.6, and v1 stays on 8.5.
+ARG PHP_VERSION='8.5'
 ARG OS='trixie'
 # The base image's digest, the skeleton's: change it WITH FRANKEN_VERSION, since
 # Docker resolves `tag@digest` by the digest alone (scripts/images-pin.py --verify).
-ARG FRANKEN_DIGEST='@sha256:16459935c294791b28d6895cc4b155b99c0bdbb61c7cacc63ac96785db12ca57'
+ARG FRANKEN_DIGEST='@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb'
 
 # -----------------------------------------------------------------------------
 # Stage 1: Base — mirrors skeleton/docker/Dockerfile's `base` stage exactly.

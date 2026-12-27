@@ -6,13 +6,13 @@
 # constant).
 #
 # Base tag matches skeleton/docker/Dockerfile exactly (engine A parity):
-# FrankenPHP 1.13.2 / PHP 8.5 / trixie.
+# FrankenPHP 1.14.3 / PHP 8.5 / trixie (the php8.5 tag: since 1.14.0, php8 is PHP 8.6).
 #
 # Build context = bench/ root:
 #   docker build -f engines/symfony-worker/Dockerfile -t bench-engine-c .
 # Prerequisite: scripts/bootstrap-symfony.sh has generated engines/symfony-app/.
 # =============================================================================
-FROM dunglas/frankenphp:1.13.6-php8-trixie@sha256:16459935c294791b28d6895cc4b155b99c0bdbb61c7cacc63ac96785db12ca57
+FROM dunglas/frankenphp:1.14.3-php8.5-trixie@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb
 
 # `intl` deliberately omitted — see the rationale in engines/symfony-fpm/Dockerfile:
 # unused by every bench workload, slowest build step, not on any hot path. Engine B

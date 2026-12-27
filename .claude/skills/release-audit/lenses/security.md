@@ -268,8 +268,12 @@ Caddy 2.11.7 and Redis 7.4.10 on that date)
   - Phar: CVE-2026-128090 (a signature bypass); DOM and SOAP fixes; FPM and CGI fixes do not apply here.
   - Upgrade, and restart every worker.
 - **FrankenPHP:** 1.13.2 lacks the security fixes of 1.13.3 (2026-10-21), 1.13.4 (2026-10-26) and 1.13.5
-  (2026-11-05); **1.13.6** (2026-11-19) bundles PHP 8.5.13 and Caddy 2.11.9. Worker-mode state across requests
-  (lens W1):
+  (2026-11-05); 1.13.6 (2026-11-19) bundles PHP 8.5.13 and Caddy 2.11.9. It lacks those of 1.14.1 (2026-12-03),
+  1.14.2 (2026-12-17) and **1.14.3** (2026-12-24, PHP 8.5.14 in its `php8.5` image; `php8` is PHP 8.6 since 1.14.0).
+  Worker-mode state across requests (lens W1):
+  - GHSA-75j9-f38w-7vc9: a request refused for its body size re-runs the previous request's post-handler code;
+  - GHSA-6ch7-hcgm-ch56: the `SID` constant keeps a previous request's session ID;
+  - GHSA-hcv2-j2xv-j358: a body leaks when `php://input` is closed after its request ended;
   - GHSA-8qcf-v46r-g2mc: code of a previous request runs while the next client's output is active;
   - GHSA-8386-64gm-3m8q: per-request environment variables leak into later requests;
   - GHSA-pmvg-8483-mw84: `http_get_last_response_headers()` leaks upstream headers across requests;
