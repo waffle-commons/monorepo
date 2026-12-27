@@ -67,7 +67,7 @@ import {
   SIGN_TOKEN_DIR,
   verdictOf,
 } from './guard'
-import type { GuardContext } from './guard'
+import type { GuardContext, NotesRepo } from './guard'
 import {
   backgrounded,
   dropped,
@@ -291,6 +291,21 @@ async function realPathsFor($: EngineInterface, command: string, root: string): 
 }
 
 /**
+ * The notes repository a command may push (the `notesRepo` option): where it really is, and its git
+ * configuration in every scope, read fresh for each command. None for a subagent: only the main loop,
+ * which the person talks to, pushes it.
+ */
+async function notesRepoFor($: EngineInterface, command: string, root: string, home: string | undefined, agentId: string | undefined): Promise<NotesRepo | undefined> {
+  const asked = local.options.notesRepo
+  if (asked === '' || agentId !== undefined || !/\bpush\b/.test(command)) return undefined
+  if (asked.startsWith('~') && home === undefined) return undefined
+  const folder = asked.startsWith('~') ? `${home}${asked.slice(1)}` : asked
+  const path = (await textOf($, ['/bin/sh', '-c', 'cd -- "$1" && pwd -P', 'sh', folder], root, 5_000))?.trim()
+  if (path === undefined || !path.startsWith('/')) return undefined
+  return { path, config: await textOf($, ['git', '-C', path, 'config', '--list', '-z'], root, 5_000) }
+}
+
+/**
  * What each folder or file a command's file-walking searches start from is on the host, and where it
  * really is (links followed): a search may take a file outside the umbrella, never a folder, and a
  * link that leaves the umbrella counts as outside. A path not looked up, or not there, is unknown.
@@ -326,6 +341,7 @@ async function bashVerdictOf($: EngineInterface, command: string, root: string, 
   const gitReal = await realPathsFor($, command, root).catch(() => () => undefined)
   const search = await searchPathsFor($, command, root, context.home).catch(() => ({ kindOf: () => undefined, realOf: () => undefined }))
   const realPathOf = (path: string) => gitReal(path) ?? search.realOf(path)
+  const notesRepo = await notesRepoFor($, command, root, context.home, agentId).catch(ignoreFailure)
   return verdictOf(command, 0, false, local.options.guard === 'strict', local.options.releaseTag, {
     ...context,
     ...agentContextOf(agentId, type, root),
@@ -333,6 +349,7 @@ async function bashVerdictOf($: EngineInterface, command: string, root: string, 
     umbrellaBranch,
     realPathOf,
     pathKindOf: search.kindOf,
+    notesRepo,
   })
 }
 

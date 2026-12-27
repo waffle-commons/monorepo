@@ -25,6 +25,8 @@ export type CockpitOptions = {
   backupWarnHours: number
   /** The one release tag (`0.1.0-beta7`, no `v`) Claude may push and release by name; empty refuses them all. */
   releaseTag: string
+  /** The one repository outside the umbrella Claude may push, by its full path (a notes vault); empty refuses them all. */
+  notesRepo: string
 }
 
 export const DEFAULTS: CockpitOptions = {
@@ -37,10 +39,18 @@ export const DEFAULTS: CockpitOptions = {
   secretScan: true,
   backupWarnHours: 24,
   releaseTag: '',
+  notesRepo: '',
 }
 
 /** A release tag as the wave's tag gate accepts it: no `v` prefix. */
 const RELEASE_TAG = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/
+
+/** A folder's full path (`/…` or `~/…`), a trailing `/` taken off; any other form (relative, `..`, `//`) counts as unset. */
+function folderOf(value: unknown): string {
+  if (typeof value !== 'string' || !/^~?\/[^/]/.test(value)) return ''
+  const path = value.replace(/\/$/, '')
+  return path.split('/').slice(1).some(part => part === '' || part === '.' || part === '..') ? '' : path
+}
 
 function numberOf(value: unknown, fallback: number, min: number, max: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : fallback
@@ -63,5 +73,6 @@ export function optionsOf(raw: PluginOptions | undefined): CockpitOptions {
     secretScan: typeof get('secretScan') === 'boolean' ? get('secretScan') === true : DEFAULTS.secretScan,
     backupWarnHours: numberOf(get('backupWarnHours'), DEFAULTS.backupWarnHours, 1, 24 * 30),
     releaseTag: typeof tag === 'string' && RELEASE_TAG.test(tag) ? tag : DEFAULTS.releaseTag,
+    notesRepo: folderOf(get('notesRepo')),
   }
 }

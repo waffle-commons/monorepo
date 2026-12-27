@@ -89,6 +89,10 @@ export type Answers = {
   auditStatus?: string
   /** File contents by absolute path, for `fs.read`; every other file reads '0.9.7\n'. Mutable, so a mock can change one. */
   files?: Record<string, string>
+  /** Where a folder really is (`pwd -P`), by its path as written; any other folder is where it says. */
+  realPaths?: Record<string, string>
+  /** What `git -C <folder> config --list -z` prints, by folder; empty when absent. */
+  gitConfig?: Record<string, string>
 }
 
 /** The size of every file `fs.read` answers ('0.9.7\n'), as the container reports it once in sync. */
@@ -100,7 +104,8 @@ function stdoutOf(argv: readonly string[], answers: Answers): string {
   if (line.includes('list-components.sh')) return answers.components ?? 'contracts\nsecurity\nhttp\n'
   // The tracked composer.json is the working one; a git -C folder is where it says.
   if (argv[0] === 'git' && argv[3] === 'show' && argv[4] === 'HEAD:./composer.json') return answers.files?.[`${argv[2] ?? ''}/composer.json`] ?? ''
-  if (argv[0] === '/bin/sh' && line.includes('pwd -P')) return `${argv[4] ?? ''}\n`
+  if (argv[0] === '/bin/sh' && line.includes('pwd -P')) return `${answers.realPaths?.[argv[4] ?? ''] ?? argv[4] ?? ''}\n`
+  if (argv[0] === 'git' && argv[3] === 'config') return answers.gitConfig?.[argv[2] ?? ''] ?? ''
   if (line.includes('local-only.sh')) return 'local-only 91\nbackup-age-s 7200\n'
   if (argv.includes('vendor/bin/mago')) return answers.mago ?? ' INFO No issues found.\n'
   if (argv[0]?.endsWith('/bin/wfl') && argv[1] === 'dod') return answers.dod ?? ''

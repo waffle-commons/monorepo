@@ -443,6 +443,14 @@ export type GuardContext = {
   allowList?: AgentAllowList
   /** Why an agent may not read a path, absolute (a blind verifier's run files), or undefined. Undefined: no read scope. */
   readScope?: (path: string) => string | undefined
+  /** The one repository outside the umbrella the person lets Claude push (the `notesRepo` option); undefined: none, or an agent runs the line. */
+  notesRepo?: NotesRepo
+}
+
+/** The notes repository: where it really is, and its settings as `git config --list -z` prints them (undefined when git could not read them). */
+export type NotesRepo = {
+  path: string
+  config: string | undefined
 }
 
 /** The commands an agent held to an allow-list may run beyond the read-only ones every such agent has. */
@@ -4195,10 +4203,52 @@ function stdinMakeOf(name: string, args: string[]): string | undefined {
   return fromStdin ? '`make -f -` runs the recipes of a makefile it reads from standard input, which the guard cannot read: write the makefile and run it by name, or run the commands directly.' : undefined
 }
 
+/** The `git push` options that change neither what a push sends nor where it goes. */
+const PLAIN_PUSH_OPTIONS = new Set(['-q', '--quiet', '-v', '--verbose', '-n', '--dry-run', '--porcelain', '--progress', '--no-progress'])
+
+/** The git settings that say where a push goes: a remote's URLs, the remote a branch pushes to, a rewritten URL. */
+const PUSH_DESTINATION_KEY = /^(remote\.(.+\.(url|pushurl)|pushdefault)|branch\..+\.(remote|pushremote)|url\..+\.(insteadof|pushinsteadof))$/i
+
+/**
+ * The first setting that makes a plain push send more than the current branch (a push refspec, a
+ * mirror, tags, every matching branch, the submodules), or send it to a waffle-commons repository or
+ * through a program (`ext::`), or undefined. `config` is what `git config --list -z` prints.
+ */
+function pushSettingOf(config: string): string | undefined {
+  for (const entry of config.split('\0')) {
+    const at = entry.indexOf('\n')
+    const key = at === -1 ? entry : entry.slice(0, at)
+    const value = at === -1 ? 'true' : entry.slice(at + 1)
+    const isOn = !/^(false|no|off|0|)$/i.test(value)
+    if (TAG_PUSH_KEY.test(key) && isOn) return key
+    if (/^push\.default$/i.test(key) && !/^(simple|current|upstream|tracking|nothing)$/.test(value)) return key
+    if (/^push\.recursesubmodules$/i.test(key) && isOn && value !== 'check') return key
+    if (PUSH_DESTINATION_KEY.test(key) && /waffle-commons|(^|\n|\.)ext::/i.test(`${key}\n${value}`)) return key
+  }
+  return undefined
+}
+
+/**
+ * Why a push of the notes repository (the `notesRepo` option) is refused, or undefined: only a plain
+ * push goes (`git -C <path> push`: no remote, no ref, no option that changes what is sent or where),
+ * and only when the repository's own configuration adds nothing to it.
+ */
+function notesPushVerdictOf(sub: string, globals: string[], rest: string[], notes: NotesRepo): string | undefined {
+  const isPlain = sub === 'push' && globals.every((a, k) => a === '-C' || globals[k - 1] === '-C') && rest.every(a => PLAIN_PUSH_OPTIONS.has(a))
+  if (!isPlain) {
+    return `the notes repository (the cockpit's \`notesRepo\`) takes a plain push only, \`git -C ${shown(notes.path)} push\`: no remote, no ref, no tag, nothing forced or deleted (AGENTS.md §6). Ask the person for anything else.`
+  }
+  if (notes.config === undefined) return `the guard could not read the git configuration of \`${shown(notes.path)}\`, so it cannot tell what a plain push sends. Ask the person.`
+  const setting = pushSettingOf(notes.config)
+  if (setting === undefined) return undefined
+  return `\`${shown(setting)}\` in the git configuration of \`${shown(notes.path)}\` makes a plain push send more than the current branch, or send it to a waffle-commons repository (AGENTS.md §6). Ask the person.`
+}
+
 /**
  * Why a push is refused for the repository it runs in, or undefined: another git folder (`--git-dir`),
  * or a repository outside the umbrella, whose configuration (a push refspec, a mirror) the guard has
- * not read.
+ * not read. The person may name one, the `notesRepo` option: the guard reads its configuration, and
+ * lets a plain push through (`notesPushVerdictOf`).
  */
 function gitRepoVerdictOf(args: string[], ctx: Ctx): string | undefined {
   const sub = gitSubOf(args)
@@ -4206,12 +4256,14 @@ function gitRepoVerdictOf(args: string[], ctx: Ctx): string | undefined {
   const globals = args.slice(0, args.indexOf(sub))
   const gitDir = globals.find(a => a === '--git-dir' || a.startsWith('--git-dir='))
   const refuse = (what: string) =>
-    `\`${what}\` pushes from a repository outside the umbrella, whose configuration (a push refspec, a mirror, an alias) the guard has not read: a tag it sends fires the LIVE release wave (AGENTS.md §6). Push from the umbrella or one of its submodules. ${tagHintOf(ctx.releaseTag)}`
+    `\`${what}\` pushes from a repository outside the umbrella, whose configuration (a push refspec, a mirror, an alias) the guard has not read: a tag it sends fires the LIVE release wave (AGENTS.md §6). Push from the umbrella or one of its submodules; the person may name one notes repository in the cockpit's \`notesRepo\` option. ${tagHintOf(ctx.releaseTag)}`
   if (gitDir !== undefined) return refuse(`git ${gitDir} ${sub}`)
   const root = ctx.guard.root
   if (root === undefined) return undefined
   const dir = gitFolderOf(globals, ctx)
   if (dir === undefined || holds(root, dir)) return undefined
+  const notes = ctx.guard.notesRepo
+  if (notes !== undefined && !ctx.isInContainer && dir === notes.path) return notesPushVerdictOf(sub, globals, args.slice(args.indexOf(sub) + 1), notes)
   return refuse(`git -C ${shown(dir)} ${sub}`)
 }
 
