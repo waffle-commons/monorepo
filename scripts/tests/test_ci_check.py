@@ -174,6 +174,9 @@ class IgorRunnerTest(unittest.TestCase):
         self.repository('cache', self.runner, 'vendor/bin/igor-php .')
         self.assertIn("cache/composer.json: scripts.igor is 'vendor/bin/igor-php .'", self.problems())
 
+    def test_the_gateway_runs_the_pinned_auditor_like_the_other_applications(self) -> None:
+        self.assertEqual(ci_check.IGOR_APPS, ('skeleton', 'workspace', 'academy/sandbox', ci_check.GATEWAY))
+
     def test_a_runner_with_another_sum_or_version_is_reported(self) -> None:
         pinned = re.search(r"sha256='([0-9a-f]{64})'", self.runner)
         assert pinned is not None

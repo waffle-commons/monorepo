@@ -30,9 +30,9 @@ and, for the umbrella:
   igor hash   ... and that hash equals the linux_amd64 one of `.igor-sha256` at the umbrella root
   igor runner scripts/igor-pinned.sh pins the release of `.igor-version` with the sums of `.igor-sha256`
               (one per supported platform). Every library and component-template carry the same file,
-              skeleton, workspace and academy/sandbox the same commands with French comments and
-              messages, and `composer igor` runs that copy, never vendor/bin/igor-php, which downloads
-              the auditor unchecked
+              skeleton, workspace, academy/sandbox and the gateway (when its checkout is there) the same
+              commands with French comments and messages, and `composer igor` runs that copy, never
+              vendor/bin/igor-php, which downloads the auditor unchecked
   composer    every setup-php `tools:` names Composer as `composer:X.Y.Z@sha256:<hash>`, one value
               in every workflow (setup-php checks the download only when the hash is given)
   codecov     codecov-action runs a fixed CLI release (`version: vX.Y.Z`), not `latest`
@@ -243,6 +243,8 @@ def igor_problems(root, libraries, apps):
 
 
 GATEWAY = "contributions/ecoshield-gateway"
+# The template applications, whose igor runner speaks French; the gateway is one when its checkout is there.
+IGOR_APPS = ("skeleton", "workspace", "academy/sandbox", GATEWAY)
 # GW-09: the gateway runs the framework's stack, so it pins these images as the skeleton does.
 STACK_IMAGES = (("FrankenPHP", "dunglas/frankenphp"), ("Composer", "composer"),
                 ("Redis", "redis"), ("PostgreSQL", "postgres"))
@@ -430,7 +432,7 @@ def main(argv):
     if igor_hashes and igor_hashes != {igor_archives.get("linux_amd64")}:
         problems.append(("workflows", "igor hash", "IGOR_SHA256_LINUX_AMD64 differs from .igor-sha256's linux_amd64 line"))
     problems += igor_problems(ROOT, [TEMPLATE] + libraries,
-                              [r for r in ("skeleton", "workspace", "academy/sandbox") if exists(f"{r}/composer.json")])
+                              [r for r in IGOR_APPS if exists(f"{r}/composer.json")])
 
     # Composer and the Codecov CLI are fixed releases; images run by digest wherever they appear.
     COMPOSER = re.compile(r"composer:(\d+\.\d+\.\d+)@sha256:([0-9a-f]{64})")
