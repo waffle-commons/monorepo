@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 os.chdir(ROOT)
@@ -283,15 +284,21 @@ import pin_check  # noqa: E402  (scripts/mcp/pin_check.py)
 for problem in pin_check.check():
     err('scripts/mcp/postgres', problem)
 
-# --- script tests -------------------------------------------------------------------
+# --- script tests: one process per file, side by side ---------------------------------
 if os.path.isdir('scripts/tests'):
-    run = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts/tests'],
-                         capture_output=True, text=True)
-    tail = [l for l in (run.stdout + run.stderr).strip().splitlines() if l.strip()]
-    if run.returncode != 0:
-        err('scripts/tests', ' / '.join(tail[-3:]) or f'exit {run.returncode}')
-    else:
-        notes.append('script tests: ' + next((l for l in reversed(tail) if l.startswith('Ran ')), 'ok'))
+    def run_tests(name):
+        return name, subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts/tests', '-p', name],
+                                    capture_output=True, text=True)
+
+    files = sorted(f for f in os.listdir('scripts/tests') if f.startswith('test_') and f.endswith('.py'))
+    ran = 0
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for name, run in pool.map(run_tests, files):
+            tail = [l for l in (run.stdout + run.stderr).strip().splitlines() if l.strip()]
+            if run.returncode != 0:
+                err(f'scripts/tests/{name}', ' / '.join(tail[-3:]) or f'exit {run.returncode}')
+            ran += sum(int(l.split()[1]) for l in tail if l.startswith('Ran '))
+    notes.append(f'script tests: {ran} in {len(files)} files')
 
 # --- claude CLI ---------------------------------------------------------------------
 if '--no-claude' not in sys.argv:
