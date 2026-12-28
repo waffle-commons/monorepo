@@ -29,6 +29,8 @@ const RATE = parseInt(__ENV.RATE || '300', 10);
 const DURATION = __ENV.DURATION || '72h';
 const RUN_ID = __ENV.RUN_ID || new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 const RESULTS = __ENV.RESULTS || 'results';
+// Virtual users k6 may add when answers slow down: two seconds of the rate for a soak, one for a ladder's step.
+const MAX_VUS = parseInt(__ENV.MAX_VUS || String(RATE * 2), 10);
 
 // 20 slots == 100 %, interleaved so every half already approximates the mix.
 const PATTERN = [
@@ -63,8 +65,8 @@ export const options = {
       rate: RATE,
       timeUnit: '1s',
       duration: DURATION,
-      preAllocatedVUs: Math.max(20, Math.ceil(RATE / 2)),
-      maxVUs: RATE * 2,
+      preAllocatedVUs: Math.min(MAX_VUS, Math.max(20, Math.ceil(RATE / 2))),
+      maxVUs: MAX_VUS,
       gracefulStop: '30s',
     },
   },

@@ -4,12 +4,14 @@
 Every run of the umbrella rig, the soak harness and the SPK-01 gate writes exactly one record, before its
 measured window starts, so that an aborted run keeps its record too:
 
-    host-record.py --out <file> --run-id <id> [--container <id>]... [--knob NAME=VALUE]...
+    host-record.py --out <file>|- --run-id <id> [--container <id>]... [--knob NAME=VALUE]...
                    [--env-keep NAME]... [--umbrella <root>] [--extra <json file>]
 
 What it records: the host (OS, CPU model, cores, RAM, kernel), Docker (`docker info`), each container
-(`docker inspect`: image, image id, CPU and memory limits, cpuset, and only the environment names given with
---env-keep, since an environment also holds fixture secrets), the umbrella's provenance and the knobs.
+(`docker inspect`: image, image id, the commits its image was built from, CPU and memory limits, cpuset, and only
+the environment names given with --env-keep, since an environment also holds fixture secrets), the umbrella's
+provenance and the knobs. `--out -` prints the record: the soak harness runs this script on a client VM over SSH
+and keeps the record on the generator (bench/soak/soak.py).
 
 Provenance comes from git when the umbrella is a checkout, else from the clean export's EXPORT-MANIFEST.json
 (bench/scripts/clean-export.py): a run on a measurement VM builds from an export with no .git, and its record
@@ -32,6 +34,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 MANIFEST = 'EXPORT-MANIFEST.json'
+# Set by bench/scripts/workspace-image.sh and the gateway's bin/export-image.sh: the commits behind an image.
+COMMIT_LABELS = ('io.waffle-commons.umbrella', 'org.opencontainers.image.revision')
 
 
 def run(cmd: list[str]) -> tuple[int, str, str]:
@@ -109,11 +113,13 @@ def container_facts(cid: str, keep: list[str]) -> dict[str, object]:
     config = inspected.get('Config') or {}
     host = inspected.get('HostConfig') or {}
     env = dict(e.split('=', 1) for e in config.get('Env') or [] if '=' in e)
+    labels = config.get('Labels') or {}
     return {
         'id': cid,
         'name': (inspected.get('Name') or '').lstrip('/'),
         'image': config.get('Image'),
         'image_id': inspected.get('Image'),
+        'built_from': {name: labels[name] for name in COMMIT_LABELS if name in labels},
         'cpus': (host.get('NanoCpus') or 0) / 1e9,
         'cpuset': host.get('CpusetCpus') or '',
         'memory_limit_bytes': host.get('Memory') or 0,
@@ -170,7 +176,7 @@ def write_once(path: Path, record: dict[str, object]) -> None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--out', required=True)
+    parser.add_argument('--out', required=True, help='a new file, or - for the standard output')
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--container', action='append', default=[])
     parser.add_argument('--knob', action='append', default=[])
@@ -178,6 +184,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument('--umbrella', default=str(Path(__file__).resolve().parents[2]))
     parser.add_argument('--extra')
     args = parser.parse_args(argv)
+    if args.out == '-':
+        json.dump(build(args), sys.stdout, indent=2)
+        print()
+        return 0
     out = Path(args.out)
     if out.exists():
         print(f'error: {out} exists: a record is never overwritten', file=sys.stderr)

@@ -1,7 +1,11 @@
-"""Tests for bench/soak/soak.py, the 72 h soak harness ([STAB-01], plan 4.3).
+"""Tests for bench/soak/soak.py, the endurance harness ([STAB-01], plan 4.3), and the machine it drives.
 
-  * prepare: a run directory of its own (never an existing one), private env files with fresh secrets, the
-    record with MAX_REQUESTS above the run's total, nothing left behind when the image is missing;
+  * prepare: a run directory of its own (never an existing one), its own copy of the stack, private env files with
+    fresh secrets, the record with MAX_REQUESTS above the run's total, nothing left behind when the image is missing,
+    and every argument that would spoil a run refused before anything is written;
+  * a client VM: each command quoted into one SSH command, the shared connection opened once, the run sent to a new
+    directory and its secrets removed at the end;
+  * the faults: planned at their time in a process of their own, one at a time, the full pool lifted whatever happens;
   * what the containers report: docker stats and compose ps (both output forms), the Prometheus text of
     /waffle-metrics and of Caddy (FrankenPHP's restart and crash counters absent until they count), /proc;
   * the log classes: the benign boot lines apart, errors, warnings and orphaned connections;
@@ -22,10 +26,14 @@ import importlib.util
 import io
 import json
 import os
+import re
+import shlex
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -44,6 +52,10 @@ def load_module():
 
 
 soak = load_module()
+soak_host = sys.modules['soak_host']
+
+SUBJECT = soak.soak_subject.load(soak.DEFAULT_SUBJECT)
+SERVICES = tuple(SUBJECT['services'])
 
 T0 = datetime(2026, 12, 23, 10, 0, tzinfo=timezone.utc)
 
@@ -53,7 +65,7 @@ def at(minutes: float) -> datetime:
 
 
 class FakeDocker:
-    """Answers the harness's docker commands from a table; records every command."""
+    """Answers the harness's docker commands from a table, those sent through SSH included; records every command."""
 
     def __init__(self, ps=None, stats='', execs=None, logs=None, fail=(), restarts=None):
         self.ps = ps if ps is not None else []
@@ -64,8 +76,22 @@ class FakeDocker:
         self.fail = set(fail)
         self.commands: list[list[str]] = []
 
+    @staticmethod
+    def service(container):
+        return re.sub(r'^soak-unit-(.+)-1$', r'\1', container)
+
+    def sent(self):
+        """Every command as the machine that runs the stack received it."""
+        return [shlex.split(cmd[-1]) if cmd[0] == 'ssh' else cmd for cmd in self.commands]
+
     def __call__(self, cmd, timeout=60):
         self.commands.append(cmd)
+        cmd = shlex.split(cmd[-1]) if cmd[0] == 'ssh' else cmd
+        if cmd[:2] == ['docker', 'exec']:
+            answer = self.execs.get(self.service(cmd[4]), (0, '', ''))
+            return answer(cmd[5:]) if callable(answer) else answer
+        if cmd[:2] == ['docker', 'logs']:
+            return 0, self.logs.get(self.service(cmd[-1]), ''), ''
         if cmd[:3] == ['docker', 'image', 'inspect']:
             return (0, 'sha256:abc\n', '') if 'image' not in self.fail else (1, '', 'No such image')
         if cmd[:2] == ['docker', 'stats']:
@@ -79,19 +105,15 @@ class FakeDocker:
                 return 1, '', f'{verb} failed'
             if verb == 'ps':
                 return 0, '\n'.join(json.dumps(item) for item in self.ps), ''
-            if verb == 'exec':
-                service = args[args.index('root') + 1] if '-u' in args else args[2]
-                return self.execs.get(service, (0, '', ''))
-            if verb == 'logs':
-                return 0, self.logs.get(args[-1], ''), ''
             return 0, '', ''
         return 0, '', ''
 
 
 def prepare_args(run_dir: Path, **overrides) -> argparse.Namespace:
-    values = dict(run_dir=str(run_dir), run_id=None, image='waffle-workspace:prod', app_cpus='0-5', data_cpus='6-7',
-                  lb_cpus='8', k6_cpus='9-11', rate=300, queue_rate=10, workers=4, tracker='on', bind='127.0.0.1',
-                  port=18094, leak_alert=1.0, shakedown=False)
+    values = dict(run_dir=str(run_dir), run_id=None, subject=str(soak.DEFAULT_SUBJECT), image=['waffle-workspace:prod'],
+                  client=None, client_dir=None, app_cpus='0-5', data_cpus='6-7', lb_cpus='8', k6_cpus='9-11',
+                  rate=None, half_of=None, queue_rate=None, workers=None, tracker=None, bind=None, port=18094,
+                  leak_alert=1.0, shakedown=False, ladder=False, faults=None, hold=120, ember='60s', set=[])
     values.update({name: None for name in soak.PROFILES['soak']})
     values.update(overrides)
     return argparse.Namespace(**values)
@@ -138,17 +160,24 @@ class PrepareTest(unittest.TestCase):
         for name in ('app.env', 'db.env', 'stack.env'):
             self.assertEqual(0o600, stat.S_IMODE((env / name).stat().st_mode), name)
         app = soak.read_env(env / 'app.env')
-        self.assertEqual(app['DB_PASSWORD'], soak.read_env(env / 'db.env')['POSTGRES_PASSWORD'])
-        secrets = [app[name] for name in soak.SECRET_NAMES]
+        database = soak.read_env(env / 'db.env')
+        self.assertEqual(app['DB_PASSWORD'], database['SOAK_DB_PASSWORD'])
+        self.assertNotEqual(app['DB_PASSWORD'], database['POSTGRES_PASSWORD'])
+        secrets = [app[name] for name in SUBJECT['secrets']]
         self.assertEqual(len(secrets), len(set(secrets)))
         self.assertTrue(all(len(value) == 64 and int(value, 16) >= 0 for value in secrets))
         stack = soak.read_env(env / 'stack.env')
         self.assertEqual('soak-stab01-a', stack['SOAK_PROJECT'])
         self.assertEqual(str(env / 'app.env'), stack['SOAK_APP_ENV_FILE'])
         self.assertEqual('1', stack['WAFFLE_CONNECTION_TRACKER'])
+        # The run's own copy of the stack, which the containers' users can read.
+        self.assertEqual((soak.HERE / SUBJECT['compose']).read_text(), (run_dir / 'stack' / SUBJECT['compose']).read_text())
+        for name in SUBJECT['files']:
+            self.assertTrue((run_dir / 'stack' / name).stat().st_mode & stat.S_IROTH, name)
 
         run = json.loads((run_dir / 'run.json').read_text())
-        self.assertEqual('sha256:abc', run['image_id'])
+        self.assertEqual({'WORKSPACE_IMAGE': {'reference': 'waffle-workspace:prod', 'id': 'sha256:abc'}}, run['images'])
+        self.assertEqual(['upstream', 'redis', 'db', 'rolling'], [planned['fault'] for planned in run['faults']])
         self.assertEqual(259200, run['timing_s']['duration'])
         self.assertEqual(soak.max_requests(300, 259200 + 600), run['max_requests']['value'])
         self.assertEqual(str(run['max_requests']['value']), stack['MAX_REQUESTS'])
@@ -181,6 +210,86 @@ class PrepareTest(unittest.TestCase):
             with self.subTest(run_dir=run_dir.name), self.assertRaises(soak.UsageError):
                 soak.cmd_prepare(prepare_args(run_dir, run_id=run_id), FakeDocker())
 
+    def test_what_would_spoil_a_run_is_refused_before_anything_is_written(self):
+        (self.root / 'none.json').write_text(json.dumps({'rate': 900, 'confirmed': False}))
+        refused = {
+            'no worker': {'workers': 0},
+            'some CPU sets': {'data_cpus': None},
+            'every interface': {'bind': '0.0.0.0'},
+            'a client without its address': {'client': 'ubuntu@client'},
+            'a variable nobody reads': {'set': ['WAFLE_AOT=0']},
+            'an image for a variable nobody reads': {'image': ['OTHER_IMAGE=x']},
+            'a fault nobody knows': {'faults': 'meteor@1h'},
+            'a fault after the end': {'faults': 'redis@80h'},
+            'a rolling restart that is not last': {'faults': 'rolling@1h,redis@2h'},
+            'a rate no ladder confirmed': {'half_of': str(self.root / 'none.json')},
+            'two rates': {'half_of': str(self.root / 'none.json'), 'rate': 5},
+            'two profiles': {'shakedown': True, 'ladder': True},
+        }
+        for name, overrides in refused.items():
+            run_dir = self.root / 'refused'
+            docker = FakeDocker()
+            with self.subTest(name=name), self.assertRaises(soak.UsageError):
+                soak.cmd_prepare(prepare_args(run_dir, **overrides), docker)
+            self.assertFalse(run_dir.exists(), name)
+
+    def test_the_rate_is_half_of_a_measured_breaking_point(self):
+        point = self.root / 'breaking-point.json'
+        point.write_text(json.dumps({'rate': 901, 'confirmed': True, 'limited_by': 'subject'}))
+        run_dir = self.root / 'half'
+        quiet(soak.cmd_prepare, prepare_args(run_dir, half_of=str(point)), FakeDocker())
+        run = json.loads((run_dir / 'run.json').read_text())
+        self.assertEqual(450, run['rate'])
+        self.assertEqual({'file': str(point), 'breaking_point': 901, 'limited_by': 'subject'}, run['half_of'])
+
+    def test_a_variable_of_the_compose_file_and_no_recorder(self):
+        run_dir = self.root / 'control'
+        quiet(soak.cmd_prepare, prepare_args(run_dir, set=['CADDY_SHUTDOWN_DELAY=0s', 'WAFFLE_AOT=0'], ember='off',
+                                             app_cpus=None, data_cpus=None, lb_cpus=None), FakeDocker())
+        stack = soak.read_env(run_dir / 'env' / 'stack.env')
+        self.assertEqual(('0s', '0'), (stack['CADDY_SHUTDOWN_DELAY'], stack['WAFFLE_AOT']))
+        self.assertEqual('', stack['APP_CPUS'])
+        run = json.loads((run_dir / 'run.json').read_text())
+        self.assertEqual({'CADDY_SHUTDOWN_DELAY': '0s', 'WAFFLE_AOT': '0'}, run['overrides'])
+        self.assertEqual({}, soak.Stack(run_dir, run, FakeDocker()).recorders)
+
+    def client_args(self, run_dir):
+        return prepare_args(run_dir, client='ubuntu@client', client_dir='/srv/soak runs/a', bind='10.0.0.7')
+
+    def test_the_subject_s_own_workers_unless_told_otherwise(self):
+        for name, given, expected in (('shipped', None, SUBJECT['workers']), ('told', 9, 9)):
+            with self.subTest(name=name):
+                run_dir = self.root / name
+                quiet(soak.cmd_prepare, prepare_args(run_dir, workers=given), FakeDocker())
+                self.assertEqual(expected, json.loads((run_dir / 'run.json').read_text())['workers'])
+                self.assertEqual(str(expected), soak.read_env(run_dir / 'env' / 'stack.env')['WORKER_COUNT'])
+
+    def test_a_client_vm_gets_the_run_in_a_directory_of_its_own(self):
+        docker = FakeDocker()
+        run_dir = self.root / 'remote'
+        with mock.patch.object(soak_host, 'quietly', lambda _command: 0):
+            quiet(soak.cmd_prepare, self.client_args(run_dir), docker)
+
+        sent = docker.sent()
+        self.assertEqual(['docker', 'image', 'inspect'], sent[0][:3])
+        self.assertIn('mkdir -m 700 -- \'/srv/soak runs/a\'', sent[1][-1])
+        self.assertEqual('rsync', docker.commands[2][0])
+        self.assertEqual([str(run_dir / 'env'), str(run_dir / 'stack'), 'ubuntu@client:/srv/soak runs/a/'],
+                         docker.commands[2][-3:])
+        stack = soak.read_env(run_dir / 'env' / 'stack.env')
+        self.assertEqual('/srv/soak runs/a/env/app.env', stack['SOAK_APP_ENV_FILE'])
+        self.assertEqual('10.0.0.7', stack['SOAK_BIND'])
+
+    def test_a_directory_that_exists_on_the_client_is_refused_and_nothing_stays_here(self):
+        def runner(cmd, timeout=60):
+            return (1, '', 'mkdir: File exists') if 'mkdir' in cmd[-1] else (0, 'sha256:abc', '')
+
+        run_dir = self.root / 'remote'
+        with mock.patch.object(soak_host, 'quietly', lambda _command: 0), \
+                self.assertRaisesRegex(OSError, 'a run is never overwritten'):
+            soak.cmd_prepare(self.client_args(run_dir), runner)
+        self.assertFalse(run_dir.exists())
+
     def test_the_shakedown_profile_and_an_override(self):
         run_dir = self.root / 'shake'
         quiet(soak.cmd_prepare, prepare_args(run_dir, shakedown=True, interval='30s', tracker='off'), FakeDocker())
@@ -189,6 +298,106 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(45 * 60, run['timing_s']['duration'])
         self.assertEqual(30, run['timing_s']['interval'])
         self.assertEqual('0', soak.read_env(run_dir / 'env' / 'stack.env')['WAFFLE_CONNECTION_TRACKER'])
+        # The rehearsal plays every fault the stack has, once.
+        self.assertEqual(sorted(SUBJECT['faults']), sorted(planned['fault'] for planned in run['faults']))
+
+
+class SubjectTest(unittest.TestCase):
+    """The shipped description, against the compose file it describes, and what a wrong one costs."""
+
+    def test_it_describes_its_compose_file(self):
+        text = (soak.HERE / SUBJECT['compose']).read_text()
+        body = text[text.index('\nservices:\n'):text.index('\nnetworks:\n')]
+        declared = set(re.findall(r'^  ([a-z0-9-]+):', body, re.M))
+        run_once = {stage['run'] for stage in SUBJECT['stages'] if 'run' in stage}
+        self.assertEqual(set(SERVICES) | run_once | set(SUBJECT['recorders']), declared)
+        for recorder, replica in SUBJECT['recorders'].items():
+            self.assertRegex(body, rf'(?s)\n  {recorder}:.*?network_mode: "service:{replica}"')
+        for variable in SUBJECT['images']:
+            self.assertIn('${' + variable, text)
+        for name in SUBJECT['files']:
+            self.assertIn(f'source: ./{name}', text)
+        self.assertIn(f'SOAK_DB_ROLE: {SUBJECT["database"]["role"]}', text)
+        self.assertIn(f'POSTGRES_USER: {SUBJECT["database"]["admin"]}', text)
+
+    def test_its_files_and_scenario_exist(self):
+        for source in (SUBJECT['compose'], SUBJECT['scenario'], *SUBJECT['files'].values()):
+            self.assertTrue((soak.HERE / source).is_file(), source)
+
+    def test_a_wrong_description_is_refused(self):
+        wrong = {
+            'an unknown key': {'colour': 'red'},
+            'an unknown probe': {'services': {**SUBJECT['services'], 'lb': 'telepathy'}},
+            'an unknown action': {'faults': {'x': {'action': 'meteor', 'services': [], 'scope': []}}},
+            'a service nobody declares': {'watched': ['app-9']},
+            'a service nothing starts': {'services': {**SUBJECT['services'], 'forgotten': 'state'}},
+            'a role that is no identifier': {'database': {**SUBJECT['database'], 'role': "x'; drop"}},
+            'no worker': {'workers': 0},
+            'a worker count in words': {'workers': '4'},
+        }
+        for name, change in wrong.items():
+            with self.subTest(name=name), self.assertRaises(soak.SubjectError):
+                soak.soak_subject.parse({**SUBJECT, **change})
+        with self.assertRaisesRegex(soak.SubjectError, 'missing keys'):
+            soak.soak_subject.parse({})
+
+
+class HostTest(unittest.TestCase):
+    """The client VM: what is sent, and that the shared connection is opened once."""
+
+    host = soak_host.Host('/srv/run', 'ubuntu@client')
+
+    def test_a_command_travels_as_one_quoted_string(self):
+        command = ['sh', '-c', 'echo "$HOME"; it\'s'], ['docker', 'ps']
+        for original in command:
+            sent = self.host.command(original)
+            self.assertEqual(('ssh', 'ubuntu@client'), (sent[0], sent[-2]))
+            self.assertEqual(original, shlex.split(sent[-1]))
+        self.assertEqual(['docker', 'ps'], soak_host.Host('/srv/run').command(['docker', 'ps']))
+
+    def test_the_shared_connection_is_opened_only_when_none_answers(self):
+        for answers, opened in ((0, 0), (255, 1)):
+            calls = []
+
+            def start(command):
+                calls.append(command)
+                return answers if 'check' in command else 0
+
+            with mock.patch.object(soak_host, 'quietly', start):
+                self.host.connect()
+            self.assertEqual(opened, sum('ControlMaster=yes' in command for command in calls))
+        with mock.patch.object(soak_host, 'quietly', lambda _command: self.fail('a local run opens no connection')):
+            soak_host.Host('/srv/run').connect()
+            soak_host.Host('/srv/run').disconnect()
+
+    def test_the_run_goes_there_and_comes_away_through_a_real_shell(self):
+        """A stand-in for ssh runs each command in this machine's shell: the quoting and rsync are the real ones."""
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            (root / 'bin').mkdir()
+            ssh = root / 'bin' / 'ssh'
+            # rsync's own command: the options, the host, then the words of the remote command.
+            ssh.write_text('#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do shift 2; done\nshift\nexec sh -c "$*"\n')
+            ssh.chmod(0o755)
+            run_dir = root / 'run'
+            (run_dir / 'env').mkdir(parents=True)
+            (run_dir / 'env' / 'app.env').write_text('A=1\n')
+            (run_dir / 'env' / 'app.env').chmod(0o600)
+            (run_dir / 'stack' / 'lb').mkdir(parents=True)
+            (run_dir / 'stack' / 'lb' / 'Caddyfile').write_text(':80\n')
+            host = soak_host.Host(str(root / 'client' / 'runs' / 'a'), 'ubuntu@client')
+            path = {'PATH': f'{root / "bin"}:{os.environ["PATH"]}'}
+            with mock.patch.dict(os.environ, path):
+                host.send(run_dir, ('env', 'stack'), soak.run_command)
+                there = Path(host.directory)
+                self.assertEqual('A=1\n', (there / 'env' / 'app.env').read_text())
+                self.assertEqual(0o600, stat.S_IMODE((there / 'env' / 'app.env').stat().st_mode))
+                self.assertEqual(0o700, stat.S_IMODE(there.stat().st_mode))
+                self.assertTrue((there / 'stack' / 'lb' / 'Caddyfile').is_file())
+                with self.assertRaisesRegex(OSError, 'never overwritten'):
+                    host.send(run_dir, ('env', 'stack'), soak.run_command)
+                self.assertEqual(0, host.forget(('env', 'stack'), soak.run_command))
+            self.assertFalse(there.exists())
 
 
 WAFFLE_METRICS = """# HELP waffle_memory_usage_bytes Current memory.
@@ -206,14 +415,23 @@ waffle_http_requests_total{method="GET",status="422"} 7
 CADDY_METRICS = """frankenphp_ready_workers{worker="/app/public/index.php"} 4
 frankenphp_total_workers{worker="/app/public/index.php"} 4
 frankenphp_worker_request_count{worker="/app/public/index.php"} 1343
+frankenphp_worker_queue_depth{worker="/app/public/index.php"} 3
+frankenphp_busy_workers{worker="/app/public/index.php"} 2
 frankenphp_opcache_restarts{reason="hash"} 0
 frankenphp_opcache_restarts{reason="oom"} 0
 """
+THREADS = json.dumps({'ThreadDebugStates': [
+    {'Name': 'Regular PHP Thread', 'MemoryUsage': 999},
+    {'Name': 'Worker PHP Thread - /app/public/index.php', 'MemoryUsage': 4_000_000},
+    {'Name': 'Worker PHP Thread - /app/public/index.php', 'MemoryUsage': 5_000_000},
+]}, indent=4)
+MACHINE = ('MemAvailable:    2048000 kB\ncpu  600 0 200 1000 100 0 50 50 0 0\n'
+           'overlay 53000000000 13000000000 40000000000 25% /\n')
 PROC = 'VmRSS:\t  81234 kB\nThreads:\t17\nfds: 42\n'
 
 
-def app_probe(waffle=WAFFLE_METRICS, caddy=CADDY_METRICS, proc=PROC) -> str:
-    return f'{waffle}@@caddy\n{caddy}@@proc\n{proc}'
+def app_probe(waffle=WAFFLE_METRICS, caddy=CADDY_METRICS, proc=PROC, threads=THREADS, machine=MACHINE) -> str:
+    return f'\n@@waffle\n{waffle}\n@@caddy\n{caddy}\n@@threads\n{threads}\n@@host\n{machine}\n@@proc\n{proc}'
 
 
 class ParsingTest(unittest.TestCase):
@@ -252,6 +470,23 @@ class ParsingTest(unittest.TestCase):
         self.assertEqual(81234 * 1024, row['rss_bytes'])
         self.assertEqual(17, row['threads'])
         self.assertEqual(42, row['fds'])
+        self.assertEqual((3, 2), (row['fp_queue'], row['fp_busy']))
+        quiet_queue = CADDY_METRICS.replace('frankenphp_worker_queue_depth{worker="/app/public/index.php"} 3\n', '')
+        self.assertEqual(0, soak.parse_app_probe(app_probe(caddy=quiet_queue))['fp_queue'])
+
+    def test_the_heap_of_every_worker_and_none_of_a_regular_thread(self):
+        row = soak.parse_app_probe(app_probe())
+        self.assertEqual((9_000_000, 5_000_000), (row['heap_sum'], row['heap_max']))
+        for broken in ('', '404 page not found', '{}', '{"ThreadDebugStates": []}'):
+            with self.subTest(broken=broken):
+                self.assertNotIn('heap_sum', soak.parse_app_probe(app_probe(threads=broken)))
+
+    def test_the_machine_under_the_container(self):
+        row = soak.parse_app_probe(app_probe())
+        self.assertEqual(2048000 * 1024, row['host_mem_avail'])
+        self.assertEqual(40000000000, row['host_disk_free'])
+        # user, system, softirq and steal; idle and iowait are not work.
+        self.assertEqual((900, 2000, 50), (row['host_cpu_busy'], row['host_cpu_total'], row['host_cpu_steal']))
 
     def test_restart_and_crash_counters_once_they_count(self):
         caddy = CADDY_METRICS + ('frankenphp_worker_restarts{worker="/app/public/index.php"} 2\n'
@@ -335,7 +570,9 @@ def make_run(root: Path, settle=600, recovery=120, interval=60) -> tuple[Path, d
     for name in ('k6', 'analysis', 'logs'):
         (run_dir / name).mkdir(parents=True)
     cfg = {
-        'run_id': 'unit', 'leak_alert_mb_per_hour': 1.0, 'rate': 300,
+        'run_id': 'unit', 'project': 'soak-unit', 'subject': SUBJECT, 'profile': 'soak', 'ember': 0, 'faults': [],
+        'hold_s': 5, 'workers': 4, 'cpus': {}, 'scenario': '/scenarios/soak.js', 'bind': '127.0.0.1', 'port': 18094,
+        'leak_alert_mb_per_hour': 1.0, 'rate': 300,
         'timing_s': {'duration': 7200, 'warmup': 60, 'rest': 60, 'interval': interval, 'settle': settle,
                      'recovery': recovery, 'analysis_every': 600, 'heartbeat_every': 3600},
     }
@@ -384,7 +621,8 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(90 - 4, fit['n'])
         self.assertEqual(soak.iso(at(100)), analysis['cut_at_rolling_restart'])
         self.assertEqual({'total': 2, 'outside_windows': 1}, analysis['counters']['app-1']['http_5xx'])
-        self.assertEqual({'total': 2, 'outside_windows': 1, 'outside_by_status': {'502': 1}},
+        self.assertEqual({'total': 2, 'outside_windows': 1, 'outside_by_status': {'502': 1},
+                          'by_fault': {'redis': {'fanout': {'503': 1}}}, 'unexpected': {'redis': {'fanout': 1}}},
                          analysis['k6_failures'])
         path = soak.write_analysis(self.run_dir, analysis)
         self.assertNotEqual(path, soak.write_analysis(self.run_dir, analysis))
@@ -520,14 +758,14 @@ class MonitorTest(unittest.TestCase):
         })
 
     def test_a_stopped_container_and_a_restarted_worker_alert(self):
-        states = {service: 'running' for service in soak.SERVICES}
+        states = {service: 'running' for service in SERVICES}
         monitor = self.monitor(self.docker(states))
         monitor.sample()
         self.assertEqual([], self.sent)
 
         states['worker'] = 'exited'
         restarted = CADDY_METRICS + 'frankenphp_worker_restarts{worker="/app/public/index.php"} 1\n'
-        monitor.runner = monitor.sampler.runner = self.docker(states, caddy=restarted)
+        monitor.stack.runner = self.docker(states, caddy=restarted)
         rows = monitor.sample()
 
         titles = [json.loads(request.data)['title'] for request in self.sent]
@@ -535,10 +773,10 @@ class MonitorTest(unittest.TestCase):
         self.assertIn('Soak: a app-1 worker restarted', titles)
         self.assertEqual(8, rows['postgres']['pg_clients'])
         self.assertEqual(9, rows['redis']['redis_clients'])
-        self.assertEqual(2 * len(soak.SERVICES), len(soak.read_csv(self.run_dir / 'samples.csv')))
+        self.assertEqual(2 * len(SERVICES), len(soak.read_csv(self.run_dir / 'samples.csv')))
 
     def test_a_5xx_seen_after_the_tail_but_grown_inside_it_is_a_reaction(self):
-        states = {service: 'running' for service in soak.SERVICES}
+        states = {service: 'running' for service in SERVICES}
         for minute, phase in ((20, 'start'), (21, 'end')):
             soak.append_jsonl(self.run_dir / 'chaos.jsonl', {'ts': soak.iso(at(minute)), 'fault': 'upstream',
                                                             'phase': phase})
@@ -550,14 +788,14 @@ class MonitorTest(unittest.TestCase):
         monitor = self.monitor(self.docker(states))
         self.clock[0] = at(22.5)
         monitor.sample()
-        monitor.runner = monitor.sampler.runner = self.docker(states, waffle=errors(5))
+        monitor.stack.runner = self.docker(states, waffle=errors(5))
         self.clock[0] = at(23.5)
         monitor.sample()
         self.assertEqual(0, monitor.findings['http_5xx'])
         self.assertEqual([], self.sent)
 
         # The same growth over an interval wholly after the tail: a finding.
-        monitor.runner = monitor.sampler.runner = self.docker(states, waffle=errors(9))
+        monitor.stack.runner = self.docker(states, waffle=errors(9))
         self.clock[0] = at(24.5)
         monitor.sample()
         self.assertEqual(1, monitor.findings['http_5xx'])
@@ -582,26 +820,57 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(['Soak: app-1 rss_mb is growing'], [json.loads(r.data)['title'] for r in self.sent])
 
     def test_the_worker_supervised_restart_is_part_of_the_redis_fault_only(self):
-        states = {service: 'running' for service in soak.SERVICES}
+        states = {service: 'running' for service in SERVICES}
         monitor = self.monitor(self.docker(states))
         monitor.sample()
-        monitor.runner = monitor.sampler.runner = self.docker(states, restarts={'worker': 1})
+        monitor.stack.runner = self.docker(states, restarts={'worker': 1})
         rows = monitor.sample()
         self.assertEqual(1, rows['worker']['restarts'])
         self.assertEqual(['Soak: worker was restarted'], [json.loads(r.data)['title'] for r in self.sent])
 
         soak.append_jsonl(self.run_dir / 'chaos.jsonl', {'ts': soak.iso(at(29)), 'fault': 'redis',
                                                         'phase': 'start'})
-        monitor.runner = monitor.sampler.runner = self.docker(states, restarts={'worker': 2})
+        monitor.stack.runner = self.docker(states, restarts={'worker': 2})
         monitor.alerts.last.clear()
         monitor.sample()
         self.assertEqual(1, len(self.sent))
         self.assertEqual('inside a chaos window', soak.read_jsonl(self.run_dir / 'alerts.jsonl')[-1]['held'])
 
+    def test_a_stopped_recorder_is_news_and_never_a_finding(self):
+        self.cfg['ember'] = 60
+        monitor = self.monitor(self.docker({service: 'running' for service in SERVICES} | {'ember-1': 'exited',
+                                                                                          'ember-2': 'running'}))
+        monitor.sample()
+        self.assertEqual([('Soak: ember-1 is exited', 'info')],
+                         [(json.loads(r.data)['title'], json.loads(r.data)['priority']) for r in self.sent])
+        self.assertEqual({}, {name: count for name, count in monitor.findings.items() if count})
+        self.assertNotIn('ember-1', {row['service'] for row in soak.read_csv(self.run_dir / 'samples.csv')})
+
+    def test_a_disk_that_fills_up_warns_before_it_ends_the_run(self):
+        full = MACHINE.replace('40000000000 25%', '4000000000 95%')
+        docker = self.docker({service: 'running' for service in SERVICES})
+        docker.execs['app-1'] = (0, app_probe(machine=full), '')
+        self.monitor(docker).sample()
+        self.assertEqual(['Soak: little disk left under the stack'], [json.loads(r.data)['title'] for r in self.sent])
+
+    def test_the_logs_of_a_client_that_does_not_answer_are_read_on_the_next_pass(self):
+        self.cfg['client'] = {'ssh': 'ubuntu@client', 'dir': '/srv/run'}
+        monitor = self.monitor(lambda cmd, timeout=60: (255, '', 'Connection timed out'))
+        monitor.log_since = at(29)
+        with self.assertRaisesRegex(OSError, 'Connection timed out'):
+            monitor.scan_logs()
+        self.assertEqual(at(29), monitor.log_since)
+        self.assertEqual([], soak.read_csv(self.run_dir / 'logs.csv'))
+
+    def test_two_soaks_on_one_phone_name_their_stack(self):
+        self.alerts.label = 'workspace'
+        self.alerts.notify('k', 'high', 'Soak: worker is exited', 'm')
+        self.assertEqual('[workspace] Soak: worker is exited', json.loads(self.sent[0].data)['title'])
+
     def test_the_faulted_service_is_held_inside_its_window(self):
         soak.append_jsonl(self.run_dir / 'chaos.jsonl', {'ts': soak.iso(at(29)), 'fault': 'upstream',
                                                         'phase': 'start'})
-        states = {service: 'running' for service in soak.SERVICES}
+        states = {service: 'running' for service in SERVICES}
         states['downstream'] = 'exited'
         self.monitor(self.docker(states)).sample()
         self.assertEqual([], self.sent)
@@ -631,6 +900,24 @@ class MonitorTest(unittest.TestCase):
         # The half-written last line is read on the next pass, once complete.
         self.assertEqual(len(log.read_bytes()) - 30, monitor.k6_offset)
 
+    def test_a_fault_that_fails_more_than_its_own_requests_is_a_finding(self):
+        soak.append_jsonl(self.run_dir / 'chaos.jsonl', {'ts': soak.iso(at(10)), 'fault': 'upstream', 'phase': 'start'})
+        soak.append_jsonl(self.run_dir / 'chaos.jsonl', {'ts': soak.iso(at(12)), 'fault': 'upstream', 'phase': 'end'})
+        (self.run_dir / 'k6' / 'load.log').write_text(''.join(
+            json.dumps({'level': 'warning', 'time': soak.iso(at(11)),
+                        'msg': json.dumps({'soak_failure': True, 'kind': kind, 'status': 503, 'error': 1503})}) + '\n'
+            for kind in ('fanout', 'home', 'home')
+        ))
+        monitor = self.monitor(FakeDocker())
+        monitor.scan_k6()
+
+        self.assertEqual({'k6_unexpected': 2}, {name: count for name, count in monitor.findings.items() if count})
+        self.assertEqual(['k6:reaction'], [json.loads(line)['key'] for line in
+                                          (self.run_dir / 'alerts.jsonl').read_text().splitlines()])
+        failures = soak.analyze_run(self.run_dir, self.cfg, at(13))['k6_failures']
+        self.assertEqual({'upstream': {'fanout': {'503': 1}, 'home': {'503': 2}}}, failures['by_fault'])
+        self.assertEqual({'upstream': {'home': 2}}, failures['unexpected'])
+
     def test_a_failure_stamped_the_second_a_window_opens_belongs_to_it(self):
         opened = at(30) + timedelta(milliseconds=335)
         soak.append_jsonl(self.run_dir / 'chaos.jsonl', {'ts': soak.iso(opened), 'fault': 'db', 'phase': 'start'})
@@ -647,7 +934,8 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(['db', ''], [row['fault'] for row in soak.read_csv(self.run_dir / 'k6-failures.csv')])
         self.assertEqual(1, monitor.findings['k6_failures'])
         analysis = soak.analyze_run(self.run_dir, self.cfg, at(31))
-        self.assertEqual({'total': 2, 'outside_windows': 1, 'outside_by_status': {'500': 1}}, analysis['k6_failures'])
+        self.assertEqual((2, 1, {'500': 1}), tuple(
+            analysis['k6_failures'][name] for name in ('total', 'outside_windows', 'outside_by_status')))
 
     def test_log_errors_and_orphans(self):
         logs = {
@@ -658,12 +946,74 @@ class MonitorTest(unittest.TestCase):
         monitor = self.monitor(FakeDocker(logs=logs))
         monitor.log_since = at(29)
         monitor.scan_logs()
+        # A line stamped by a client's clock slightly behind this one is not lost between two windows.
+        self.assertEqual(at(30) - soak.LOG_MARGIN, monitor.log_since)
 
         rows = {row['service']: row for row in soak.read_csv(self.run_dir / 'logs.csv')}
         self.assertEqual(('1', '1', '1'), (rows['app-1']['benign'], rows['app-1']['orphan'], rows['app-1']['error']))
         self.assertEqual({'orphan': 1, 'log_error': 1}, dict(monitor.findings))
         self.assertEqual(2, len(self.sent))
         self.assertEqual(2, len(soak.read_jsonl(self.run_dir / 'log-events.jsonl')))
+
+
+class FaultPlanTest(unittest.TestCase):
+    """The planned faults, on a fake clock: each at its time, one at a time, a broken one told at once."""
+
+    class Process:
+        def __init__(self):
+            self.code = None
+
+        def poll(self):
+            return self.code
+
+        def wait(self, timeout):
+            self.code = 0 if self.code is None else self.code
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run_dir = Path(self.tmp.name).resolve()
+        self.now = [100.0]
+        self.sent, self.started, self.findings = [], [], Counter()
+        alerts = soak.Alerts(soak.AlertConfig('json', 'https://hooks.example/x'), self.run_dir / 'alerts.jsonl',
+                             self.sent.append, lambda: self.now[0])
+
+        def start(_run_dir, fault):
+            self.started.append((fault, self.Process()))
+            return self.started[-1][1]
+
+        self.plan = soak.FaultPlan(self.run_dir, [{'fault': 'upstream', 'at_s': 60}, {'fault': 'redis', 'at_s': 90}],
+                                   alerts, self.findings, lambda: self.now[0], start)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tick(self, elapsed):
+        self.now[0] = 100.0 + elapsed
+        self.plan.tick()
+        return [fault for fault, _ in self.started]
+
+    def test_each_fault_starts_at_its_time_and_never_over_another(self):
+        self.assertEqual([], self.tick(59))
+        self.assertEqual(['upstream'], self.tick(60))
+        self.assertEqual(['upstream'], self.tick(95))
+        self.started[0][1].code = 0
+        self.assertEqual(['upstream', 'redis'], self.tick(96))
+        self.assertEqual(['fault-planned'] * 2, [e['event'] for e in soak.read_jsonl(self.run_dir / 'events.jsonl')])
+        self.assertEqual([], self.sent)
+
+    def test_a_fault_that_did_not_recover_is_critical(self):
+        self.tick(60)
+        self.started[0][1].code = 1
+        self.tick(61)
+        self.assertEqual(1, self.findings['faults'])
+        self.assertEqual('critical', json.loads(self.sent[0].data)['priority'])
+
+    def test_the_end_of_the_load_starts_nothing_and_waits_for_the_fault_in_progress(self):
+        self.tick(60)
+        self.now[0] = 100.0 + 95
+        self.plan.finish()
+        self.assertEqual(['upstream'], [fault for fault, _ in self.started])
+        self.assertIsNone(self.plan.current)
 
 
 class TickerTest(unittest.TestCase):
@@ -788,6 +1138,48 @@ class CommandsTest(unittest.TestCase):
         self.assertIsNotNone(window.end)
         self.assertFalse(soak.read_jsonl(self.run_dir / 'chaos.jsonl')[-1]['ok'])
 
+    def test_an_unknown_fault_is_refused(self):
+        with self.assertRaisesRegex(soak.UsageError, 'pool'):
+            self.chaos('meteor')
+
+    def test_a_restarted_replica_gets_its_recorder_back(self):
+        (self.run_dir / 'run.json').write_text(json.dumps({**self.cfg, 'ember': 60}))
+        docker = FakeDocker()
+        self.assertEqual(0, self.chaos('rolling', docker))
+        steps = [command[6:] for command in docker.commands if command[:2] == ['docker', 'compose']]
+        self.assertEqual([['stop', '-t', '35', 'app-1'], ['start', 'app-1'], ['restart', '-t', '5', 'ember-1'],
+                          ['stop', '-t', '35', 'app-2'], ['start', 'app-2'], ['restart', '-t', '5', 'ember-2']], steps)
+
+    def full_pool(self, answer):
+        statements = []
+
+        def psql(command):
+            statements.append(command[-1])
+            return answer(command[-1], statements)
+
+        return self.chaos('pool', FakeDocker(execs={'postgres': psql})), statements
+
+    def test_the_full_pool_leaves_one_connection_then_lifts_the_limit(self):
+        code, statements = self.full_pool(lambda _sql, _seen: (0, '8\n', ''))
+        self.assertEqual(0, code)
+        self.assertEqual(['alter role "waffle" connection limit 1', 'alter role "waffle" connection limit -1'],
+                         [s for s in statements if s.startswith('alter')])
+        self.assertTrue(statements[2].startswith('select count(pg_terminate_backend(pid))'))
+        self.assertIn('waffle', statements[2])
+
+    def test_the_limit_is_lifted_even_when_the_fault_fails_and_is_tried_again(self):
+        def answer(sql, seen):
+            if 'terminate' in sql:
+                return 1, '', 'server closed the connection'
+            if sql.endswith('limit -1') and sum(s.endswith('limit -1') for s in seen) < 3:
+                return 2, '', 'the database system is starting up'
+            return 0, '8', ''
+
+        code, statements = self.full_pool(answer)
+        self.assertEqual(1, code)
+        self.assertEqual(3, sum(s.endswith('limit -1') for s in statements))
+        self.assertIsNotNone(soak.chaos_windows(self.run_dir)[0].end)
+
     def test_no_fault_outside_the_load(self):
         soak.event(self.run_dir, 'load-ended')
         with self.assertRaises(soak.UsageError):
@@ -804,9 +1196,41 @@ class CommandsTest(unittest.TestCase):
         docker = FakeDocker()
         args = argparse.Namespace(run_dir=str(self.run_dir), keep=False)
         self.assertEqual(0, quiet(soak.cmd_down, args, docker, stream))
-        self.assertEqual(len(soak.SERVICES), len(written))
+        self.assertEqual(len(SERVICES), len(written))
         self.assertEqual('down', docker.commands[-1][6])
         self.assertTrue(soak.has_event(self.run_dir, 'down'))
+
+    def test_down_leaves_no_secret_on_the_client(self):
+        self.cfg['client'] = {'ssh': 'ubuntu@client', 'dir': '/srv/run'}
+        (self.run_dir / 'run.json').write_text(json.dumps(self.cfg))
+        docker = FakeDocker()
+        args = argparse.Namespace(run_dir=str(self.run_dir), keep=False)
+        with mock.patch.object(soak_host, 'quietly', lambda _command: 0):
+            self.assertEqual(0, quiet(soak.cmd_down, args, docker, lambda command, path: 0))
+        self.assertEqual('down', docker.sent()[-2][6])
+        self.assertEqual('rm -rf -- /srv/run/env /srv/run/stack && rmdir -- /srv/run', docker.sent()[-1][-1])
+
+    def test_a_ladder_and_a_soak_never_share_a_run(self):
+        args = argparse.Namespace(run_dir=str(self.run_dir), start=100, step='60s', no_alerts=True, alert_env='')
+        with self.assertRaisesRegex(soak.UsageError, 'prepare a run of its own'):
+            soak.cmd_ladder(args, FakeDocker())
+        (self.run_dir / 'run.json').write_text(json.dumps({**self.cfg, 'profile': 'ladder'}))
+        with self.assertRaisesRegex(soak.UsageError, 'soak.py ladder'):
+            soak.cmd_run(args, FakeDocker())
+
+    def test_a_client_whose_clock_is_off_is_refused(self):
+        self.cfg['client'] = {'ssh': 'ubuntu@client', 'dir': '/srv/run'}
+        for offset, refused in ((0.2, False), (3.0, True), (None, True)):
+            def runner(_cmd, timeout=60):
+                return (0, f'{soak.time.time() + offset}\n', '') if offset is not None else (127, '', 'no python3')
+
+            stack = soak.Stack(self.run_dir, self.cfg, runner)
+            with self.subTest(offset=offset):
+                if refused:
+                    with self.assertRaises(soak.UsageError):
+                        soak.check_clocks(stack)
+                else:
+                    self.assertAlmostEqual(offset, soak.check_clocks(stack), places=1)
 
     def test_down_keeps_the_stack_when_a_log_is_missing(self):
         docker = FakeDocker()
