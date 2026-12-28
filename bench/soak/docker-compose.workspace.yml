@@ -115,6 +115,10 @@ services:
 
   app-2:
     <<: *app
+    environment:
+      <<: *app-environment
+      # `--set WAFFLE_AOT_APP_2=0` runs this replica without the compiled code, for parity.py to compare the two.
+      WAFFLE_AOT: ${WAFFLE_AOT_APP_2:-${WAFFLE_AOT:-1}}
     stop_grace_period: 35s
 
   worker:
