@@ -173,7 +173,7 @@ ${C_DIM}DIAGNOSTICS / AGENT HELPERS${C_RST}
   changed               list the umbrella + submodules with uncommitted git changes (review/commit prep)
   sync:status [--fetch] read-only: branch, dirty, ahead/behind origin/main, gitlink match per repo
   ci:check              report CI / Dependabot / toolchain drift of every component against component-template
-  ci:runs [--failures] [repo…]  read-only, after a push: each repo's GitHub Actions runs on its local HEAD (PASS/FAIL/RUNNING/NONE); --failures adds the failed jobs' error lines
+  ci:runs [--pushed] [--failures] [repo…]  read-only, after a push: each repo's GitHub Actions runs on its local HEAD, or on its last pushed commit (PASS/FAIL/RUNNING/NONE); --failures adds the failed jobs' error lines
   bench:test [module…]  the measurement tools' own tests, bench/tests (soak, spk01, run_bench…); no Docker, no network
   boot-smoke <app>      boot a template app's kernel without HTTP (runs its Boot/Smoke test)
   drain-check [image]   SIGTERM the skeleton Caddyfile on a FrankenPHP image: in-flight drain, /readyz 503 during shutdown_delay (re-run on every FrankenPHP bump)

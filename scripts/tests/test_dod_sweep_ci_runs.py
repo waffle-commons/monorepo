@@ -33,7 +33,10 @@ case "$1 $2" in
     esac ;;
   "run view")
     case "$*" in
-      *--log-failed*) printf 'Tests\tRun PHPUnit\t2026-12-04T09:52:11.9133921Z Error: Class "Acme\\Missing" not found\n' ;;
+      *--log-failed*) printf 'Tests\tRun PHPUnit\t2026-12-04T09:52:11.9133921Z Error: Class "Acme\\Missing" not found\n'
+        printf 'Tests\tRun\t2026-12-04T09:52:12.9133921Z FAIL: test_a_thing (test_b.C)\n'
+        printf 'Tests\tRun\t2026-12-04T09:52:13.9133921Z ##[error]Invalid argument type for argument #1\n'
+        printf 'Tests\tRun\t2026-12-04T09:52:14.9133921Z ##[error]Process completed with exit code 1.\n' ;;
       *) printf 'Tests (PHP 8.5)\n' ;;
     esac ;;
 esac
@@ -145,6 +148,9 @@ class CiRunsTest(unittest.TestCase):
         done = self.report('--failures', 'lib')
         self.assertIn('run 7, failed jobs: Tests (PHP 8.5)', done.stdout)
         self.assertIn('Error: Class "Acme\\Missing" not found', done.stdout)
+        self.assertIn('FAIL: test_a_thing', done.stdout)
+        self.assertIn('##[error]Invalid argument type', done.stdout)
+        self.assertNotIn('Process completed', done.stdout)
         self.assertNotIn('umbrella', done.stdout)
 
     def test_a_head_without_a_run_is_reported(self) -> None:
@@ -152,6 +158,19 @@ class CiRunsTest(unittest.TestCase):
         done = self.report('lib')
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertRegex(done.stdout, r'lib\s+\w{7}\s+NONE\s+no run on this head')
+
+    def test_pushed_reads_the_last_push_while_newer_commits_wait(self) -> None:
+        lib, pushed = self.root / 'lib', self.heads['acme/lib']
+        git(lib, 'update-ref', 'refs/remotes/origin/pre-release/x', pushed)
+        git(lib, 'commit', '-q', '--allow-empty', '-m', 'not pushed yet')
+        self.assertRegex(self.report('lib').stdout, r'lib\s+\w{7}\s+NONE\s+1 commit\(s\) not pushed: --pushed reads the last push')
+
+        done = self.report('--pushed', 'lib')
+
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertRegex(done.stdout, rf'lib\s+{pushed[:7]}\s+FAIL\s+CI')
+        git(lib, 'update-ref', '-d', 'refs/remotes/origin/pre-release/x')
+        self.assertRegex(self.report('--pushed', 'lib').stdout, r'lib\s+never pushed')
 
 
 if __name__ == '__main__':

@@ -9,31 +9,34 @@
 # the umbrella ("." or "umbrella" for the umbrella itself). The GitHub
 # repository comes from each one's `origin` URL. Needs an authenticated `gh`.
 #
-# --failures adds, for each failed run, its failed jobs and the most frequent
-# error lines of their logs (class not found, undefined constant, ERRORS!, a
-# Mago error code...).
+# --pushed reads the last pushed commit instead, for when newer local commits
+# wait. --failures adds, for each failed run, its failed jobs and the most
+# frequent error lines of their logs (class not found, undefined constant,
+# ERRORS!, a Mago error, a failed Python test...).
 #
-# Usage:   scripts/ci-runs.sh [--failures] [<repo>...]
+# Usage:   scripts/ci-runs.sh [--pushed] [--failures] [<repo>...]
 # Output:  repo, short head, PASS / FAIL / RUNNING / NONE (no run on this head
 #          yet), then each workflow[event]=conclusion; a count at the end.
-# Exit:    1 if a run on a local head failed, 0 otherwise (RUNNING and NONE
+# Exit:    1 if a run on a head it read failed, 0 otherwise (RUNNING and NONE
 #          included: read the count).
 # =============================================================================
 set -uo pipefail
 
 REPO_ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 ESC=$(printf '\033')
-ERROR_LINES='not found|Undefined (constant|method|function|property|variable)|does not exist|ERRORS!|FAILURES!|^Tests: [0-9]+|error\[[a-z-]+\]|Fatal error'
+ERROR_LINES='not found|Undefined (constant|method|function|property|variable)|does not exist|ERRORS!|FAILURES!|^Tests: [0-9]+|error\[[a-z-]+\]|Fatal error|Error: |^(FAIL|ERROR): |^##\[error\]'
 
 command -v gh > /dev/null 2>&1 || { printf '✗ gh is not installed\n' >&2; exit 1; }
 command -v jq > /dev/null 2>&1 || { printf '✗ jq is not installed\n' >&2; exit 1; }
 
 failures=0
+pushed=0
 repos=()
 for a in "$@"; do
   case "$a" in
     --failures) failures=1 ;;
-    -*) printf '✗ unknown option: %s (use --failures)\n' "$a" >&2; exit 1 ;;
+    --pushed) pushed=1 ;;
+    -*) printf '✗ unknown option: %s (use --pushed, --failures)\n' "$a" >&2; exit 1 ;;
     umbrella) repos+=(".") ;;
     *) repos+=("${a%/}") ;;
   esac
@@ -75,6 +78,11 @@ for r in "${repos[@]}"; do
   branch=$(git -C "$dir" branch --show-current)
   [ -n "$branch" ] || { printf '%-18s %s  %s\n' "$label" "${head:0:7}" "detached HEAD"; n_none=$((n_none + 1)); continue; }
   note=""; [ "$branch" = "$umbrella_branch" ] || note=" (on $branch)"
+  waiting=$(git -C "$dir" rev-list --count "refs/remotes/origin/$branch..HEAD" 2> /dev/null) || waiting=0
+  if [ "$pushed" -eq 1 ]; then
+    head=$(git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/$branch") \
+      || { printf '%-18s %s%s\n' "$label" "never pushed" "$note"; n_none=$((n_none + 1)); continue; }
+  fi
 
   if ! runs=$(gh run list -R "$slug" -b "$branch" -L 30 --json databaseId,headSha,status,conclusion,workflowName,event 2>&1); then
     printf '%-18s %s  %-7s gh: %s\n' "$label" "${head:0:7}" NONE "$(printf '%s' "$runs" | head -n 1 | cut -c1-120)"
@@ -94,6 +102,9 @@ for r in "${repos[@]}"; do
       end')
   verdict=${line%%$'\t'*}
   detail=${line#*$'\t'}
+  if [ "$verdict" = NONE ] && [ "$pushed" -eq 0 ] && [ "$waiting" -gt 0 ]; then
+    detail="$waiting commit(s) not pushed: --pushed reads the last push"
+  fi
   case "$verdict" in
     PASS) n_pass=$((n_pass + 1)) ;;
     FAIL) n_fail=$((n_fail + 1)) ;;
@@ -110,7 +121,7 @@ for r in "${repos[@]}"; do
     gh run view "$id" -R "$slug" --log-failed 2> /dev/null \
       | sed "s/${ESC}\[[0-9;]*m//g" \
       | awk -F'\t' '{ m = $3; sub(/^[0-9T:.Z-]+ /, "", m); print m }' \
-      | grep -E -- "$ERROR_LINES" | sort | uniq -c | sort -rn | head -n 6 | cut -c1-200 | sed 's/^/    /'
+      | grep -E -- "$ERROR_LINES" | grep -v 'Process completed with exit code' | sort | uniq -c | sort -rn | head -n 6 | cut -c1-200 | sed 's/^/    /'
   done
 done
 
