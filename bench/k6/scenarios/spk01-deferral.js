@@ -2,7 +2,7 @@
 // tasks cost, and whether they stay off its response, on the workspace production image's /bench/defer route
 // (workspace/app/Controller/BenchDeferralController.php, open only under APP_ENV=bench).
 //
-// Run it through bench/spk01/spk01.py: `drive` from generator G against host 2 (a figure), `local` on one machine
+// Run it through bench/spk01/spk01.py: `drive` from a generator against a client VM (a figure), `local` on one machine
 // (a function check, never a figure). spk01.py samples the subject's CPU on its own host; this file only offers
 // the load and records what the client saw. Four groups of steps, each step its own k6 scenario, one at a time:
 //
@@ -27,10 +27,10 @@ import exec from 'k6/execution';
 import { TREND_STATS } from '../lib/common.js';
 
 const BASE_URL = __ENV.TARGET || 'http://127.0.0.1:18095';
-// The workspace trusts the host `localhost` (workspace/config/app.yaml): a generator reaching host 2 by address
+// The workspace trusts the host `localhost` (workspace/config/app.yaml): a generator reaching it by address
 // sends it explicitly.
 const HOST = __ENV.HOST_HEADER || 'localhost';
-const RATE = intOf('RATE', 100);
+const RATE = intOf('RATE', 20);
 const VUS = intOf('VUS', 32);
 const STEP = secondsOf('STEP', '60s');
 const REST = secondsOf('REST', '10s');

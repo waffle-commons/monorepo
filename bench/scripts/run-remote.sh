@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # bench/scripts/run-remote.sh — one tri-engine run with the load generator on THIS machine (G) and the
-# engine on another (host 2), as D4 requires for any throughput figure (bench/VM-SETUP.md, run b).
+# engine on another (the client VM), as D4 requires for any throughput figure (bench/VM-SETUP.md, run b).
 #
 #   usage: run-remote.sh <ssh-target> <bind-address> <remote-umbrella> <engine> <scenario> [workload]
 #
-#   ssh-target       how G reaches host 2 over SSH, e.g. bench@10.0.0.2 (key authentication)
-#   bind-address     host 2's PRIVATE address: the engine publishes there (BENCH_BIND) and k6 targets it
-#   remote-umbrella  absolute path of the clean export on host 2 (bench/scripts/clean-export.py)
+#   ssh-target       how the generator reaches the client VM over SSH, e.g. bench@10.0.0.2 (key authentication)
+#   bind-address     the client VM's PRIVATE address: the engine publishes there (BENCH_BIND) and k6 targets it
+#   remote-umbrella  absolute path of the clean export on the client VM (bench/scripts/clean-export.py)
 #   engine, scenario, workload   as bench/scripts/run-bench.sh
 #
-# Steps: `run-bench.sh --serve-start` on host 2 (database, engine, warm-up, host record, memory sampler),
+# Steps: `run-bench.sh --serve-start` on the client VM (database, engine, warm-up, host record, memory sampler),
 # k6 here by digest against http://<bind-address>:<engine port> with the engine's own Host header, then
-# `run-bench.sh --serve-stop` on host 2, always, then the measured host's files are copied next to the k6
+# `run-bench.sh --serve-stop` on the client VM, always, then the measured host's files are copied next to the k6
 # summary. G's own environment is recorded as <stem>-generator.json: the report names both machines.
 #
 # Env: RUN_ID (default: the UTC start), and RATES, STEP_DURATION, RATE, DURATION, VUS_STEPS for k6;
-# MAX_REQUESTS, DB_POOL_SIZE, DB_PING_FRESHNESS_MS are passed to host 2, and BENCH_DB_HOST and BENCH_DB_PORT when
-# PostgreSQL runs on a machine of its own (docker-compose.db.yml): the address host 2 reaches it at. K6_IMAGE
+# MAX_REQUESTS, DB_POOL_SIZE, DB_PING_FRESHNESS_MS are passed to the client VM, and BENCH_DB_HOST and BENCH_DB_PORT when
+# PostgreSQL runs on a machine of its own (docker-compose.db.yml): the address the client VM reaches it at. K6_IMAGE
 # defaults to the digest pinned in docker-compose.bench.yml.
 set -euo pipefail
 
@@ -41,7 +41,7 @@ WORKLOAD_ARG="${6:-}"
 # Everything below is interpolated into a remote command line: accept only plain values.
 [[ "$SSH_TARGET" =~ ^[A-Za-z0-9._@-]+$ ]] || { echo "error: ssh-target '$SSH_TARGET' must match [A-Za-z0-9._@-]+" >&2; exit 2; }
 [[ "$BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "error: bind-address must be an IPv4 address, got '$BIND'" >&2; exit 2; }
-[[ "$BIND" != 0.0.0.0 && "$BIND" != 127.0.0.1 ]] || { echo "error: bind-address must be host 2's private address, not $BIND" >&2; exit 2; }
+[[ "$BIND" != 0.0.0.0 && "$BIND" != 127.0.0.1 ]] || { echo "error: bind-address must be the client VM's private address, not $BIND" >&2; exit 2; }
 [[ "$REMOTE_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "error: remote-umbrella must be an absolute path of [A-Za-z0-9._/-]" >&2; exit 2; }
 
 case "$ENGINE" in
@@ -78,7 +78,7 @@ fi
 [[ "$K6_IMAGE" == *@sha256:* ]] || { echo "error: K6_IMAGE must be pinned by digest (got '${K6_IMAGE:-}')" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required (the generator's record)" >&2; exit 1; }
 
-# The knobs host 2 reads, passed as plain NAME=value words (validated: digits or a simple list).
+# The knobs the client VM reads, passed as plain NAME=value words (validated: digits or a simple list).
 REMOTE_ENV=("RUN_ID=$RUN_ID" "BENCH_BIND=$BIND")
 if [[ -n "${BENCH_DB_HOST:-}" ]]; then
   [[ "$BENCH_DB_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "error: BENCH_DB_HOST must be an address or a host name, got '$BENCH_DB_HOST'" >&2; exit 2; }
@@ -98,12 +98,12 @@ STARTED=0
 stop_remote() {
   [[ "$STARTED" -eq 1 ]] || return 0
   STARTED=0
-  log "host 2: --serve-stop"
-  ssh "$SSH_TARGET" env "RUN_ID=$RUN_ID" "$REMOTE_RUN" --serve-stop "${REMOTE_ARGS[@]}" || log "WARNING: --serve-stop failed on host 2: stop the engine there by hand"
+  log "client VM: --serve-stop"
+  ssh "$SSH_TARGET" env "RUN_ID=$RUN_ID" "$REMOTE_RUN" --serve-stop "${REMOTE_ARGS[@]}" || log "WARNING: --serve-stop failed on the client VM: stop the engine there by hand"
 }
 trap stop_remote EXIT INT TERM HUP
 
-log "host 2: --serve-start $ENGINE $SCENARIO ${WORKLOAD_ARG} (RUN_ID=$RUN_ID, BENCH_BIND=$BIND)"
+log "client VM: --serve-start $ENGINE $SCENARIO ${WORKLOAD_ARG} (RUN_ID=$RUN_ID, BENCH_BIND=$BIND)"
 STARTED=1
 ssh "$SSH_TARGET" env "${REMOTE_ENV[@]}" "$REMOTE_RUN" --serve-start "${REMOTE_ARGS[@]}"
 
@@ -127,13 +127,13 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 
 stop_remote
 
-log "copying host 2's files for $STEM"
+log "copying the client VM's files for $STEM"
 COPY_EXIT=0
 rsync -a "$SSH_TARGET:$REMOTE_ROOT/bench/results/$STEM-host.json" \
   "$SSH_TARGET:$REMOTE_ROOT/bench/results/$STEM-mem.csv" \
   "$SSH_TARGET:$REMOTE_ROOT/bench/results/$STEM-end.json" "$RESULTS_DIR/" || COPY_EXIT=$?
 if [[ "$COPY_EXIT" -ne 0 ]]; then
-  log "WARNING: the copy failed ($COPY_EXIT): fetch $REMOTE_ROOT/bench/results/$STEM-* from host 2 before deleting it"
+  log "WARNING: the copy failed ($COPY_EXIT): fetch $REMOTE_ROOT/bench/results/$STEM-* from the client VM before deleting it"
   exit 1
 fi
 log "done: $RESULTS_DIR/$STEM.json, -generator.json, -host.json, -mem.csv, -end.json (k6 exit $K6_EXIT)"

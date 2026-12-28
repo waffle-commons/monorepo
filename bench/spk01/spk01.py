@@ -3,19 +3,19 @@
 
 What a request's deferred tasks cost the worker, and whether they stay off its response, measured on the workspace
 production image's /bench/defer route. A throughput figure never comes from a generator on the measured host (D4):
-host 2 serves the subject, generator G drives it over the private network.
+a client VM serves the subject, a generator drives it over the private network.
 
-    spk01.py serve-start --run-dir <dir> --image <image> --bind <host 2's private address> [...]   on host 2
-    spk01.py serve-stop  --run-dir <dir>                                                          on host 2
+    spk01.py serve-start --run-dir <dir> --image <image> --bind <its private address> [...]   on the client VM
+    spk01.py serve-stop  --run-dir <dir>                                                      on the client VM
     spk01.py drive --ssh <target> --bind <address> --remote-umbrella <path> --remote-run-dir <path>
-                   --image <image> --run-dir <dir> [k6 knobs]                                     on G
+                   --image <image> --run-dir <dir> [k6 knobs]                                 on the generator
     spk01.py local --run-dir <dir> --image <image> [k6 knobs]       one machine: a function check, never a figure
-    spk01.py analyze --run-dir <dir>                                                              anywhere
+    spk01.py analyze --run-dir <dir>                                                          anywhere
 
 serve-start brings the subject up (docker-compose.spk01.yml next to this file), records the environment
 (bench/scripts/host-record.py) and starts the CPU sampler, which reads the container's cgroup counters once a second
 on the host. serve-stop stops the sampler, keeps the logs, counts the runner's own warnings and removes the stack.
-drive runs both over SSH around k6 (bench/k6/scenarios/spk01-deferral.js) and copies host 2's run back without its
+drive runs both over SSH around k6 (bench/k6/scenarios/spk01-deferral.js) and copies the client's run back without its
 env/. analyze lines each k6 step up with the CPU samples, fits the cost per deferred task with its 95 % bound and
 checks the thresholds fixed before the first run (THRESHOLDS below; bench/spk01/GATE-RESULT.template.md).
 
@@ -627,7 +627,7 @@ def scan_log(text: str) -> tuple[dict[str, int], list[str]]:
     return counts, runner
 
 
-# --- serve-start / serve-stop (host 2) ----------------------------------------------------------------------------
+# --- serve-start / serve-stop (the client VM) ---------------------------------------------------------------------
 
 def cmd_serve_start(args: argparse.Namespace, runner: Runner = soak.run_command,
                     popen: Callable[..., subprocess.Popen] = subprocess.Popen,
@@ -636,7 +636,7 @@ def cmd_serve_start(args: argparse.Namespace, runner: Runner = soak.run_command,
     run_id = run_id_of(args, run_dir)
     check(IPV4, args.bind, '--bind')
     if args.bind == '0.0.0.0':
-        raise UsageError('--bind 0.0.0.0 would publish the subject on every interface: give host 2\'s private address')
+        raise UsageError('--bind 0.0.0.0 would publish the subject on every interface: give the machine\'s private address')
     app_cpus = cpu_sets(args) or machine_cpus(runner)
     if not 1 <= args.workers <= 256 or not 1024 <= args.port <= 65535 or args.max_requests < 1:
         raise UsageError('--workers 1..256, --port 1024..65535, --max-requests above 0')
@@ -815,7 +815,7 @@ def cmd_drive(args: argparse.Namespace, runner: Runner = soak.run_command,
     target = check(SSH_TARGET, args.ssh, '--ssh')
     bind = check(IPV4, args.bind, '--bind')
     if bind in ('0.0.0.0', '127.0.0.1'):
-        raise UsageError('--bind is host 2\'s private address, reached from G over the private network')
+        raise UsageError('--bind is the client VM\'s private address, reached from here over the private network')
     remote_root = check(ABSOLUTE_PATH, args.remote_umbrella, '--remote-umbrella')
     remote_run = check(ABSOLUTE_PATH, args.remote_run_dir, '--remote-run-dir')
     check(IMAGE, args.image, '--image')
@@ -927,20 +927,22 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument('--run-id')
 
     def k6_options(command: argparse.ArgumentParser) -> None:
-        command.add_argument('--rate', type=int, default=100)
+        # A heavy inline request costs some 40 ms of CPU (a laptop, 2026-12-28): 20 of them a second leave a 2-vCPU
+        # client VM below the 80 % its open-model steps may use.
+        command.add_argument('--rate', type=int, default=20)
         command.add_argument('--vus', type=int, default=32)
         command.add_argument('--step', default='60s')
         command.add_argument('--rest', default='10s')
         command.add_argument('--warmup', default='30s')
         command.add_argument('--repeats', type=int, default=3)
 
-    start = commands.add_parser('serve-start', help='host 2: bring the subject up and start the sampler')
+    start = commands.add_parser('serve-start', help='on the client VM: bring the subject up and start the sampler')
     start.add_argument('--run-dir', required=True)
     start.add_argument('--bind', default='127.0.0.1')
     start.add_argument('--function-check', action='store_true')
     subject_options(start)
 
-    stop = commands.add_parser('serve-stop', help='host 2: stop the sampler, keep the logs, remove the stack')
+    stop = commands.add_parser('serve-stop', help='on the client VM: stop the sampler, keep the logs, remove the stack')
     stop.add_argument('--run-dir', required=True)
 
     sample = commands.add_parser('sample', help='internal: the CPU sampler serve-start starts')
@@ -949,7 +951,7 @@ def parser() -> argparse.ArgumentParser:
     sample.add_argument('--cgroup', default='')
     sample.add_argument('--interval', type=float, default=1.0)
 
-    drive = commands.add_parser('drive', help='G: serve-start on host 2, k6 here, serve-stop, copy back')
+    drive = commands.add_parser('drive', help='on the generator: serve-start on the client VM, k6 here, serve-stop, copy back')
     drive.add_argument('--run-dir', required=True)
     drive.add_argument('--ssh', required=True)
     drive.add_argument('--bind', required=True)

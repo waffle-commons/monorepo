@@ -1,9 +1,9 @@
 # SPK-01 — what a request's deferred tasks cost (`[SPK-01]` `[ASYNC-01]`, D11)
 
-The maintainer's verdict on the Fiber deferral runner (2026-12-05) is **go, measured**: a GATE-RESULT record from VMs
-before runtime-final (Tuesday 22 December 2026), on the workspace production image, with host 2 driven from generator
-G (`Roadmap_Beta8.md` `[SPK-01]`). With no figure by then, the verdict returns to the maintainer. This folder is that
-measurement: the subject's stack, the harness, and the template of the record.
+The maintainer's verdict on the Fiber deferral runner (2026-12-05) is **go, measured**: a GATE-RESULT record from
+rented VMs before the beta8 tag (January 2027, re-planned 2026-12-16), on the workspace production image, on a client
+VM driven from a generator (`Roadmap_Beta8.md` `[SPK-01]`). With no figure by then, the verdict returns to the
+maintainer. This folder is that measurement: the subject's stack, the harness, and the template of the record.
 
 > **The image must include runtime `dadc622` (umbrella `ea898eb` or later).** Before it, the deferred tasks ran before
 > FrankenPHP sent the response: the client waited for them, and a gate run would only have measured that (found on
@@ -13,11 +13,11 @@ measurement: the subject's stack, the harness, and the template of the record.
 
 | File | What it is |
 |---|---|
-| `spk01.py` | The harness: `serve-start` / `serve-stop` on host 2, `drive` on G, `local` on one machine, `analyze` anywhere. Standard library only; it shares the soak harness's helpers. |
-| `docker-compose.spk01.yml` | The subject: the workspace production image (one replica, `APP_ENV=bench`), PostgreSQL and Redis, on fixed CPU sets, published on host 2's private address. |
+| `spk01.py` | The harness: `serve-start` / `serve-stop` on the client VM, `drive` on the generator, `local` on one machine, `analyze` anywhere. Standard library only; it shares the soak harness's helpers. |
+| `docker-compose.spk01.yml` | The subject: the workspace production image (one replica, `APP_ENV=bench`), PostgreSQL and Redis, alone on the client VM, published on its private address. |
 | `../k6/scenarios/spk01-deferral.js` | The load: the steps below, each its own k6 scenario, the plan written into the summary. |
 | `GATE-RESULT.template.md` | The record to fill: copied to `async/benchmarks/SPK-01-GATE-RESULT.md` after the run. |
-| `../tests/test_spk01.py` | The harness's tests (stdlib, no Docker): `python3 -m unittest discover -s bench/tests`. |
+| `../tests/test_spk01.py` | The harness's tests (stdlib, no Docker): `wfl bench:test spk01`. |
 
 ## What a run does
 
@@ -33,10 +33,11 @@ answering; `none` answers without work.
 | latency | `--rate` rps, open model | none · deferred · inline, for light (4 × 500 hashes) and heavy (16 × 2 500) |
 | capacity | `--vus` virtual users, closed model | the same |
 
-Each group runs `--repeats` times; odd repeats reverse the order of the modes. At the defaults (`--rate 100`, `--vus
-32`, 60 s steps, 10 s rests, 3 repeats, 30 s warm-up) a run lasts about 64 minutes.
+Each group runs `--repeats` times; odd repeats reverse the order of the modes. At the defaults (`--rate 20`, `--vus
+32`, 60 s steps, 10 s rests, 3 repeats, 30 s warm-up) a run lasts about 64 minutes. The rate is set for two vCPUs: a
+heavy inline request costs some 40 ms of CPU, so 100 a second would need four of them.
 
-While k6 runs on G, host 2 samples the replica's cgroup CPU counter once a second, on the host. `analyze` turns each
+While k6 runs on the generator, the client VM samples the replica's cgroup CPU counter once a second. `analyze` turns each
 step into CPU per request (5 s trimmed at each end), fits CPU per request against the task count (the runner's own
 cost per task at low load, with its 95 % bound), reads the same cost from the saturation steps in CPU and in worker
 time (with every worker busy, a request holds a worker `workers / rps` seconds), compares the median latencies of the
@@ -63,27 +64,16 @@ three modes, and checks the thresholds.
 
 The light profile's latency share is reported, not gated: its work (about a millisecond) is within the jitter.
 
-## On the VMs (host 2 + G)
+## On the VMs
 
-The machines, their setup, the code and the image: `bench/VM-SETUP.md`, *Run a*. Then, on G:
-
-```sh
-# One command drives the run, in tmux. <h2> is host 2's private address.
-tmux new -s spk01
-~/waffle-commons/bench/spk01/spk01.py drive --run-dir ~/spk01-runs/spk01-$(date -u +%Y%m%d-%H%M) \
-  --ssh bench@<h2> --bind <h2> --remote-umbrella /home/bench/waffle-commons \
-  --remote-run-dir /home/bench/spk01-runs/<the same run id> --image waffle-workspace:prod \
-  --app-cpus 0-3 --data-cpus 4-5 --workers 8
-~/waffle-commons/bench/spk01/spk01.py analyze --run-dir ~/spk01-runs/<run id>
-```
-
-`drive` starts the subject on host 2 (`serve-start`), records G, runs k6, always stops the subject (`serve-stop`: the
-logs, the runner's lines, `down`), and copies host 2's run back into `subject/`, without its `env/`. A run directory
-is never reused, on either machine.
+The machines, their setup, the images and the command: [`../VM-SETUP.md`](../VM-SETUP.md), *Run a*. `drive` runs on the
+generator, in tmux. It starts the subject on the client VM (`serve-start`), records the generator, runs k6, always stops
+the subject (`serve-stop`: the logs, the runner's lines, `down`), and copies the client's run back into `subject/`,
+without its `env/`. A run directory is never reused, on either machine.
 
 Before trusting a run, read its `analysis-*.md`: the issues column must be empty. If the open-model steps run the
-subject above 80 % (a slower host), lower `--rate` and measure again; if the capacity steps stay under 90 %, the
-generator is the limit: raise `--vus`.
+subject above 80 % (a slower machine), lower `--rate` and measure again; if the virtual users of the capacity steps do
+not wait on the subject, the generator is the limit: raise `--vus`.
 
 ## After the run
 

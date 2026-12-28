@@ -9,17 +9,18 @@
 **Status:** <✅ Gate passed → `async` ships in v1 at its full Definition of Done | ❌ Gate failed → the verdict returns
 to the maintainer (`Roadmap_Beta8.md` `[SPK-01]`)>.
 **Date:** <YYYY-MM-DD> · **Run:** `<run id>` · **Umbrella:** `<commit>` (the image's clean export) · **PHP:** <8.5.x> ·
-**FrankenPHP:** <1.13.x>
-**Subject (host 2):** <provider, instance type>, <CPU model>, <vCPU> vCPU, <RAM> GB, <kernel>, Docker <version>.
-The workspace production image `<image>` (`<image id>`), one replica, `<workers>` workers on CPUs `<app cpus>`,
-PostgreSQL and Redis on `<data cpus>`, `MAX_REQUESTS` = `<value>` (above the run's total), connection tracker off.
-**Generator (G):** <instance type>, <vCPU> vCPU, k6 <version> native, on host 2's private network.
+**FrankenPHP:** <1.14.x>
+**Subject (the client VM):** <provider, instance type>, <CPU model>, <vCPU> vCPU, <RAM> GB, <kernel>, Docker
+<version>. The workspace production image `<image>` (`<image id>`), one replica, `<workers>` workers, PostgreSQL and
+Redis beside it, no CPU set and no container limit, `MAX_REQUESTS` = `<value>` (above the run's total), connection
+tracker off.
+**Generator:** <instance type>, <vCPU> vCPU, k6 <version> native, on the same private network.
 
 ## The gate
 
 `Roadmap_Beta8.md` `[SPK-01]` `[ASYNC-01]`: land, with the load-test report's throughput budget enforced, or cut. The
-maintainer's verdict of 2026-12-05 is **go, measured** (D11): this record, from VMs, before runtime-final (Tuesday 22
-December 2026). The budget is the runner's existing task count: `DeferredTaskRunner::DEFAULT_BUDGET` = 64 tasks per
+maintainer's verdict of 2026-12-05 is **go, measured** (D11): this record, from VMs, before the beta8 tag (January
+2027, re-planned 2026-12-16). The budget is the runner's existing task count: `DeferredTaskRunner::DEFAULT_BUDGET` = 64 tasks per
 request across at most `MAX_ROUNDS` = 8 drain rounds (`contracts/BC-POLICY.md` §8.3). No new limit enters the code:
 the measured cost per task and a sizing rule go into the async README and the documentation.
 
@@ -28,7 +29,7 @@ the measured cost per task and a sizing rule go into the async README and the do
 The workspace's `/bench/defer` route (`APP_ENV=bench` only): `mode=deferred` queues N `CpuBoundTask`s that run after
 the response (each chains a SHA-256 W times, and defers the next one until R rounds); `mode=inline` does the same
 N × R × W hashes before answering; `mode=none` answers without work. k6 (`bench/k6/scenarios/spk01-deferral.js`) runs
-on G; `bench/spk01/spk01.py` samples the replica's cgroup CPU counter once a second on host 2.
+on the generator; `bench/spk01/spk01.py` samples the replica's cgroup CPU counter once a second on the client VM.
 
 | Group | Load | Steps | Gives |
 |---|---|---|---|
@@ -115,4 +116,4 @@ threshold, by how much>.>
 ## Data
 
 <`project_system/Audits/Beta8/spk01/<run id>/` (gitignored, local): the k6 summary and log, the generator's record,
-host 2's run without its env/ (run.json, host.json, cpu.csv, logs/, end.json), and analysis-*.{json,md}.>
+the client's run without its env/ (run.json, host.json, cpu.csv, logs/, end.json), and analysis-*.{json,md}.>

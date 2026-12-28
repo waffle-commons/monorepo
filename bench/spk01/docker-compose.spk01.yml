@@ -2,7 +2,7 @@
 # deferred tasks cost, measured on the workspace production image (workspace/docker/prod/Dockerfile, built from a
 # clean export), never the dev image.
 #
-# One replica, published on host 2's private address so that generator G reaches it over the private network (a
+# One replica, published on the client VM's private address, where the generator reaches it (a
 # throughput figure never comes from a generator on the measured host), with PostgreSQL and Redis: every request
 # passes the rate limiter's Redis bucket, and /readyz checks both. The replica is configured as the soak's
 # (bench/soak/docker-compose.workspace.yml), with two differences: no load balancer, and the connection tracker off,
@@ -76,7 +76,7 @@ services:
       - { type: tmpfs, target: /app/var/data, tmpfs: { mode: 0o1777 } }
     cpuset: ${APP_CPUS:-}
     ports:
-      # Host 2's private address on a measurement VM; 127.0.0.1 for a function check on one machine. Never 0.0.0.0.
+      # The private address on a measurement VM; 127.0.0.1 for a function check on one machine. Never 0.0.0.0.
       - "${SPK01_BIND:?}:${SPK01_PORT:?}:80"
     restart: "no"
     logging: *logging
