@@ -1211,6 +1211,21 @@ waited on, in one interview.
 | beta7 | Not released again. Composer has refused to install it since 14 December, for three low or medium advisories on Predis 2.4; beta8 requires Predis 3.8 |
 | The gateway's branch | Local until its 0.3.0 |
 
+### 2026-12-28 — The interview's code decisions, carried out one by one
+
+- **The compiled container is retired.** contracts, container, security, console and routing deprecate every piece of it,
+  and of the route export (`BC-POLICY.md` §8.2); 1.0.0-RC1 removes them.
+  - The two commands still work and write a deprecation line first. The template apps no longer offer them, and the
+    workspace's production image compiles the DTO normalizers alone.
+  - waffle's loader carries no marker, since the kernel builds it until RC1 (`Roadmap_RC1.md` `[RC-02]`). Without a
+    compiled container, `WAFFLE_AOT=1` now leaves a debug line instead of a warning.
+  - The AOT pages, the upgrade guide, RFC-019, Academy lesson 5.08 and the `aot-*` skill and agent follow. No page
+    promises a faster cold start any more. academy's `obsidian` joined the release branch for its lesson.
+- **`/readyz` no longer requires the database**, in the skeleton and the workspace. An empty list was not enough: the
+  `db.pool` check is critical by default, so both apps now build it with `critical: false`, and the list alone decides.
+  - The soak's load balancer waited 900 ms for an answer that takes 2 s while the database stays silent, and would
+    still have emptied its rotation: it now waits 3 s, as the documented Kubernetes probe does.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._

@@ -41,8 +41,7 @@ waffle:
   # marker (OPS-02). The benchmarks never read /readyz; scripts/rolling-restart.sh
   # does, through its load balancer.
   health:
-    required:
-      - db.pool
+    required: []
     drain_marker: '/tmp/waffle-draining'
   telemetry:
     metrics:

@@ -4,7 +4,7 @@
 #
 # One replica, published on the client VM's private address, where the generator reaches it (a
 # throughput figure never comes from a generator on the measured host), with PostgreSQL and Redis: every request
-# passes the rate limiter's Redis bucket, and /readyz checks both. The replica is configured as the soak's
+# passes the rate limiter's Redis bucket, and /readyz probes both. The replica is configured as the soak's
 # (bench/soak/docker-compose.workspace.yml), with two differences: no load balancer, and the connection tracker off,
 # as in production. spk01.py writes every variable below into the run's own env files (secrets drawn at random,
 # never in git) and records the values it passed.

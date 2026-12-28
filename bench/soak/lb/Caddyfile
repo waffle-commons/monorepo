@@ -12,7 +12,9 @@
 		lb_policy round_robin
 		health_uri /readyz
 		health_interval 1s
-		health_timeout 900ms
+		# The timeoutSeconds of the documented Kubernetes probe (documentation/how-to/run-on-kubernetes.md): with
+		# a database that stays silent, /readyz answers 200 only once the connection gives up, after 2 s.
+		health_timeout 3s
 		health_fails 1
 		health_passes 1
 		# The workspace trusts the host "localhost" (workspace/config/app.yaml, trusted_hosts).
