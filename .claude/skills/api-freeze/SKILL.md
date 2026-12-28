@@ -84,6 +84,8 @@ The baseline is the 24 command names of the beta7 release, counted in the compon
 - `security:audit`, `security:compare-audit`, `igor:audit`;
 - `openapi:generate`, `serializer:compile`.
 
+Since then, beta8 added `queue:failed`, and deprecated `container:compile` and `route:compile`, which RC1 removes.
+
 An inconsistency found after v1 is permanent.
 
 ## 5. After the freeze (beta8 tag → Gold)
