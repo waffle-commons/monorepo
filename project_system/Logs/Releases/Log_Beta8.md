@@ -1257,6 +1257,13 @@ waited on, in one interview.
     The checked launcher runs the version it names, whatever Composer installed.
 - **Stopping a soak stack left the Ember recorders behind:** Compose leaves the services of a profile out of `down`.
   `soak.py down` now names every profile.
+- **The laptop trial again, on the rebuilt workspace image** (umbrella `41b4b32`; 150 requests per second, 4 workers
+  per replica; no measurement, the load shares the machine):
+  - the five faults: each failed only the pages it may, and nothing failed outside their windows;
+  - the database stopped for 30 s: the 52 requests per second that use it answered 500, every other page kept
+    answering, no replica left the rotation, and all was good within a second of its return. This is what taking the
+    database out of `/readyz` was for. A database that is frozen, not down, still holds the workers: the Kubernetes
+    guide says so.
 
 ## 1. Technical changelog (what changed)
 
