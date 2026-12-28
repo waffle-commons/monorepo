@@ -1,7 +1,7 @@
 ---
 title: "Log Beta 8"
 date_created: '2026-11-20'
-date_updated: '2026-12-05'
+date_updated: '2026-12-28'
 type: project
 status: active
 tags:
@@ -16,7 +16,7 @@ aliases: []
 # 🚀 Release Log: Waffle 0.1.0-beta8
 
 > [!SUMMARY]
-> Goal: **the API freeze.** Beta8 is the last feature release before v1. It settles the three beta5 spikes, freezes the public contracts (BC review, `BC-POLICY.md`, deprecations, the naming pass), soaks the deep changes for 72 h, re-audits the full security surface and completes the docs. After its tag, only bug fixes ship. Release: December 2026, the tag on Tuesday 29 December, set on 2026-12-05, with runtime-final on Tuesday 22 December. At the kickoff it was "not before ~8 December", the date to be set at the audit's triage (`Roadmap_Beta8.md`, *Kickoff state & carry-overs*).
+> Goal: **the API freeze.** Beta8 is the last feature release before v1. It settles the three beta5 spikes, freezes the public contracts (BC review, `BC-POLICY.md`, deprecations, the naming pass), soaks the deep changes for 72 h, re-audits the full security surface and completes the docs. After its tag, only bug fixes ship. Release: January 2027, after the January measurement runs (re-planned 2026-12-16). The dates before it: "not before ~8 December" at the kickoff, then Tuesday 29 December, set on 2026-12-05 (`Roadmap_Beta8.md`, *Kickoff state & carry-overs*).
 >
 > **How this log is kept:** step by step from the kickoff, on the maintainer's request of 2026-11-20, because this release is the contract freeze. Each step records what ran, its evidence and its commits. Audit findings appear by ID, severity, component and size only until their fixes ship.
 
@@ -1118,6 +1118,74 @@ No code changed. The maintainer re-planned the beta8 validation by interview, fr
   - the client-like mode of the harnesses and `bench/VM-SETUP.md`, before the January runs;
   - the CHANGELOG stamp `2026-12` → `2027-01` at the tag;
   - the 33 milestones' due date (2026-12-29), once the tag's day is known.
+
+### 2026-12-27 and 28 — delta-1's MUST fixes, FrankenPHP 1.14.3, and the measurement campaign made ready
+
+The maintainer, on 2026-12-27: the full campaign for the framework and the gateway on client-like VMs, one pair per
+project; then its preparation, Ember included, with any code the soak still lacked as the top priority. Every commit
+is local: nothing was pushed, no VM exists yet.
+
+- **The campaign (D4, amended in `Roadmap_Beta8.md`):** each project has its client VM and its own generator, and a
+  database VM joins run b for its second half. A measured machine builds nothing and clones nothing: one command per
+  image builds it at home from the recorded commits, and the image rehearsed is the one measured.
+- **FrankenPHP 1.14.3 on PHP 8.5.14** (from 1.13.6 and 8.5.13) in every image: development, production, the bench, the
+  two template apps and the gateway (umbrella `bfa2c39`, `e2c4aca`, `468074b`; workspace `5074f07`, skeleton
+  `5b1bb38`, documentation `3238e39`, gateway `b18451e`).
+  - Since FrankenPHP 1.14.0 the `-php8-` tags carry PHP 8.6. Ours pin `php8.5`, by digest.
+  - The bench's Engine A had drifted from the skeleton's configuration and no longer started: it follows it again.
+- **delta-1 (`[AUD-01]`): the 26 MUST findings have their fix committed**, the gateway's part included. None is HIGH
+  or CRITICAL. The maintainer's decisions and the blind fix-check are still to come, so the ledger stays open.
+  - MEDIUM: S-A01-01 (http-client, S), S-A02-01 (skeleton, S), S-A03-01 (skeleton, M), S-A06-01 (skeleton, S),
+    S-A06-02 (skeleton, M), S-A07-01 (skeleton, M), S-A08-01 (routing, M), S-A08-02 (http, M), S-A09-01 (runtime, M),
+    S-A10-03 (auth, S), S-W1-01 and S-W1-02 (skeleton, S).
+  - LOW: S-A02-02 and S-A03-02 (skeleton, S), S-A02-03 (openapi, S), S-A04-01 and S-A04-03 (auth, S), S-A04-02
+    (utils, S), S-A05-01 (log, S), S-A05-02 (console, S), S-A09-02 (auth, M), S-WA-01 and S-WA-02 (auth, S),
+    M-api-async-02 and -03 (queue, S), M-http-06 (http-client, S).
+  - With them: S-A09-05, M-http-05 and twelve COULD findings (M-foundation-02, M-kernel-03, -04, -06 and -07,
+    M-http-04, M-console-ops-03, -04, -07 and -08, M-api-async-01, M-security-03).
+  - Open, a decision of the maintainer's before the soak: M-console-ops-01 (MEDIUM, console, M), with M-console-ops-06.
+- **December's advisories**, reported by Composer since the last relock: Predis `^3.8.2` in `cache` (`047446f`), and the
+  locks of auth, telemetry-otel (`c52fd08`) and the workspace (`e9b7b85`).
+- **Corrections to this log:**
+  - *2026-12-09, "C2 complete":* thirteen decisions of 2026-12-05 had not reached the code. They have now (umbrella
+    `12c08a3`), among them the four smaller items listed on 2026-12-05.
+  - *2026-12-11, the defaults in `BC-POLICY.md` §8.3:* the policy had been aligned on the code of that day. Both now
+    follow the decisions: `TrustedHostMiddleware` refuses an empty list unless `allowEmpty` is true, `ApiDocsMiddleware`
+    serves nothing unless `enabled` is true, and `CompiledNormalizerLoader` refuses a writable build by default.
+- **A dead upstream took the application's own pages with it** (found by the soak's rehearsal, fixed in `data`
+  `21dd258`). Each relayed request holds a PHP worker while it waits, and the breaker opened only once half the calls of
+  its window had failed, the healthy calls before the outage included. It now also opens after ten failures in a row
+  (`minimum_calls` when that is higher). No signature changed; the behaviour did, so the maintainer confirms it before
+  the soak.
+  - The workspace on a laptop, two replicas of four workers, 150 requests per second, one in ten calling an upstream
+    whose machine is silent for 40 s, one run each: before, 4,677 failed requests, 3,711 of them the application's own
+    pages, which nobody answered for 32 s; after, 796, every one a call to the dead upstream.
+  - The guide says how to size timeouts, budget and window (documentation `8927cd7`). The gateway gained shorter ones
+    and 16 workers by default (`5c204be`): with two instances of 16 workers at 200 and 400 requests per second, a dead
+    upstream no longer fails or slows any page it serves itself (six rounds). A frozen one, which accepts the
+    connection and never answers, still costs about ten seconds, the total timeout.
+- **The gateway's 0.3.0 features, decided for GATE-03 and not written until now** (gateway `136d4f3`): the probes, the
+  drain, the metrics and the watched circuit, tried on its production image. A database that no longer answers used to
+  hold a worker for 30 s; it holds one for 2 s (`e8a9961`). A frozen database that still acknowledges packets stays
+  unbounded: measured, and documented with its remedy in the gateway and the framework.
+- **The measurement tools, for both projects:**
+  - *The soak* (`bench/soak/`, umbrella `6a0c27b`): the stack on the client VM and the load on the generator; five
+    faults, and any request a fault should not have touched fails the run; a ladder that finds the breaking point; Ember
+    as a recorder. Rehearsed on a laptop for the workspace and the gateway, every fault once.
+  - *The compiled application against the normal one* (`bench/soak/parity.py`, `757dffe`): 29 requests to two replicas
+    of the production image, no difference. This closes `[STAB-01]`'s parity.
+  - *Run a* (`dee0782`, `bdb288f`): its default rate needed about four cores; it is now one two vCPUs can serve.
+  - *Run b* (`8a340a0`, `37b534c`): Engine A against Engine D in turn from another machine, with PostgreSQL beside them
+    or at another address. As documented before, it would have measured the released beta7 packages, or not built.
+  - *Run c* (gateway `c7c6f1c`): the benchmark driven from another machine, each step of the ladder with its warm-up,
+    and Ember's record of the threads next to it.
+  - *Their tests run in CI* (`8552c1b`, `e944b0d`) and through `wfl bench:test`.
+  - Every trial was a function check on a laptop, through a stand-in for SSH where two machines are needed. None gives
+    a figure to publish.
+- **Found while wiring the gateway's metrics:** the skeleton counted a 401, a 404 or a 422 as a 500 in its own. Fixed
+  (`cccbb09`).
+- **Still to do before the first VM:** the maintainer's decisions on delta-1, the breaker and M-console-ops-01; then the
+  fix-check and the second delta audit.
 
 ## 1. Technical changelog (what changed)
 

@@ -1,7 +1,7 @@
 ---
 title: "BC Ledger Beta 8"
 date_created: '2026-12-04'
-date_updated: '2026-12-05'
+date_updated: '2026-12-28'
 type: project
 status: decided
 tags:
@@ -1616,3 +1616,13 @@ added beyond its decided row is kept when it matches the shipped code and closes
   and deprecated ones; a test of a deprecated symbol carries a `@deprecated` docblock (one convention,
   found by RC-02's search); security's two `serialize()` implementations take `#[\Deprecated]`; the
   "non-empty" preconditions stay in prose.
+
+### 10.7 Amendments, 2026-12-28
+
+- **D-137:** routing has no `RouteTableCodec` any more. The router reads its routes from the code at every worker boot
+  and caches none, so nothing reads a table back. The row's types for `MatchedRoute` stand.
+- **Deprecations:** the current list is `contracts/BC-POLICY.md` §8.2, each entry with its replacement. RC-02 removes
+  what that section names; this ledger is not kept in step with it.
+- **data, the circuit breaker (no signature changes):** a closed circuit also opens after ten failures in a row,
+  `minimumCalls` when that is higher. Its behaviour changes during the freeze, so the maintainer confirms it before the
+  soak (`Log_Beta8.md`, 2026-12-28).

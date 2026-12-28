@@ -1,7 +1,7 @@
 ---
 title: "Waffle Ecosystem Roadmap: (Beta 8)"
 date_created: 2026-06-07
-date_updated: 2026-12-16
+date_updated: 2026-12-28
 type: project
 status: active
 tags:
@@ -72,6 +72,9 @@ The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays
     - Run a (`[SPK-01]`): the baseline. Run b (D14): the baseline, and PostgreSQL on a VM of its own. Run c (`[GATE-03]`): the baseline gates the tag; eight single changes follow, beside or after the soak and never on its VMs, before the gateway's 0.3.0: 2 vCPU / 8 GB, 4 vCPU / 8 GB, shared cores at 2 / 4 and at 4 / 8, PostgreSQL on a VM of its own, containers with limits under compose and under Kubernetes, and the shipped settings without the overrides. Run d (`[STAB-01]`): the baseline, one client VM per stack, both driven from G.
     - Shared-core VMs record their steal time as part of what they measure; G and the dedicated VMs keep the zero-steal check.
     - Each VM still exists for its run only. The setup steps (`bench/VM-SETUP.md`) and the harnesses get a client-like mode before the January runs. RC-04's machine is decided when its VM is provisioned.
+  - **2026-12-27, the maintainer: the whole campaign, on one pair of VMs per project.** The framework and the gateway each get a client VM (2 dedicated vCPU, 4 GB) and a generator of their own (4 dedicated vCPU, 8 GB), so that the two measure side by side and neither waits for the other. A database VM joins run b for its second half.
+    - A measured machine builds nothing and clones nothing: the images are built at home from the commits the umbrella records, rehearsed, then sent. The runs therefore no longer need the push planned under D6 below.
+    - Ember records FrankenPHP's own view of the workers in run c, the rehearsal and the soak. It never decides a verdict.
 - **Soak method (D5):**
   - The workspace soaks on its own production image. A skeleton fallback would lose `queue` and `serializer`, and with them the queue-worker endurance.
   - The production compose runs with two recorded overrides: `MAX_REQUESTS` above the run's total, and the limiter's thresholds above the offered rate. The rate is 300 rps per stack.
@@ -87,6 +90,7 @@ The maintainer accepted the kickoff plan's day-0 recommendations. The plan stays
   - Every later commit stays local until about two working days before the tag: a public branch would show every fix diff.
   - **2026-12-04, the maintainer: "push everything".** Every repository's commits up to that day were pushed (`Log_Beta8.md`, 2026-12-04). The gateway's branch is not included: it stays local until asked.
   - **2026-12-05, the maintainer: one more push, before the soak.** Every framework repository, never the gateway, is pushed once the runtime code has landed and before the soak's test run (about Tuesday 22 December when set; since the 2026-12-16 re-plan, before the January shakedown), on the maintainer's word then: the soak and benchmark VMs clone the framework from GitHub (`bench/VM-SETUP.md`). If SPK-01's measurement needs newer code earlier, that push is asked for separately.
+    - *2026-12-27:* the VMs no longer clone anything (D4 above), so the runs do not wait for this push. It stays on the maintainer's word.
   - The umbrella's `main` is frozen from the cut. The one exception is a newcomer-path fix after a failed fresh-install run, merged into the branch on request.
 - **The toolchain (D7):** `[X-TOOLCHAIN]` below. **The audit (D8, D9):** `[AUD-01]` below. **The carried items (D14):** the seven below.
 
@@ -124,6 +128,7 @@ Seven items the roadmap did not hold, from `Retro_Beta7.md` §6 and `Log_Beta7.m
   - The 72 h tooling: result rotation, periodic analysis, alerting, and a shakedown run of several hours. A production image for the workspace. `MAX_REQUESTS` pinned and recorded.
   - *Decided 2026-12-05:* the harness alerts the maintainer, who checks within 12 h, holidays included (the beta8 soak runs over Christmas); it never restarts the app, since a restart would hide a leak. The RC1 soak's VM stays up four weeks or more. The maintainer requests the VM quota on Monday 7 December.
   - *Amended 2026-12-16 (D2, D4):* client-like VMs replace host 1 and host 2 for beta8; G keeps its spec. The tooling gains a client-like mode before the January runs: no CPU sets, the soak's two k6 on G, and the gateway's runs driven from G. The beta8 soak no longer runs over Christmas; the alerting rule stays. The quota request follows the client-like sizes.
+  - *Amended 2026-12-27 (D4):* one generator per project. The tooling is written for both projects and tried end to end on a laptop, a function check and never a figure (`Log_Beta8.md`, 2026-12-28); the machines remain to be provisioned.
 - **`[X-WAVE]` Beta8 release mechanics** (M).
   - The branches: cut on 2026-11-20 (above).
   - CHANGELOG headings `## [0.1.0-beta8] — 2026-12`. `Log_Beta8.md` is kept from the kickoff on, and `Retro_Beta8.md` follows.
@@ -270,6 +275,8 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
         - Prerequisites: `[X-PREREQ-INFRA]`.
         - *Schedule (D2, set 2026-12-05):* runtime-final by Tuesday 22 December, the shakedown that day, the run from Wednesday 23 to Saturday 26, the exit-gate check on Sunday 27 and Monday 28. A failed run adds about 4 days.
         - *Amended 2026-12-16 (D2, D4, D5):* the soak runs in January on client-like VMs, one per stack (2 dedicated vCPU, 4 GB), both driven from G, each stack at half the breaking point measured on its VM. The formal runtime-final is the eve of the shakedown; the tag follows the exit-gate check, about ten days after the first measurement VM.
+        - *Amended 2026-12-27 (D4):* each stack has its own generator. The fault plan covers the upstream, Redis, PostgreSQL, a full database pool and a rolling restart; the shakedown injects each of them once.
+        - *2026-12-28:* the compiled-against-normal parity is shown on the workspace's production image: 29 requests, no difference (`bench/soak/parity.py`).
         
 
 ### `[GATE-03]` EcoShield-Gateway Beta + FinOps Benchmark
@@ -280,7 +287,7 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
         
     - The benchmark report is a v1 launch asset **and** the empirical proof for success indicator #2 (memory-growth slope + measured RAM factor + crossover point, per the beta6 `[BENCH-05]` reframing — never a bare "$5\text{–}10\times$").
 
-    - *Kickoff state 2026-11-20:* GATE-03 closes the open `[GATE-02]` items: the OPS-01/02 probes and drain, metrics, and a per-step warm-up in the ladder.
+    - *Kickoff state 2026-11-20:* GATE-03 closes the open `[GATE-02]` items: the OPS-01/02 probes and drain, metrics, and a per-step warm-up in the ladder. *2026-12-28:* all four are written and tried on the production image; what remains is the campaign.
         - The gateway's 0.3.0 is tagged after the framework wave by design, since its releases install from Packagist. Exit gate #5 is met before the tag on a production-image variant built from the local beta8 tree (kickoff decision D1).
         - The benchmark runs on host 2, driven from generator G. `BENCHMARK_RESULTS.md` is in French and records both machines.
         - *Since 2026-12-16 (D4):* on client-like VMs. The baseline (2 dedicated vCPU, 4 GB, the whole stack on one VM) meets exit gate #5 before the tag. The eight single changes run beside or after the soak, before the gateway's 0.3.0, and the report gets them as an addendum.

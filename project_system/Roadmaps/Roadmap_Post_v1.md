@@ -1,7 +1,7 @@
 ---
 title: "Waffle Framework - Post-v1.0 Backlog (Vision 2027+)"
 date_created: '2026-04-13'
-date_updated: '2026-12-05'
+date_updated: '2026-12-28'
 type: roadmap
 status: draft
 tags:
@@ -77,9 +77,10 @@ The maintainer's verdicts of 2026-12-05 (`Roadmap_Beta8.md` AXE 1): `[ASYNC-01]`
     
 - **Web profiler UI** — headers ship in beta7; visual tooling is 1.x.
     
-- **PHP 8.6 as the default runtime (1.1)** — decided 2026-11-22 (the maintainer): v1 stays on PHP 8.5 (8.5.13 on FrankenPHP 1.13.6 at the beta8 audit) through the freeze, the RC1 soak and Gold; the composer floor `^8.5.12` already admits 8.6.
+- **PHP 8.6 as the default runtime (1.1)** — decided 2026-11-22 (the maintainer): v1 stays on PHP 8.5 (8.5.13 on FrankenPHP 1.13.6 at the beta8 audit, 8.5.14 on FrankenPHP 1.14.3 since 2026-12-27) through the freeze, the RC1 soak and Gold; the composer floor `^8.5.12` already admits 8.6.
     - *Measured 2026-11-22:* all 27 suites give a clean `OK` on PHP 8.6.0 (FrankenPHP 1.14.0 image `1.14-php8.6-trixie`), no failure, no PHPUnit issue, no deprecation. APCu, phpredis and ext-yaml have no PHP 8.6 release yet: the probe built them from their development commits; the 8.6 images also drop `mbstring` and PECL, so the images must install them.
-    - *Not measured yet:* worker mode under FrankenPHP 1.14, igor / Mago / Psalm running on 8.6, performance, the EcoShield gateway.
+    - *The tag trap:* since FrankenPHP 1.14.0, the `-php8-` image tags carry PHP 8.6. Every image pins `php8.5`, by digest.
+    - *Not measured yet:* worker mode on PHP 8.6 (FrankenPHP 1.14 itself runs the 8.5 images), igor / Mago / Psalm running on 8.6, performance, the EcoShield gateway.
     - *Acceptance for 1.1:* the extensions released for 8.6; every image on a `php8.6` tag pinned by digest; `wfl dod` green and `wfl igor` 0 KO everywhere on 8.6; the drain check and a benchmark on the production image against the 8.5 baseline (AGENTS.md §7); the floor raised to `^8.6` only in a minor that says so.
     
 
