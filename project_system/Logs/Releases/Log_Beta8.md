@@ -1245,6 +1245,18 @@ waited on, in one interview.
   - The gateway moves from Mago 1.59.0 to 1.61.0, which found eight needless `?->` in two of its tests.
   - The 27 gated components pass Mago and their tests through it, the labs' answer key and the sandbox too, and the
     gateway its four checks and 236 tests on the local beta8.
+- **The maintainer can take a whole triage at once** (`wfl audit:sign <version> --run <run> --as-proposed`), in their
+  own terminal only: every finding still open under its proposal, one confirmation, all recorded or none. A postponed
+  finding keeps its triager's note as its residual risk.
+- **CI of the 28 December push** (umbrella `f53b6df`), read the same morning. 19 of the 25 libraries are red, as
+  expected until the wave: their locks still install the beta7 `contracts` and `utils`. The umbrella had two failures of
+  its own:
+  - a test of the benchmark tools meant "no Docker" by a path of `/usr/bin:/bin`, where GitHub's runner has one; it now
+    brings a Docker that fails, and a machine without any;
+  - the skeleton, which has no lock, took Mago 1.72.3 four minutes before that release had its files, and got a 404.
+    The checked launcher runs the version it names, whatever Composer installed.
+- **Stopping a soak stack left the Ember recorders behind:** Compose leaves the services of a profile out of `down`.
+  `soak.py down` now names every profile.
 
 ## 1. Technical changelog (what changed)
 
