@@ -177,6 +177,9 @@ proposes. Then ask them to decide each finding, and wait.
 - `/audit` in the cockpit lists the ledger by severity and records each decision with their name, the
   date and a fingerprint of the finding.
 - In a terminal of their own: `wfl audit:sign <version> <ID> fix|accept|post-v1 "reason" --residual "…"`.
+- When they accept the triage as a whole: `wfl audit:sign <version> --run <run> --as-proposed`, in that terminal too.
+  It lists every finding still open under its proposal, asks for their number, and records all or none. A
+  postponed finding keeps the triager's note as its residual risk, so the triager writes one for each.
   It asks them to type the ID back.
 - A risk acceptance and a move to post-v1 carry a reason and the residual risk: what stays exposed, and
   to whom. A move to post-v1 is a risk acceptance for v1. A CRITICAL can only be fixed or accepted.

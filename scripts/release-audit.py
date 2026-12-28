@@ -1703,31 +1703,82 @@ def cmd_sign(a: argparse.Namespace) -> int:
                           'to type the finding ID, or decide in the cockpit (/audit).')
     rd = resolve_run(a)
     ledger = load_ledger(rd)
+    if a.as_proposed:
+        return sign_as_proposed(a, rd, ledger, via)
+    if not a.id or not a.choice:
+        raise Problem('give a finding ID and a choice, or --as-proposed for every finding still open')
     f = find(ledger, a.id)
-    reason = (a.reason or '').strip()
-    residual = (a.residual or '').strip()
-    if a.choice in ('accept', 'post-v1') and not reason:
-        raise Problem(f'a {a.choice} decision needs its reason, in quotes')
-    if a.choice in ('accept', 'post-v1') and not residual:
-        raise Problem(f'a {a.choice} decision needs its residual risk: --residual "what stays exposed, and to whom"')
-    if a.choice == 'post-v1' and f.get('severity') == 'CRITICAL':
-        raise Problem('a CRITICAL cannot move to post-v1: fix it or accept the risk')
+    decision = decision_on(f, a.choice, (a.reason or '').strip(), (a.residual or '').strip(), via)
     if via == 'terminal':
         # Say "the finding ID" outright: the earlier "Type <ID> to record <choice>" read as "type the choice".
         typed = input(f'{a.id} → {a.choice}. To confirm, type the finding ID ({a.id}), not the choice: ').strip()
         if typed != a.id:
             raise Problem(f'the ID typed ("{typed}") does not match {a.id}: nothing recorded (type the finding ID itself, not the choice)')
+    record(f, decision)
+    save_signed(rd, ledger)
+    say(f"✓ {a.id}: {a.choice}" + (f" ({decision['reason']})" if decision['reason'] else '') + f" · {decision['by']} · {decision['at']}")
+    return 0
+
+
+def decision_on(f: dict, choice: str, reason: str, residual: str, via: str) -> dict:
+    """The decision to record on one finding, or a Problem when something it needs is missing."""
+    if choice in ('accept', 'post-v1') and not reason:
+        raise Problem(f'a {choice} decision needs its reason, in quotes')
+    if choice in ('accept', 'post-v1') and not residual:
+        raise Problem(f'a {choice} decision needs its residual risk: --residual "what stays exposed, and to whom"')
+    if choice == 'post-v1' and f.get('severity') == 'CRITICAL':
+        raise Problem('a CRITICAL cannot move to post-v1: fix it or accept the risk')
+    return {'choice': choice, 'reason': reason, 'residual_risk': residual, 'by': git_user(), 'at': now(),
+            'via': via, 'subject': subject_of(f)}
+
+
+def record(f: dict, decision: dict) -> None:
     if f.get('decision'):
         f.setdefault('decision_history', []).append(f['decision'])
-    f['decision'] = {'choice': a.choice, 'reason': reason, 'residual_risk': residual, 'by': git_user(), 'at': now(),
-                     'via': via, 'subject': subject_of(f)}
-    if a.choice == 'fix':
+    f['decision'] = decision
+    if decision['choice'] == 'fix':
         f['status'] = 'fixed' if f.get('status') == 'fixed' else 'open'
     else:
-        f['status'] = 'accepted' if a.choice == 'accept' else 'deferred'
+        f['status'] = 'accepted' if decision['choice'] == 'accept' else 'deferred'
+
+
+def save_signed(rd: Path, ledger: dict) -> None:
     write_json(rd / 'ledger.json', ledger)
     write_atomic(rd / 'ledger.md', render_ledger(ledger))
-    say(f"✓ {a.id}: {a.choice}" + (f' ({reason})' if reason else '') + f" · {f['decision']['by']} · {f['decision']['at']}")
+
+
+def sign_as_proposed(a: argparse.Namespace, rd: Path, ledger: dict, via: str) -> int:
+    """The triage's proposal for every finding still open, all or none. A postponed or accepted finding keeps the
+    triager's note as its residual risk, so each decision says what stays."""
+    if via != 'terminal':
+        raise Problem('--as-proposed is typed in your own terminal: the /audit pane decides one finding at a time')
+    if a.id:
+        raise Problem('--as-proposed decides every finding still open: give no finding ID')
+    waiting = [f for f in findings_of(ledger) if not f.get('decision')]
+    if not waiting:
+        raise Problem('every finding is decided already')
+    reason = f'as the triage proposed: {len(waiting)} decision(s) taken as a whole'
+    signed, groups = [], {}
+    for f in waiting:
+        choice = f.get('proposal')
+        if choice not in CHOICES:
+            raise Problem(f"{f['id']}: the triage proposes nothing for it: decide it alone, then run this again")
+        residual = '' if choice == 'fix' else ((a.residual or '').strip() or str(f.get('notes') or '').strip())
+        try:
+            signed.append((f, decision_on(f, choice, reason, residual, via)))
+        except Problem as problem:
+            raise Problem(f"{f['id']}: {problem}") from None
+        groups.setdefault(choice, []).append(f['id'])
+    for choice in CHOICES:
+        if choice in groups:
+            say(f"  {choice:<8} {len(groups[choice]):>3}  {' '.join(groups[choice])}")
+    typed = input(f'To record these {len(waiting)} decisions, type their number ({len(waiting)}): ').strip()
+    if typed != str(len(waiting)):
+        raise Problem(f'"{typed}" is not {len(waiting)}: nothing recorded')
+    for f, decision in signed:
+        record(f, decision)
+    save_signed(rd, ledger)
+    say(f"✓ {len(signed)} decisions recorded ({', '.join(f'{c} {len(ids)}' for c, ids in groups.items())}) · {signed[0][1]['by']}")
     return 0
 
 
@@ -1848,10 +1899,11 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument('--json', action='store_true')
     sp.set_defaults(fn=cmd_check)
 
-    sp = add('sign', "record the maintainer's decision on one finding")
-    sp.add_argument('id')
-    sp.add_argument('choice', choices=CHOICES)
+    sp = add('sign', "record the maintainer's decision on one finding, or on all of them as the triage proposed")
+    sp.add_argument('id', nargs='?')
+    sp.add_argument('choice', nargs='?', choices=CHOICES)
     sp.add_argument('reason', nargs='?', default='')
+    sp.add_argument('--as-proposed', action='store_true', help="every finding still open takes the triage's proposal, all or none")
     sp.add_argument('--residual', default='', help='accept and post-v1: the residual risk (what stays exposed, and to whom)')
     sp.set_defaults(fn=cmd_sign)
 

@@ -504,6 +504,54 @@ class AuditTest(unittest.TestCase):
         m = json.loads((self.rd() / 'manifest.json').read_text())
         self.assertIn('changed after its decision', ' '.join(ra.validate(changed, m, gate=False)[0]))
 
+    def test_sign_as_proposed_records_every_open_finding_at_once(self) -> None:
+        m = self.init()
+        self.write_ledger(self.finding(), self.finding(id='S-A05-02', severity='LOW', moscow='COULD', proposal='post-v1', notes='Internal, no BC cost.'),
+                          self.finding(id='S-A05-03', proposal='fix'))
+        self.assertEqual(self.sign('S-A05-03', 'accept', 'known', '--residual', 'none')[0], 0)
+        earlier = self.ledger()['findings'][2]
+
+        code, out, err = self.sign('--as-proposed', typed='2')
+
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r'fix +1 +S-A05-01\n +post-v1 +1 +S-A05-02')
+        first, second, third = self.ledger()['findings']
+        self.assertEqual((first['status'], first['decision']['choice'], first['decision']['by'], first['decision']['via']),
+                         ('open', 'fix', 'Maintainer Name', 'terminal'))
+        self.assertEqual((second['status'], second['decision']['choice'], second['decision']['residual_risk']),
+                         ('deferred', 'post-v1', 'Internal, no BC cost.'))
+        self.assertIn('the triage proposed', second['decision']['reason'])
+        self.assertEqual(third, earlier)  # decided before: left alone
+        self.assertEqual(ra.validate(self.ledger(), m, gate=False)[0], [])
+        self.assertIn('S-A05-02', (self.rd() / 'ledger.md').read_text())
+        self.assertIn('every finding is decided', self.sign('--as-proposed', typed='0')[2])
+
+    def test_sign_as_proposed_records_nothing_when_anything_is_missing(self) -> None:
+        self.init()
+        plain, late = self.finding(), self.finding(id='S-A05-02', proposal='post-v1', notes='n')
+        for findings, args, typed, expected in (
+            ([plain, late], ['--as-proposed'], '3', 'nothing recorded'),
+            ([plain, late], ['--as-proposed'], 'S-A05-01', 'nothing recorded'),
+            ([plain, {**late, 'notes': ''}], ['--as-proposed'], '2', 'S-A05-02: a post-v1 decision needs its residual risk'),
+            ([plain, {**late, 'severity': 'CRITICAL'}], ['--as-proposed'], '2', 'S-A05-02: a CRITICAL cannot move to post-v1'),
+            ([plain, {**late, 'proposal': None}], ['--as-proposed'], '2', 'S-A05-02: the triage proposes nothing'),
+            ([plain, late], ['S-A05-01', 'fix', '--as-proposed'], '2', 'give no finding ID'),
+            ([plain, late], ['S-A05-01'], 'S-A05-01', 'a finding ID and a choice'),
+        ):
+            self.write_ledger(*findings)
+            code, _, err = self.sign(*args, typed=typed)
+            self.assertEqual(code, 1, expected)
+            self.assertIn(expected, err)
+            self.assertEqual([f['decision'] for f in self.ledger()['findings']], [None, None])
+
+    def test_sign_as_proposed_is_for_the_maintainers_terminal_alone(self) -> None:
+        self.init()
+        self.write_ledger(self.finding())
+        with mock.patch.dict(os.environ, {'CLAUDECODE': '1'}):
+            self.assertIn('refuses a command an AI agent runs', self.sign('--as-proposed', typed='1')[2])
+        self.assertIn('in your own terminal', self.sign('--as-proposed', via='cockpit')[2])
+        self.assertIsNone(self.ledger()['findings'][0]['decision'])
+
     def test_the_pane_path_needs_its_one_time_token(self) -> None:
         # S-AG-01: WFL_AUDIT_SIGNER=cockpit alone, as a child of Claude's shell could set it, records nothing.
         self.init()

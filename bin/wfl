@@ -193,6 +193,7 @@ ${C_DIM}RELEASE AUDIT${C_RST}  (the release-audit skill drives the agents; files
   audit:link <ver> --tickets <dir>   each decided fix's roadmap item and ticket, from the ticket files (never a decision)
   audit:check <ver>|--latest [--gate [--for <release>]] [--render]   the ledger against the run; --gate: complete, decided, fixed, released, covered
   audit:sign <ver> <ID> fix|accept|post-v1 ["reason"] [--residual "risk"]   the maintainer's decision, typed in their own terminal (or /audit)
+  audit:sign <ver> --as-proposed   every finding still open takes the triage's proposal, all or none, after one confirmation (terminal only)
   audit:fixed <ver> <ID> <repo>@<sha>   record the commit that fixed a finding, once its fix-check HOLDS
   audit:profile <ver> [--profile thorough|balanced|economy] [--model r=m] [--effort r=e] [--wave N]   who runs the agents from now on
 
