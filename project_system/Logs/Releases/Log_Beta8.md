@@ -1233,6 +1233,18 @@ waited on, in one interview.
   Two time limits still pass, `?timeout=…&read_write_timeout=…`: the documentation offers them for the cache, and the
   default skeleton gives one address, `REDIS_DSN`, to the cache, the rate limiter, the breakers and the passkeys. The
   workspace's own factory still ignores the end of the address: the decision named the skeleton alone.
+- **PHP `^8.5.14` is required everywhere**: the template, the 25 libraries, the three apps, the labs and the gateway.
+  The release now lives in one file, `.php-floor`, which `wfl ci:check` holds every repository to; `wfl php:floor
+  <release>` moves it (manifests, CI, lock hashes) and puts back a lock whose packages would move. It was the third
+  such pass by hand.
+  - Each component's changelog now announces the raised minimum, as `BC-POLICY.md` §5 asks; none did.
+- **Mago is checked before it runs, as igor-php is.** `scripts/mago-pinned.sh` holds the SHA-256 of the 1.61.0
+  archives; every repository carries it, and the Composer scripts, the CI, the git hook and the audit go through it.
+  `vendor/bin/mago` downloads its program and runs it as it comes. The program installed here was the published one,
+  byte for byte.
+  - The gateway moves from Mago 1.59.0 to 1.61.0, which found eight needless `?->` in two of its tests.
+  - The 27 gated components pass Mago and their tests through it, the labs' answer key and the sandbox too, and the
+    gateway its four checks and 236 tests on the local beta8.
 
 ## 1. Technical changelog (what changed)
 

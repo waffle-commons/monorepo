@@ -1,4 +1,4 @@
-"""Tests for three rules of scripts/ci-check.py (`wfl ci:check`): D15, GW-09 and the igor runner.
+"""Tests for five rules of scripts/ci-check.py (`wfl ci:check`): D15, GW-09, the igor and Mago runners, the PHP floor.
 
   * dry run (D15, decided 2026-12-05): release-wave.yml as committed passes, and each way back to a LIVE tag
     push is reported: the old DRY_RUN expression, a run-name on another condition, a dispatch input that
@@ -8,7 +8,10 @@
     skeleton's, tag and digest, in a temporary umbrella; no gateway checkout, or a kind it never names, is a
     note, never a finding;
   * igor runner: .igor-version, .igor-sha256, scripts/igor-pinned.sh and every repository's copy pin one release,
-    and `composer igor` runs that copy, never the bootstrapper. The umbrella's own files are checked as committed.
+    and `composer igor` runs that copy, never the bootstrapper. The umbrella's own files are checked as committed;
+  * mago runner: scripts/mago-pinned.sh and every repository's copy pin one release, no Composer script and no
+    workflow runs vendor/bin/mago, and each lock has that release;
+  * php floor: every composer.json requires the PHP release of .php-floor, and the CI asserts it.
 
 stdlib unittest; no Docker, no network. Run: python3 -m unittest discover -s scripts/tests (wfl ai:check runs it too)
 """
@@ -189,6 +192,101 @@ class IgorRunnerTest(unittest.TestCase):
         lines = (UMBRELLA / '.igor-sha256').read_text(encoding='utf-8').splitlines()
         self.write('.igor-sha256', '\n'.join(lines[1:]) + '\n')
         self.assertIn('.igor-sha256: needs one checksums.txt line', self.problems())
+
+
+class MagoRunnerTest(unittest.TestCase):
+    WORKFLOW = 'ci.yml'
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.runner = (UMBRELLA / ci_check.MAGO_RUNNER).read_text(encoding='utf-8')
+        self.version = ci_check.mago_pins(str(UMBRELLA))[0]
+        self.write(ci_check.MAGO_RUNNER, self.runner)
+        self.repository('cache', self.runner)
+        self.repository('skeleton', IgorRunnerTest.french(self.runner))
+        self.write(self.WORKFLOW, '# vendor/bin/mago downloads its program unchecked\nrun: bash scripts/mago-pinned.sh lint\n')
+
+    def write(self, name: str, text: str) -> None:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+
+    def repository(self, name: str, runner: str, linter: str = 'bash scripts/mago-pinned.sh lint', locked: str | None = None) -> None:
+        self.write(f'{name}/composer.json', json.dumps({'scripts': {'linter': linter, 'mago': ['@linter']}}, indent=4))
+        self.write(f'{name}/composer.lock', json.dumps({'packages': [], 'packages-dev': [
+            {'name': 'carthage-software/mago', 'version': locked or self.version}]}))
+        self.write(f'{name}/{ci_check.MAGO_RUNNER}', runner)
+
+    def problems(self) -> str:
+        return '\n'.join(f'{where}: {detail}' for where, _, detail
+                         in ci_check.mago_problems(str(self.root), ['cache'], ['skeleton'], [self.WORKFLOW]))
+
+    def test_the_committed_runner_pins_one_release_for_every_platform(self) -> None:
+        version, sums = ci_check.mago_pins(str(UMBRELLA))
+        self.assertRegex(version, r'^\d+\.\d+\.\d+$')
+        self.assertEqual(sorted(sums), ci_check.MAGO_PLATFORMS)
+        self.assertEqual(len(set(sums.values())), len(sums))
+
+    def test_equal_copies_pass_and_an_app_may_write_french(self) -> None:
+        self.assertEqual(self.problems(), '')
+
+    def test_a_missing_or_altered_copy_is_reported(self) -> None:
+        self.repository('skeleton', IgorRunnerTest.french(self.runner).replace('[ "$got" = "$sha256" ] ||', 'true ||'))
+        (self.root / 'cache' / ci_check.MAGO_RUNNER).unlink()
+        self.assertIn('cache/scripts/mago-pinned.sh: missing', self.problems())
+        self.assertIn('skeleton/scripts/mago-pinned.sh: its commands differ', self.problems())
+
+    def test_a_composer_script_or_a_workflow_that_runs_the_bootstrapper_is_reported(self) -> None:
+        self.repository('cache', self.runner, linter='vendor/bin/mago lint')
+        self.write(self.WORKFLOW, 'jobs:\n  run: vendor/bin/mago lint\n')
+        self.assertIn('cache/composer.json: line 3: vendor/bin/mago', self.problems())
+        self.assertIn('ci.yml: line 2: vendor/bin/mago', self.problems())
+
+    def test_a_lock_with_another_release_is_reported_and_a_missing_lock_is_not(self) -> None:
+        self.repository('cache', self.runner, locked='0.0.1')
+        self.assertIn('cache/composer.lock: has Mago 0.0.1', self.problems())
+        (self.root / 'cache/composer.lock').unlink()
+        self.assertEqual(self.problems(), '')
+
+    def test_a_runner_without_a_sum_or_with_two_versions_is_reported(self) -> None:
+        for broken in (self.runner.replace("platform='x86_64-apple-darwin'", "platform='x86_64-apple-darwin' #"),
+                       self.runner.replace(f"VERSION='{self.version}'", f"VERSION='{self.version}'\nVERSION='0.0.1'")):
+            self.write(ci_check.MAGO_RUNNER, broken)
+            self.assertIn('scripts/mago-pinned.sh: pins', self.problems())
+
+    def test_the_labs_are_checked_too(self) -> None:
+        self.assertEqual(ci_check.MAGO_APPS, (*ci_check.IGOR_APPS, 'academy/labs'))
+
+
+class PhpFloorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'cache').mkdir()
+        self.state('8.5.14', '^8.5.14', 'PHP_VERSION_ID >= 80514')
+
+    def state(self, floor: str, php: str, assertion: str) -> None:
+        (self.root / '.php-floor').write_text(floor + '\n', encoding='utf-8')
+        (self.root / 'cache/composer.json').write_text(json.dumps({'require': {'php': php}}), encoding='utf-8')
+        (self.root / 'ci.yml').write_text(f"php -r 'exit({assertion} ? 0 : 1);'\n", encoding='utf-8')
+
+    def problems(self) -> list[str]:
+        return [f'{where}: {detail}' for where, _, detail in ci_check.php_floor_problems(str(self.root), ['cache'], ['ci.yml'])]
+
+    def test_the_floor_of_the_file_everywhere_passes(self) -> None:
+        self.assertEqual(self.problems(), [])
+
+    def test_a_repository_and_a_workflow_left_behind_are_reported(self) -> None:
+        self.state('8.5.15', '^8.5.14', 'PHP_VERSION_ID >= 80514')
+        self.assertEqual(self.problems(), ["cache/composer.json: require.php is '^8.5.14', .php-floor needs '^8.5.15'",
+                                           'ci.yml: CI does not assert PHP_VERSION_ID >= 80515'])
+
+    def test_a_file_that_names_no_release_is_reported(self) -> None:
+        self.state('8.5', '^8.5', 'PHP_VERSION_ID >= 80500')
+        self.assertEqual(self.problems(), [".php-floor: '8.5' is not a PHP release"])
 
 
 class GatewayPinTest(unittest.TestCase):

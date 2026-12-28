@@ -59,7 +59,7 @@ docker exec -w /waffle-commons/security waffle-dev composer tests 2>&1 | tee sec
 | FrankenPHP / Caddy | The application server. |
 | `ext-yaml` (PECL) | Required by `waffle-commons/config`. |
 
-`vendor/bin/mago`, `vendor/bin/phpunit`, `vendor/bin/psalm` are resolved per-component by Composer — they aren't globally installed.
+Mago, PHPUnit and Psalm are installed per component by Composer, not globally. Mago and igor-php run through `scripts/mago-pinned.sh` and `scripts/igor-pinned.sh`, which check the release before they run it.
 
 ## Sandbox services on `waffle-network`
 

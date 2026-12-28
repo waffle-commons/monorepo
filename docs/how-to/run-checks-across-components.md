@@ -75,6 +75,8 @@ IGOR_VERSION=x.y.z IGOR_SHA256=<sum> ./igor.sh -c runtime
 
 To move the ecosystem to another release: `.igor-version`, `.igor-sha256`, `VERSION` and the four sums in `scripts/igor-pinned.sh`, its copies, `IGOR_VERSION` and `IGOR_SHA256_LINUX_AMD64` in every CI workflow, and the constraint in every `composer.json`. `wfl ci:check` names what is left; `wfl ci:check --online` compares the sums with the published ones.
 
+Mago follows the same rule, through `scripts/mago-pinned.sh`. To move to another release: `VERSION` and the six sums there (GitHub shows each archive's digest on the release's page), its copies, the constraint in every `composer.json` and the lock beside it. The same two commands check the result.
+
 > The same audit is also available from the application console as **`igor:audit`** (`Waffle\Commons\Console\Command\MemoryAuditCommand`), a thin command whose `proc_open` engine lives in `waffle-commons/runtime`. See the [Console reference](../../documentation/reference/console.md#igoraudit).
 
 ## Exit codes

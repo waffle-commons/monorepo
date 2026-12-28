@@ -103,6 +103,15 @@ class DodNestedTest(unittest.TestCase):
         self.assertIn('DoD PASS — auth', done.stdout)
         self.assertIn('/waffle-commons/auth composer mago', self.calls())
 
+    def test_mago_is_put_in_place_before_its_output_is_judged(self) -> None:
+        self.repository('auth')
+
+        self.assertEqual(self.dod('auth').returncode, 0)
+
+        calls = self.calls()
+        self.assertLess(calls.index('/waffle-commons/auth bash /waffle-commons/scripts/mago-pinned.sh --version'),
+                        calls.index('/waffle-commons/auth composer mago'))
+
     def test_the_auditor_is_put_in_place_by_the_pinned_runner_before_the_gate(self) -> None:
         self.repository('auth')
 

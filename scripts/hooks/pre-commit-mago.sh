@@ -121,13 +121,13 @@ for ZFILE in "$TMP"/*.z; do
   fi
 
   printf '\033[0;36m→ mago fmt --check  [%s]\033[0m\n' "$comp"
-  if ! xargs -0 docker exec -w "/waffle-commons/$comp" "$CONTAINER" vendor/bin/mago fmt --check -- < "$ZFILE"; then
+  if ! xargs -0 docker exec -w "/waffle-commons/$comp" "$CONTAINER" bash /waffle-commons/scripts/mago-pinned.sh fmt --check -- < "$ZFILE"; then
     FAILED=$((FAILED + 1))
     continue
   fi
 
   printf '\033[0;36m→ mago lint         [%s]\033[0m\n' "$comp"
-  if ! xargs -0 docker exec -w "/waffle-commons/$comp" "$CONTAINER" vendor/bin/mago lint -- < "$ZFILE"; then
+  if ! xargs -0 docker exec -w "/waffle-commons/$comp" "$CONTAINER" bash /waffle-commons/scripts/mago-pinned.sh lint -- < "$ZFILE"; then
     FAILED=$((FAILED + 1))
     continue
   fi

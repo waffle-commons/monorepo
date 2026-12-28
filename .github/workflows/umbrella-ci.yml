@@ -167,12 +167,12 @@ jobs:
           coverage: xdebug
           extensions: mbstring, intl, opcache, xml, dom, tokenizer
 
-      # composer.json requires php ^8.5.13: stop here, before anything installs, when
+      # composer.json requires php ^8.5.14: stop here, before anything installs, when
       # setup-php resolves an older 8.5 release.
       - name: Assert the PHP floor
         run: |
-          php -r 'exit(PHP_VERSION_ID >= 80513 ? 0 : 1);' \
-            || { echo "::error::PHP 8.5.13 or later is required; setup-php gave $(php -r 'echo PHP_VERSION;')"; exit 1; }
+          php -r 'exit(PHP_VERSION_ID >= 80514 ? 0 : 1);' \
+            || { echo "::error::PHP 8.5.14 or later is required; setup-php gave $(php -r 'echo PHP_VERSION;')"; exit 1; }
 
       - name: Cache composer
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -188,19 +188,19 @@ jobs:
 
       - name: mago fmt (check)
         working-directory: ${{ matrix.component }}
-        run: vendor/bin/mago fmt --check
+        run: bash scripts/mago-pinned.sh fmt --check
 
       - name: mago lint
         working-directory: ${{ matrix.component }}
-        run: vendor/bin/mago lint
+        run: bash scripts/mago-pinned.sh lint
 
       - name: mago analyze
         working-directory: ${{ matrix.component }}
-        run: vendor/bin/mago analyze
+        run: bash scripts/mago-pinned.sh analyze
 
       - name: mago guard
         working-directory: ${{ matrix.component }}
-        run: vendor/bin/mago guard
+        run: bash scripts/mago-pinned.sh guard
 
       - name: composer audit (DEP-04)
         working-directory: ${{ matrix.component }}
@@ -345,19 +345,19 @@ jobs:
 
       - name: mago fmt (check)
         working-directory: workspace
-        run: vendor/bin/mago fmt --check
+        run: bash scripts/mago-pinned.sh fmt --check
 
       - name: mago lint
         working-directory: workspace
-        run: vendor/bin/mago lint
+        run: bash scripts/mago-pinned.sh lint
 
       - name: mago analyze
         working-directory: workspace
-        run: vendor/bin/mago analyze
+        run: bash scripts/mago-pinned.sh analyze
 
       - name: mago guard
         working-directory: workspace
-        run: vendor/bin/mago guard
+        run: bash scripts/mago-pinned.sh guard
 
       # The tests reach Redis as waffle-redis:6379, its dev-stack name, and
       # PostgreSQL through the DB_* variables a local .env provides; both service
@@ -445,12 +445,12 @@ jobs:
           coverage: xdebug
           extensions: mbstring, intl, opcache, xml, dom, tokenizer, yaml, redis, pdo_pgsql
 
-      # composer.json requires php ^8.5.13: stop here, before anything installs, when
+      # composer.json requires php ^8.5.14: stop here, before anything installs, when
       # setup-php resolves an older 8.5 release.
       - name: Assert the PHP floor
         run: |
-          php -r 'exit(PHP_VERSION_ID >= 80513 ? 0 : 1);' \
-            || { echo "::error::PHP 8.5.13 or later is required; setup-php gave $(php -r 'echo PHP_VERSION;')"; exit 1; }
+          php -r 'exit(PHP_VERSION_ID >= 80514 ? 0 : 1);' \
+            || { echo "::error::PHP 8.5.14 or later is required; setup-php gave $(php -r 'echo PHP_VERSION;')"; exit 1; }
 
       # On the composer.json as Packagist publishes it, before the next step adds
       # its repositories.
@@ -485,19 +485,19 @@ jobs:
 
       - name: mago fmt (check)
         working-directory: skeleton
-        run: vendor/bin/mago fmt --check
+        run: bash scripts/mago-pinned.sh fmt --check
 
       - name: mago lint
         working-directory: skeleton
-        run: vendor/bin/mago lint
+        run: bash scripts/mago-pinned.sh lint
 
       - name: mago analyze
         working-directory: skeleton
-        run: vendor/bin/mago analyze
+        run: bash scripts/mago-pinned.sh analyze
 
       - name: mago guard
         working-directory: skeleton
-        run: vendor/bin/mago guard
+        run: bash scripts/mago-pinned.sh guard
 
       - name: composer audit (DEP-04)
         working-directory: skeleton

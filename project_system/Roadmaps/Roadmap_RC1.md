@@ -41,7 +41,7 @@ aliases: []
 
 ### `[RC-03]` Final Packaging Pass
 
-- Every component's `composer.json`: PHP `^8.5.13` constraint (amended 2026-12-05 from `>=8.5`: the floor since S-A03-04; per the BC ledger §10.5, a 1.x minor may raise it, or require a new extension, when announced), inter-component constraints pinned to `^1.0@RC` then `^1.0`, license/authors/description/keywords complete, `support` links live.
+- Every component's `composer.json`: PHP `^8.5.14` constraint (amended 2026-12-05 from `>=8.5`, then 2026-12-28 from `^8.5.13`: the floor since S-A03-04, kept in `.php-floor` and moved by `wfl php:floor`; per the BC ledger §10.5, a 1.x minor may raise it, or require a new extension, when announced), inter-component constraints pinned to `^1.0@RC` then `^1.0`, license/authors/description/keywords complete, `support` links live.
     
 - README + CHANGELOG finalized per component (the per-component release branches carry exactly this).
     

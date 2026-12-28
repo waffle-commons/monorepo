@@ -101,14 +101,15 @@ printf '%s%s═══ Definition of Done — %s ═══%s\n' "$C_BLD" "$C_CYA"
 fail=0
 
 # --- 1. mago (zero output is clean) --------------------------------------
-# The mago composer package fetches its binary on first use and prints a
-# download progress bar; warm it first so that banner is never read as a finding.
-dx sh -c 'test -x vendor/bin/mago && vendor/bin/mago --version' >/dev/null 2>&1 || true
+# scripts/mago-pinned.sh puts the pinned release in the component's vendor/ once
+# its archive is checked, and says so when it downloads it: do that first, so the
+# line is never read as a finding. A refused archive fails composer mago below.
+dx bash /waffle-commons/scripts/mago-pinned.sh --version >/dev/null 2>&1 || true
 info "1/6 composer mago (must be ZERO output)…"
 mago_out="$(dx composer mago 2>&1)"; mago_code=$?
 # "Zero output" means zero DIAGNOSTICS. A clean mago run still emits its own
 # confirmation lines (" INFO All files are already formatted.", " INFO No issues
-# found.") and Composer echoes its "> vendor/bin/mago …" script lines — both are
+# found.") and Composer echoes its "> bash scripts/mago-pinned.sh …" script lines — both are
 # benign. Anything else on a non-blank line (WARNING/ERROR/HELP/NOTE or finding
 # text), or a non-zero exit, means NOT clean. Native-first: no baselines.
 mago_noise="$(printf '%s\n' "$mago_out" | grep -vE '^[[:space:]]*$|^> |^[[:space:]]*INFO ' || true)"

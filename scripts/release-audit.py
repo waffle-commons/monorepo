@@ -321,7 +321,7 @@ def toolchain() -> dict:
         m = re.search(r"^ARG FRANKEN_VERSION='?([0-9.]+)", dockerfile.read_text(encoding='utf-8'), re.M)
         franken = m.group(1) if m else 'unknown'
     igor = (ROOT / '.igor-version').read_text(encoding='utf-8').strip() if (ROOT / '.igor-version').is_file() else 'unknown'
-    mago = docker_out(['vendor/bin/mago', '--version'], '/waffle-commons/contracts') or 'unknown'
+    mago = docker_out(['bash', '/waffle-commons/scripts/mago-pinned.sh', '--version'], '/waffle-commons/contracts') or 'unknown'
     return {
         'php': docker_out(['php', '-r', 'echo PHP_VERSION;']) or 'unknown',
         'frankenphp': franken,
@@ -620,7 +620,7 @@ def evidence_for(repo: dict, out: Path) -> dict:
     host = ROOT / repo['path']
     summary: dict = {'repo': repo['name'], 'sha': repo['sha'], 'collected': now(), 'tools': {}}
 
-    code, stdout, stderr = run_tool(['docker', 'exec', '-w', workdir, CONTAINER, 'vendor/bin/mago', 'lint',
+    code, stdout, stderr = run_tool(['docker', 'exec', '-w', workdir, CONTAINER, 'bash', '/waffle-commons/scripts/mago-pinned.sh', 'lint',
                                      '--only', METRIC_RULES, '--reporting-format', 'json'])
     data = parse_json(stdout)
     (out / 'mago-metrics.json').write_text(stdout or stderr, encoding='utf-8')

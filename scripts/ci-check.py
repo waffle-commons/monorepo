@@ -33,20 +33,23 @@ and, for the umbrella:
               skeleton, workspace, academy/sandbox and the gateway (when its checkout is there) the same
               commands with French comments and messages, and `composer igor` runs that copy, never
               vendor/bin/igor-php, which downloads the auditor unchecked
+  mago runner scripts/mago-pinned.sh pins one Mago release and its sum for each supported platform. The same
+              repositories carry it, and academy/labs; no Composer script and no workflow runs
+              vendor/bin/mago, which downloads its program unchecked, and each lock has that release
   composer    every setup-php `tools:` names Composer as `composer:X.Y.Z@sha256:<hash>`, one value
               in every workflow (setup-php checks the download only when the hash is given)
   codecov     codecov-action runs a fixed CLI release (`version: vX.Y.Z`), not `latest`
 
 With `--online` (network), also: every pinned action SHA is the commit its version comment names
-(git ls-remote, tags peeled); every line of `.igor-sha256` is in the igor release's checksums.txt; the Composer
-hash matches getcomposer.org's; the TruffleHog image digest is what its tag resolves to on ghcr.io;
-the Codecov CLI release exists.
+(git ls-remote, tags peeled); every line of `.igor-sha256` is in the igor release's checksums.txt; Mago's sums are
+the digests GitHub gives for the release's archives; the Composer hash matches getcomposer.org's; the TruffleHog
+image digest is what its tag resolves to on ghcr.io; the Codecov CLI release exists.
   checkout    every actions/checkout of the component workflows, umbrella-ci and fresh-install sets
               `persist-credentials: false`, so no later step finds the token in `.git/config`
               (release-wave keeps its own token handling)
-  php floor   every composer.json of the ecosystem requires php ^8.5.13 or later, and the
-              component CI (template, libraries, umbrella-ci) asserts PHP_VERSION_ID >= 80513
-              before it installs anything (S-B1-07)
+  php floor   every composer.json of the ecosystem requires the PHP release of `.php-floor`, and the
+              component CI (template, libraries, umbrella-ci) asserts its PHP_VERSION_ID before it
+              installs anything (S-B1-07); `wfl php:floor <release>` moves them all
   security    component-template's SECURITY.md names both private channels, the response time
               and the supported versions; every library carries the same file, and skeleton the
               French policy (S-B1-08)
@@ -207,6 +210,29 @@ def runner_commands(text):
     return [re.sub(r'\b(note|fail) "[^"]*"', r'\1 ""', line) for line in kept]
 
 
+def runner_copy_problems(root, runner, rule, libraries, apps):
+    """A pinned launcher needs a copy in each repository, tracked by git: the same text in a library, the same
+    commands in a template app, whose comments and messages are French."""
+    problems = []
+    with open(os.path.join(root, runner), encoding="utf-8") as fh:
+        reference = fh.read()
+    for repository in libraries + apps:
+        copy = os.path.join(root, repository, runner)
+        if not os.path.isfile(copy):
+            problems.append((f"{repository}/{runner}", rule, f"missing: copy {runner}"))
+            continue
+        if subprocess.run(["git", "-C", os.path.join(root, repository), "check-ignore", "-q", runner],
+                          capture_output=True).returncode == 0:
+            problems.append((f"{repository}/{runner}", rule, "ignored by git: only this checkout has it"))
+        with open(copy, encoding="utf-8") as fh:
+            text = fh.read()
+        if repository in libraries and text != reference:
+            problems.append((f"{repository}/{runner}", rule, f"differs from {runner}"))
+        elif runner_commands(text) != runner_commands(reference):
+            problems.append((f"{repository}/{runner}", rule, f"its commands differ from {runner}"))
+    return problems
+
+
 def igor_problems(root, libraries, apps):
     """What would let `composer igor` or `wfl igor` run another igor-php than the one release pinned."""
     problems = []
@@ -221,20 +247,8 @@ def igor_problems(root, libraries, apps):
         problems.append((IGOR_RUNNER, "igor runner", f"pins {pinned or 'no version'}, .igor-version is {version}"))
     if dict(re.findall(r"platform='(\w+)'\s+sha256='([0-9a-f]{64})'", runner)) != sums:
         problems.append((IGOR_RUNNER, "igor runner", "its sums are not those of .igor-sha256"))
+    problems += runner_copy_problems(root, IGOR_RUNNER, "igor runner", libraries, apps)
     for repository in libraries + apps:
-        copy = os.path.join(root, repository, IGOR_RUNNER)
-        if not os.path.isfile(copy):
-            problems.append((f"{repository}/{IGOR_RUNNER}", "igor runner", f"missing: copy {IGOR_RUNNER}"))
-        else:
-            if subprocess.run(["git", "-C", os.path.join(root, repository), "check-ignore", "-q", IGOR_RUNNER],
-                              capture_output=True).returncode == 0:
-                problems.append((f"{repository}/{IGOR_RUNNER}", "igor runner", "ignored by git: only this checkout has it"))
-            with open(copy, encoding="utf-8") as fh:
-                text = fh.read()
-            if repository in libraries and text != runner:
-                problems.append((f"{repository}/{IGOR_RUNNER}", "igor runner", f"differs from {IGOR_RUNNER}"))
-            elif runner_commands(text) != runner_commands(runner):
-                problems.append((f"{repository}/{IGOR_RUNNER}", "igor runner", f"its commands differ from {IGOR_RUNNER}"))
         with open(os.path.join(root, repository, "composer.json"), encoding="utf-8") as fh:
             script = json.load(fh).get("scripts", {}).get("igor")
         if script != IGOR_SCRIPT:
@@ -245,6 +259,69 @@ def igor_problems(root, libraries, apps):
 GATEWAY = "contributions/ecoshield-gateway"
 # The template applications, whose igor runner speaks French; the gateway is one when its checkout is there.
 IGOR_APPS = ("skeleton", "workspace", "academy/sandbox", GATEWAY)
+MAGO_RUNNER = "scripts/mago-pinned.sh"
+MAGO_PLATFORMS = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl",
+                  "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]
+# The Academy's labs are checked by Mago, not by igor.
+MAGO_APPS = IGOR_APPS + ("academy/labs",)
+
+
+def mago_pins(root):
+    """(version, {platform: SHA-256}) as scripts/mago-pinned.sh carries them; no version when it names several."""
+    with open(os.path.join(root, MAGO_RUNNER), encoding="utf-8") as fh:
+        text = fh.read()
+    versions = re.findall(r"^VERSION='([^']+)'$", text, re.MULTILINE)
+    return (versions[0] if len(versions) == 1 else ""), dict(re.findall(r"platform='([\w-]+)'\s+sha256='([0-9a-f]{64})'", text))
+
+
+def mago_problems(root, libraries, apps, workflows):
+    """What would let a gate run another Mago than the one release pinned."""
+    version, sums = mago_pins(root)
+    problems = []
+    if not version or sorted(sums) != MAGO_PLATFORMS:
+        problems.append((MAGO_RUNNER, "mago runner", f"pins {version or 'no single version'} for {', '.join(sorted(sums)) or 'no platform'}, "
+                                                     f"needs one release and its sum for each of {', '.join(MAGO_PLATFORMS)}"))
+    problems += runner_copy_problems(root, MAGO_RUNNER, "mago runner", libraries, apps)
+    callers = [f"{repository}/composer.json" for repository in libraries + apps] + workflows
+    for name in callers:
+        with open(os.path.join(root, name), encoding="utf-8") as fh:
+            lines = [n for n, line in enumerate(fh, 1) if "vendor/bin/mago" in line and not line.lstrip().startswith("#")]
+        if lines:
+            problems.append((name, "mago runner", f"line {', '.join(map(str, lines))}: vendor/bin/mago downloads its program "
+                                                  f"unchecked, run {MAGO_RUNNER}"))
+    for repository in libraries + apps:
+        lock = os.path.join(root, repository, "composer.lock")
+        if not os.path.isfile(lock):
+            continue
+        with open(lock, encoding="utf-8") as fh:
+            packages = json.load(fh)
+        for package in packages.get("packages", []) + packages.get("packages-dev", []):
+            if package["name"] == "carthage-software/mago" and package["version"] != version:
+                problems.append((f"{repository}/composer.lock", "mago runner", f"has Mago {package['version']}, {MAGO_RUNNER} runs {version}"))
+    return problems
+
+
+def php_floor_problems(root, repositories, workflows):
+    """Every repository requires the PHP release of .php-floor, and the CI asserts it before it installs anything."""
+    with open(os.path.join(root, ".php-floor"), encoding="utf-8") as fh:
+        floor = fh.read().strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", floor):
+        return [(".php-floor", "php floor", f"{floor!r} is not a PHP release")]
+    major, minor, patch = (int(part) for part in floor.split("."))
+    assertion = f"PHP_VERSION_ID >= {major * 10000 + minor * 100 + patch}"
+    problems = []
+    for repository in repositories:
+        with open(os.path.join(root, repository, "composer.json"), encoding="utf-8") as fh:
+            php = json.load(fh).get("require", {}).get("php", "")
+        if php != f"^{floor}":
+            problems.append((f"{repository}/composer.json", "php floor", f"require.php is {php!r}, .php-floor needs '^{floor}'"))
+    for name in workflows:
+        with open(os.path.join(root, name), encoding="utf-8") as fh:
+            if assertion not in fh.read():
+                problems.append((name, "php floor", f"CI does not assert {assertion}"))
+    return problems
+
+
 # GW-09: the gateway runs the framework's stack, so it pins these images as the skeleton does.
 STACK_IMAGES = (("FrankenPHP", "dunglas/frankenphp"), ("Composer", "composer"),
                 ("Redis", "redis"), ("PostgreSQL", "postgres"))
@@ -433,6 +510,8 @@ def main(argv):
         problems.append(("workflows", "igor hash", "IGOR_SHA256_LINUX_AMD64 differs from .igor-sha256's linux_amd64 line"))
     problems += igor_problems(ROOT, [TEMPLATE] + libraries,
                               [r for r in IGOR_APPS if exists(f"{r}/composer.json")])
+    problems += mago_problems(ROOT, [TEMPLATE] + libraries, [r for r in MAGO_APPS if exists(f"{r}/composer.json")],
+                              COMPONENT_WORKFLOWS + UMBRELLA_WORKFLOWS)
 
     # Composer and the Codecov CLI are fixed releases; images run by digest wherever they appear.
     COMPOSER = re.compile(r"composer:(\d+\.\d+\.\d+)@sha256:([0-9a-f]{64})")
@@ -487,6 +566,13 @@ def main(argv):
         for platform, digest in igor_archives.items():
             if f"{digest}  igor-php_{igor_pin}_{platform}.tar.gz" not in published:
                 problems.append((".igor-sha256", "online igor", f"checksums.txt does not list {digest[:12]}… for {platform}"))
+        mago_version, mago_sums = mago_pins(ROOT)
+        _, body = fetch(f"https://api.github.com/repos/carthage-software/mago/releases/tags/{mago_version}")
+        digests = {asset["name"]: asset.get("digest") for asset in json.loads(body or "{}").get("assets", [])}
+        for platform, digest in mago_sums.items():
+            served = digests.get(f"mago-{mago_version}-{platform}.tar.gz")
+            if served != f"sha256:{digest}":
+                problems.append((MAGO_RUNNER, "online mago", f"GitHub gives {served or 'no digest'} for {platform}, the runner pins {digest[:12]}…"))
         for spec in composer_specs:
             version, digest = COMPOSER.fullmatch(spec).groups()
             _, body = fetch(f"https://getcomposer.org/download/{version}/composer.phar.sha256sum")
@@ -515,18 +601,9 @@ def main(argv):
         if not re.search(r"^permissions:\n  contents: read\n", read(wf), re.MULTILINE):
             problems.append((wf, "permissions", "no top-level read-only permissions block"))
 
-    # The PHP floor: no release before 8.5.13 installs or runs (S-B1-07, S-A03-04).
-    PHP_FLOOR = (8, 5, 13)
-    composer_repos = [TEMPLATE] + libraries + [r for r in ("skeleton", "workspace", "academy/labs", "academy/sandbox")
-                                               if exists(f"{r}/composer.json")]
-    for r in composer_repos:
-        php = json.loads(read(f"{r}/composer.json")).get("require", {}).get("php", "")
-        floor = re.fullmatch(r"\^(\d+)\.(\d+)\.(\d+)", php)
-        if not floor or tuple(int(part) for part in floor.groups()) < PHP_FLOOR:
-            problems.append((f"{r}/composer.json", "php floor", f"require.php is {php!r}, needs ^8.5.13 or later"))
-    for wf in COMPONENT_WORKFLOWS + [".github/workflows/umbrella-ci.yml"]:
-        if "PHP_VERSION_ID >= 80513" not in read(wf):
-            problems.append((wf, "php floor", "CI does not assert PHP_VERSION_ID >= 80513"))
+    # The PHP floor: no release before the one of .php-floor installs or runs (S-B1-07, S-A03-04).
+    problems += php_floor_problems(ROOT, [TEMPLATE] + libraries + [r for r in MAGO_APPS if exists(f"{r}/composer.json")],
+                                   COMPONENT_WORKFLOWS + [".github/workflows/umbrella-ci.yml"])
 
     # One security policy with a private channel, the same file in every library (S-B1-08).
     tpl_security = read(f"{TEMPLATE}/SECURITY.md") if exists(f"{TEMPLATE}/SECURITY.md") else ""

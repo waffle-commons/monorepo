@@ -145,7 +145,7 @@ Each stage is a standalone PSR-15 middleware; the order is wired by `AppKernelFa
 
 Every component on every PR:
 
-- `vendor/bin/mago fmt`, `vendor/bin/mago lint`, `vendor/bin/mago analyze`, `vendor/bin/mago guard` — **zero errors, zero warnings, zero notices, zero baseline files**;
+- `composer mago` (`fmt`, `lint`, `analyze`, `guard`) — **zero errors, zero warnings, zero notices, zero baseline files**;
 - `vendor/bin/phpunit` — **≥95% coverage** on modified code (enforced by [`coverage.sh`](coverage.sh));
 - Strict PHP 8.5: `declare(strict_types=1)`, no `mixed`, typed constants, Property Hooks for DTO validation, Asymmetric Visibility for safe mutation;
 - All work performed inside Docker (`waffle-dev`); native PHP on the host machine is intentionally untested.

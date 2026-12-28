@@ -100,7 +100,7 @@ class SubmoduleHooksTest(unittest.TestCase):
             with self.subTest(layout=sub):
                 out = self.commit_php(sub)
                 self.assertNotIn('no staged PHP files', out)
-                self.assertIn(f'exec -w /waffle-commons/{sub} waffle-dev vendor/bin/mago fmt --check', self.docker_calls())
+                self.assertIn(f'exec -w /waffle-commons/{sub} waffle-dev bash /waffle-commons/scripts/mago-pinned.sh fmt --check', self.docker_calls())
 
     def test_pre_push_gates_the_submodules_php_changes(self) -> None:
         for sub in LAYOUTS:

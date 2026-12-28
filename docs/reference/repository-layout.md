@@ -46,6 +46,8 @@
 | `.igor-version` | The single igor-php auditor version, read by `igor.sh`, `wfl dod` and `wfl ci:check`. |
 | `.igor-sha256` | The SHA-256 of that release's archives, one line per supported platform, as its `checksums.txt` lists them. |
 | `scripts/igor-pinned.sh` | Runs that release once its archive matches its sum, never the binary `vendor/bin/igor-php` would download. Every repository carries a copy for its own `composer igor`; `wfl ci:check` compares them. |
+| `scripts/mago-pinned.sh` | The same for Mago: one release, its six sums in the script itself. Every repository carries a copy for `composer mago` and its CI. |
+| `.php-floor` | The PHP release every repository requires, read by `wfl ci:check`. `wfl php:floor <release>` (`scripts/php-floor.py`) moves it everywhere: manifests, CI and lock hashes. |
 | `keystore.jks` | Java keystore used by signing tooling (rare; see your team's release docs). |
 | `TODO.md` | Working notes. Not authoritative. |
 | `.gitmodules` | The canonical list of submodule paths + remote URLs (one entry per submodule, including `academy`); `scripts/list-components.sh` parses it. |
@@ -66,7 +68,8 @@ security/
 ├── mago.toml            ← Mago config: formatter / linter / analyzer / guard rules
 ├── igor.json            ← Igor-PHP memory-neutrality config
 ├── scripts/
-│   └── igor-pinned.sh   ← what `composer igor` runs: the pinned auditor, its archive checked
+│   ├── igor-pinned.sh   ← what `composer igor` runs: the pinned auditor, its archive checked
+│   └── mago-pinned.sh   ← what `composer mago` runs: the pinned checker, its archive checked
 ├── phpunit.xml          ← PHPUnit 12 config
 ├── src/                 ← production code
 ├── tests/               ← PHPUnit test suite
