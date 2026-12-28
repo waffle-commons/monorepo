@@ -1229,6 +1229,10 @@ waited on, in one interview.
   `MissingClassRouteException`, which names both). An abstract class is left alone, and so is a class that extends a
   controller which already serves these routes. No controller of the framework, the template apps or the gateway was
   concerned; one Academy lesson was (3.02), corrected with its solution and its test.
+- **The skeleton refuses a Redis address that names a database** (`RedisPoolFactory`: a path, a fragment or an option).
+  Two time limits still pass, `?timeout=…&read_write_timeout=…`: the documentation offers them for the cache, and the
+  default skeleton gives one address, `REDIS_DSN`, to the cache, the rate limiter, the breakers and the passkeys. The
+  workspace's own factory still ignores the end of the address: the decision named the skeleton alone.
 
 ## 1. Technical changelog (what changed)
 
