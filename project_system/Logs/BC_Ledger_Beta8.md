@@ -1633,3 +1633,7 @@ added beyond its decided row is kept when it matches the shipped code and closes
 - **routing, a boot refusal (no signature changes):** a method that carries `#[Route]` in a class that does not was
   ignored. Discovery now throws the new `Routing\Exception\MissingClassRouteException`, which extends `LogicException`
   and implements `WaffleExceptionInterface`, as `DuplicateRouteException` does (the maintainer's decision, 2026-12-28).
+- **Three exceptions under the framework's root (no signature changes, §7.2):** pipeline's
+  `InvalidReadinessProbeException`, cache's `InvalidCacheConfigurationException` and waffle's
+  `ControllerDispatchException`. Each extends the PHP class thrown before at the same place, so a catch keeps working
+  and the HTTP status stays.

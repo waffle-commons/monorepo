@@ -68,11 +68,13 @@ Mago, PHPUnit and Psalm are installed per component by Composer, not globally. M
 | Service | Image | Host port | Purpose |
 | :--- | :--- | :--- | :--- |
 | `legacy-backend` | `php:8.5-cli` | `8090` | Deliberately slow "legacy monolith" the Waffle gateway proxies (and asserts identities to, RFC-021). |
-| `waffle-redis` | `redis:7-alpine` | — | PSR-16 cache backend (RFC-013) + key-value driver integration target (RFC-022). |
+| `waffle-redis` | `redis:7-alpine` | `6379` | PSR-16 cache backend (RFC-013) + key-value driver integration target (RFC-022). |
 | `waffle-postgres` | `postgres:17-alpine` | `5432` | Primary relational sandbox (RFC-022); `bin/waffle db:migrate` runs against it. Credentials come from `workspace/.env` (`DB_*`). |
-| `waffle-mongo` | `mongo:7` | — *(internal only)* | Document-driver integration target (RFC-022); data's Mongo tests skip cleanly when it is absent. |
+| `waffle-mongo` | `mongo:7` | `27017` | Document-driver integration target (RFC-022); data's Mongo tests skip cleanly when it is absent. |
 | `waffle-mysql` | `mysql:8.4` | `3306` | MySQL leg of the `[OPS-03]` migration matrix: data's `MigrationRoundTripTest` runs migrate → status → rollback live in a `waffle_ops03` sandbox database. The app does not use it. |
 | `waffle-mariadb` | `mariadb:11.4` | `3307` | MariaDB leg of the same matrix (same sandbox, same test). |
+
+Every port of the stack is published on the host's loopback (`127.0.0.1`), since Redis has no password and the databases use known credentials. `HTTP_BIND_ADDRESS` in `workspace/.env` opens the web server's two ports, `8080` and `8443`, to the network.
 
 `waffle-dev` waits for `legacy-backend`, `waffle-redis`, and `waffle-postgres` to be healthy before starting; `waffle-mongo`, `waffle-mysql` and `waffle-mariadb` are independent. Each database persists its data in a named volume (`waffle-postgres-data`, `waffle-mongo-data`, `waffle-mysql-data`, `waffle-mariadb-data`) — `down --volumes` resets them. The round trip skips an engine it cannot reach, and `wfl dod data` rejects a run with skipped tests, so keep all three SQL services up when you gate `data`.
 
