@@ -273,7 +273,7 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
 
 - **Specification:**
     
-    - Dedicated bake time for the invasive beta5/beta7 machinery under sustained load: AOT compiled-vs-runtime container parity (snapshot diffs on real apps), DBAL pool exhaustion/reconnect edge cases, queue worker endurance, breaker/limiter behavior under chaos testing.
+    - Dedicated bake time for the invasive beta5/beta7 machinery under sustained load: AOT compiled-vs-runtime parity on real apps (the DTO normalizers alone since 2026-12-28: the compiled container is retired, RFC-019), DBAL pool exhaustion/reconnect edge cases, queue worker endurance, breaker/limiter behavior under chaos testing.
         
     - 72h continuous k6 soak on the workspace demo apps + EcoShield-Gateway: zero memory drift (Igor), zero connection leakage, zero 5xx not injected by the chaos scenario.
 

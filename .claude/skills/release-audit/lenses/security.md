@@ -151,8 +151,9 @@ or say "library code: reachable only when an application wires it so".
   - envelope fields (attempts, available-at) validated;
   - trace-context headers sanitized.
 - **Serializer:** hydration never bypasses a `set` hook; depth and size are bounded (`[API-02]`).
-- **AOT artefacts:** a missing or corrupt `CompiledContainer` or route trie falls back to reflection
-  safely (`aot-compilation`).
+- **AOT artefacts:** compiled normalizers that are missing, damaged, not in the manifest or writable by the
+  worker fall back to the interpreted serializer. Until RC1 removes it, so does the deprecated compiled
+  container, to reflection (`aot-compilation`).
 - **Caches:** no shared caching of `Authorization` or `Cookie` responses, in the PSR-16 adapters and in
   the gateway's shield.
 

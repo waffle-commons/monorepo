@@ -24,8 +24,10 @@ item tagged *benchmark-gated*.
 - **Beta4 STB-02** — buffer-pool object recycling. Gate: profile GC churn under load **first**;
   proceed only if there is material GC pressure. (Result shipped: `http/benchmarks/STB-02-GATE-RESULT.md`
   recorded 0 GC cycles / flat memory ⇒ **deferred**, no pooling code. Keep that record.)
-- **Beta5 AOT-01/02** — compiled container/router measured against the runtime-reflection baseline;
-  the compiled graph must be **snapshot-identical** to the runtime one.
+- **Beta5 AOT-01/02** — compiled container/router to be measured against the runtime-reflection baseline.
+  No record of that measurement exists. The compiled container is **retired** (2026-12-28): under the
+  kernel, the `SecureContainer` took every service back, so it saved nothing. Measure a gain through the
+  whole application, and keep the record.
 - **Beta5 DBAL** — zero connection errors over a 24h soak incl. forced DB restarts (heal-on-lease);
   zero transaction leakage across worker iterations (Igor-style).
 - **Beta5 OBS** — `/waffle-metrics` scrape overhead < 5ms; W3C trace context end-to-end across two

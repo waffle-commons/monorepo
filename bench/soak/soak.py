@@ -519,9 +519,7 @@ def parse_key_values(text: str) -> dict[str, str]:
 
 # Lines every healthy boot prints: counted apart, never alerted on.
 BENIGN = (
-    'AOT compiled container loaded',
     'AOT compiled normalizers loaded',
-    'AOT compiled routes loaded',
     'HTTP/2 skipped because it requires TLS',
     'HTTP/3 skipped because it requires TLS',
     'admin endpoint disabled',

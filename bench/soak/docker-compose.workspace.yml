@@ -40,10 +40,10 @@ x-app: &app
     # A rolling restart with `--set CADDY_SHUTDOWN_DELAY=0s` is the control: it must lose requests.
     CADDY_SHUTDOWN_DELAY: ${CADDY_SHUTDOWN_DELAY:-5s}
     CADDY_GRACE_PERIOD: 25s
-  # A read-only root: the code and the AOT artefacts (var/cache) stay as the image built them, and only the
+  # A read-only root: the code and the compiled normalizers (var/cache) stay as the image built them, and only the
   # tmpfs below take writes. The mode is octal, 0o1777: Compose reads a bare 1777 as a decimal number and the
   # non-root user could then write nothing (skeleton/docker-compose.prod.yml). var/cache is never a tmpfs: it
-  # would hide the compiled container, routes and normalizers.
+  # would hide the compiled normalizers.
   read_only: true
   volumes:
     - { type: tmpfs, target: /tmp, tmpfs: { mode: 0o1777 } }

@@ -36,7 +36,7 @@ aliases: []
 | Waffle Maker scaffolding | ✅ Shipped | RFC-020 + beta4 `[DX-01]` |
 | Profiler (dev headers) | 🚆 Scheduled | beta7 `[DXP-01]` (stretch) |
 | Testing bridge (kernel test case) | 🚆 Scheduled | beta7 `[TEST-01]` |
-| AOT container & router compilation | 🚆 Scheduled | beta5 `[AOT-01/02]` |
+| AOT container & router compilation | ⛔ Retired | shipped in beta5 `[AOT-01/02]`, deprecated in beta8, removed in RC1 (RFC-019, 2026-12-28); the DTO normalizers stay compiled |
 | JIT optimization hints | 🔮 Still post-v1 | backlog §3 below |
 
 ## 🗃️ THE POST-v1 BACKLOG

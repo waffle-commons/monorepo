@@ -517,7 +517,7 @@ class ParsingTest(unittest.TestCase):
 class LogClassTest(unittest.TestCase):
     def test_classes(self):
         cases = {
-            'benign': '{"channel":"core","message":"AOT compiled container loaded — …","level":300}',
+            'benign': '{"channel":"core","message":"AOT compiled normalizers loaded — …","level":300}',
             'error': '{"channel":"app","message":"Could not resolve host","level":500}',
             'warning': '{"channel":"app","message":"slow","level":300}',
             'orphan': '{"message":"Orphaned connection #3 was not released","level":300}',
@@ -939,7 +939,7 @@ class MonitorTest(unittest.TestCase):
 
     def test_log_errors_and_orphans(self):
         logs = {
-            'app-1': '{"message":"AOT compiled container loaded","level":300}\n'
+            'app-1': '{"message":"AOT compiled normalizers loaded","level":300}\n'
                      '{"message":"Orphaned connection #1 was not released","level":300}\n'
                      '{"message":"boom","level":500}\n',
         }

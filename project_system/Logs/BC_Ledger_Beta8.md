@@ -1623,6 +1623,10 @@ added beyond its decided row is kept when it matches the shipped code and closes
   and caches none, so nothing reads a table back. The row's types for `MatchedRoute` stand.
 - **Deprecations:** the current list is `contracts/BC-POLICY.md` §8.2, each entry with its replacement. RC-02 removes
   what that section names; this ledger is not kept in step with it.
+- **D-072, D-077, and the rest of the compiled container (RFC-019):** retired on 2026-12-28, by the maintainer's
+  decision. The two `@internal` interfaces stay in beta8 and carry `@deprecated`; `1.0.0-RC1` removes them with
+  `container:compile`, `route:compile` and the export half of `RouteTrie`. `BC-POLICY.md` §8.2 has the full list.
+  waffle's `CompiledContainerLoader` carries no marker, since the kernel builds it: RC-02 removes it by name.
 - **data, the circuit breaker (no signature changes):** a closed circuit also opens after ten failures in a row,
   `minimumCalls` when that is higher. Its behaviour changes during the freeze, so the maintainer confirms it before the
   soak (`Log_Beta8.md`, 2026-12-28).

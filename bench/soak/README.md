@@ -119,7 +119,8 @@ off`, and compare the latency and the CPU: the connection tracker stays on for t
 
 ### The compiled code against the normal one
 
-`[STAB-01]` also asks whether the compiled application answers like the normal one. `parity.py` compares the two
+`[STAB-01]` also asks whether the compiled application answers like the normal one: with `WAFFLE_AOT=1`, the DTOs go
+through the normalizers compiled in the image instead of the interpreted ones. `parity.py` compares the two
 replicas of a stack whose second one runs without the compiled code. It needs no load and no VM:
 
 ```sh

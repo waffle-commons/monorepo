@@ -36,6 +36,8 @@ aliases: []
     
 - *Amended 2026-12-05:* the removal check searches both markers: the native `#[\Deprecated]` attribute, and the `@deprecated` docblock, which beta8 uses where the attribute is fatal (classes, interfaces, enums, properties) or never fires (interface methods). The list is the BC ledger's (§4.C, §10) and `BC-POLICY.md`'s; it includes `[SPK-02]`'s reactive surface, with the S-A10-06 fix (`Roadmap_Beta8.md` AXE 1).
     
+- *Amended 2026-12-28:* the list also holds the compiled container and the route export (RFC-019): console's two compile commands with their compiler and exception, contracts' two container interfaces, `Container::classDefinitions()` and `memoise()`, `SecureContainer::classDefinitions()`, and the export half of `RouteTrie`. **One piece carries neither marker**, because the kernel itself builds it: waffle's `CompiledContainerLoader`, removed by name, with its call in `AbstractKernel::configure()` and the `waffle.paths.compiled_container` key. `WAFFLE_AOT` stays, for the compiled normalizers.
+    
 
 ### `[RC-03]` Final Packaging Pass
 

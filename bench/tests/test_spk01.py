@@ -330,7 +330,7 @@ class AnalysisTest(unittest.TestCase):
 class LogTest(unittest.TestCase):
     def test_the_runner_lines_are_counted_apart(self) -> None:
         lines = [
-            '2026-12-09T14:20:31.820123Z {"channel":"core","message":"AOT compiled container loaded — x","level":300}',
+            '2026-12-09T14:20:31.820123Z {"channel":"core","message":"AOT compiled normalizers loaded — x","level":300}',
             '2026-12-09T14:20:32.000000Z {"channel":"app","message":"3 deferred task(s) were still pending after 8 '
             'drain rounds and will be discarded at reset","level":300}',
             '2026-12-09T14:20:33.000000Z {"channel":"app","message":"Deferred task \\"x\\" failed: boom","level":400}',
