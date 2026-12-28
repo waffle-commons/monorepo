@@ -28,7 +28,16 @@ for name in "$@"; do
 done
 [ "$#" -gt 0 ] || files=("$TESTS"/test_*.py)
 
-# test_soak.py:class AlertsTest(unittest.TestCase) → test_soak.AlertsTest
-grep -HoE '^class [A-Za-z0-9_]+\([^)]*TestCase\)' "${files[@]}" \
-  | sed -E 's#^.*/(test_[a-z0-9_]+)\.py:class ([A-Za-z0-9_]+).*$#\1.\2#' \
-  | xargs -n 1 -P "${JOBS:-4}" "$TESTS/run.sh" --one || { echo 'bench/tests: failed' >&2; exit 1; }
+# The classes as unittest finds them (test_soak.AlertsTest…): one that inherits from another test class counts too.
+LIST='
+import importlib, sys, unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+for path in sys.argv[1:]:
+    module = importlib.import_module(Path(path).stem)
+    for suite in unittest.defaultTestLoader.loadTestsFromModule(module):
+        for name in {type(test).__name__ for test in suite}:
+            print(f"{module.__name__}.{name}")
+'
+classes="$(python3 -c "$LIST" "${files[@]}")" || { echo 'bench/tests: a module does not load' >&2; exit 1; }
+xargs -n 1 -P "${JOBS:-4}" "$TESTS/run.sh" --one <<< "$classes" || { echo 'bench/tests: failed' >&2; exit 1; }
