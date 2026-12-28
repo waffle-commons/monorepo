@@ -1197,7 +1197,8 @@ class CommandsTest(unittest.TestCase):
         args = argparse.Namespace(run_dir=str(self.run_dir), keep=False)
         self.assertEqual(0, quiet(soak.cmd_down, args, docker, stream))
         self.assertEqual(len(SERVICES), len(written))
-        self.assertEqual('down', docker.commands[-1][6])
+        # Every profile: Ember's recorders sit behind one, and a plain `down` leaves their containers behind.
+        self.assertEqual(['--profile', '*', 'down', '--volumes', '--remove-orphans'], docker.commands[-1][6:])
         self.assertTrue(soak.has_event(self.run_dir, 'down'))
 
     def test_down_leaves_no_secret_on_the_client(self):
@@ -1207,7 +1208,7 @@ class CommandsTest(unittest.TestCase):
         args = argparse.Namespace(run_dir=str(self.run_dir), keep=False)
         with mock.patch.object(soak_host, 'quietly', lambda _command: 0):
             self.assertEqual(0, quiet(soak.cmd_down, args, docker, lambda command, path: 0))
-        self.assertEqual('down', docker.sent()[-2][6])
+        self.assertIn('down', docker.sent()[-2])
         self.assertEqual('rm -rf -- /srv/run/env /srv/run/stack && rmdir -- /srv/run', docker.sent()[-1][-1])
 
     def test_a_ladder_and_a_soak_never_share_a_run(self):

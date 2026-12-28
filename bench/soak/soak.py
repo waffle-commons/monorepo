@@ -2140,7 +2140,7 @@ def cmd_down(args: argparse.Namespace, runner: Runner = run_command,
         return EXIT_FINDINGS
     if args.keep:
         return EXIT_OK
-    code, _, err = runner(stack.compose('down', '--volumes', '--remove-orphans'), 600)
+    code, _, err = runner(stack.compose('--profile', '*', 'down', '--volumes', '--remove-orphans'), 600)
     event(run_dir, 'down', exit=code)
     if code != 0:
         print(f'soak: docker compose down failed:\n{tail(err)}', file=sys.stderr)
