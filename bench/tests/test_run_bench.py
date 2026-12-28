@@ -201,12 +201,18 @@ class HostRecordTest(unittest.TestCase):
         self.assertEqual(record['docker']['ServerVersion'], 'stub')
 
     def test_a_failing_inspect_is_recorded_not_fatal(self) -> None:
-        out = self.box.root / 'rec.json'
-        done = self.record(out, '--container', 'gone', PATH='/usr/bin:/bin')
-        self.assertEqual(done.returncode, 0, done.stdout)
-        record = json.loads(out.read_text())
-        self.assertIn('error', record['containers'][0])
-        self.assertIn('error', record['docker'])
+        # The machine's own Docker must never answer here: GitHub's runner has one in /usr/bin.
+        failing, absent = self.box.root / 'failing', self.box.root / 'absent'
+        benchstubs.write(failing / 'docker', '#!/bin/sh\necho "no daemon" >&2\nexit 1\n', executable=True)
+        absent.mkdir()
+        for path in (failing, absent):
+            with self.subTest(docker=path.name):
+                out = self.box.root / f'rec-{path.name}.json'
+                done = self.record(out, '--container', 'gone', PATH=str(path))
+                self.assertEqual(done.returncode, 0, done.stdout)
+                record = json.loads(out.read_text())
+                self.assertIn('error', record['containers'][0])
+                self.assertIn('error', record['docker'])
 
     def test_first_json_reads_the_first_document(self) -> None:
         sys.path.insert(0, str(self.script.parent))
