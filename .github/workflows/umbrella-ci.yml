@@ -580,7 +580,8 @@ jobs:
   # --------------------------------------------------------------------------
   # 5. Claude Code operating layer: skills, agents, plugins, references
   #    (scripts/ai-check.py). Needs no submodule, PHP or Docker; paths inside a
-  #    submodule that is not checked out are skipped.
+  #    submodule that is not checked out are skipped. Then the measurement
+  #    tools' own tests (wfl bench:test).
   # --------------------------------------------------------------------------
   ai-check:
     name: AI operating layer (wfl ai:check)
@@ -594,6 +595,16 @@ jobs:
 
       - name: Lint skills, agents, plugins and references
         run: python3 scripts/ai-check.py --no-claude
+
+      # The tools behind the published figures (bench/): stub collaborators, no Docker. One test compares the rig's
+      # configuration with the skeleton's, so that submodule alone is checked out (public: read over HTTPS).
+      - name: Test the measurement tools
+        run: |
+          set -euo pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule sync -- skeleton
+          git submodule update --init --depth=1 -- skeleton
+          bench/tests/run.sh
 
   # --------------------------------------------------------------------------
   # 6. Single aggregating gate so branch protection can pin one required check.
