@@ -1225,6 +1225,10 @@ waited on, in one interview.
   `db.pool` check is critical by default, so both apps now build it with `critical: false`, and the list alone decides.
   - The soak's load balancer waited 900 ms for an answer that takes 2 s while the database stays silent, and would
     still have emptied its rotation: it now waits 3 s, as the documented Kubernetes probe does.
+- **A controller class without `#[Route]` stops the boot** when one of its methods carries it (routing,
+  `MissingClassRouteException`, which names both). An abstract class is left alone, and so is a class that extends a
+  controller which already serves these routes. No controller of the framework, the template apps or the gateway was
+  concerned; one Academy lesson was (3.02), corrected with its solution and its test.
 
 ## 1. Technical changelog (what changed)
 

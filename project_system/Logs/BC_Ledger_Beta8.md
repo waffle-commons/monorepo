@@ -1628,5 +1628,8 @@ added beyond its decided row is kept when it matches the shipped code and closes
   `container:compile`, `route:compile` and the export half of `RouteTrie`. `BC-POLICY.md` §8.2 has the full list.
   waffle's `CompiledContainerLoader` carries no marker, since the kernel builds it: RC-02 removes it by name.
 - **data, the circuit breaker (no signature changes):** a closed circuit also opens after ten failures in a row,
-  `minimumCalls` when that is higher. Its behaviour changes during the freeze, so the maintainer confirms it before the
-  soak (`Log_Beta8.md`, 2026-12-28).
+  `minimumCalls` when that is higher. Its behaviour changes during the freeze; the maintainer confirmed it on
+  2026-12-28 (`Log_Beta8.md`).
+- **routing, a boot refusal (no signature changes):** a method that carries `#[Route]` in a class that does not was
+  ignored. Discovery now throws the new `Routing\Exception\MissingClassRouteException`, which extends `LogicException`
+  and implements `WaffleExceptionInterface`, as `DuplicateRouteException` does (the maintainer's decision, 2026-12-28).
