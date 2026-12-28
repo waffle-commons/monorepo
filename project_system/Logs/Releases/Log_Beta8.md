@@ -1264,6 +1264,19 @@ waited on, in one interview.
     answering, no replica left the rotation, and all was good within a second of its return. This is what taking the
     database out of `/readyz` was for. A database that is frozen, not down, still holds the workers: the Kubernetes
     guide says so.
+- **`[GATE-03]` gets a third subject: the old application with its PostgreSQL connection kept open** (the maintainer's
+  request, prepared before the first VM). PHP-FPM opens one connection per request by default, which weighs heavily in
+  the published ÷5.2 and ×10.5; the gateway's two pages said a better tuned monolith could not catch up, which is false.
+  - The same image with one setting (`LEGACY_DB_PERSISTENT=1`), and `perf-run.sh compare` for its two curves alone,
+    about 27 minutes after the full campaign (`bench/VM-SETUP.md` §6). It informs the report and does not gate the tag.
+  - Every campaign now records the connections open after each phase against PostgreSQL's limit, and the refused ones.
+    By the settings, the VM could reach 128 for a limit of 100; about 80 are expected.
+  - Tried end to end on the laptop, both ways, with no refused connection: a check of the tool, not a figure.
+  - The published figures stay, with their condition: on the gateway's branch (`dbd05dd`, public with its next push),
+    and in `bench/BENCH-GATE-RESULT.md` for engine B.
+- **The blind check of delta-1's fixes has started**, one reviewer at a time. The `auth` batch: eight of nine hold.
+  S-WA-01 (LOW, S) did not hold completely and is finished (auth `a2e5c22`); its second check is in the next batch. Two
+  obligations of an implementation are now written in the contracts (`d1a407b`).
 
 ## 1. Technical changelog (what changed)
 
