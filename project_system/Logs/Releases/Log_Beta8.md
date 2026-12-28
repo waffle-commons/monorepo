@@ -1273,13 +1273,15 @@ waited on, in one interview.
     By the settings, the VM could reach 128 for a limit of 100; about 80 are expected.
   - Tried end to end on the laptop, both ways, with no refused connection: a check of the tool, not a figure.
   - The published figures stay, with their condition: on the gateway's branch (`dbd05dd`, public with its next push),
-    and in `bench/BENCH-GATE-RESULT.md` for engine B.
+    in `bench/BENCH-GATE-RESULT.md` for engine B, and on the documentation's performance page (`24a70a5`).
 - **The blind check of delta-1's fixes has started**, one reviewer at a time. The `auth` batch: eight of nine hold.
   S-WA-01 (LOW, S) did not hold completely and is finished (auth `a2e5c22`); its second check is in the next batch. Two
   obligations of an implementation are now written in the contracts (`d1a407b`).
   - The template apps' batch: ten of eleven hold, S-WA-01 among them. S-A02-01 (MEDIUM, S) held in the skeleton, not in
     the workspace, which now has it too (`8a1285a`): the development stack of this repository takes it at its next
     `wfl up`. Two notes the reviewer asked for are in the apps' configuration and the reference.
+  - The HTTP and kernel batch: ten of ten hold, S-A02-01 now complete. It left one item worth closing before the
+    freeze: a passkey login reads at most 64 KiB of its body, sixteen levels deep (auth `136898e`).
   - **One of the 43 had never been written:** M-kernel-06 (LOW, S), found while listing the next batches. The
     interview's table above counts it among the 41 committed by then; it was 40. Done in pipeline `4a27a3d`, cache
     `b6b3a24` and waffle `9c3ed3d` (`BC_Ledger_Beta8.md` §10.7).
