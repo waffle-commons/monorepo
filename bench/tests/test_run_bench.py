@@ -124,7 +124,7 @@ class RunBenchTest(unittest.TestCase):
         stop = self.bench('--serve-stop', 'engine-a', 'constant', 'dbread', RUN_ID='D1')
         self.assertEqual(stop.returncode, 0, stop.stdout)
         compose = [call[3:] for call in self.box.calls() if call[:1] == ['compose']]
-        self.assertEqual([['up', '-d', '--force-recreate', '--no-deps', 'engine-a']],
+        self.assertEqual([['up', '-d', '--force-recreate', '--no-build', '--no-deps', 'engine-a']],
                          [call for call in compose if call[0] == 'up'])
         self.assertEqual([], [call for call in compose if call[0] == 'exec'])
         clients = [call for call in compose if call[0] == 'run' and 'bench-postgres' in call]

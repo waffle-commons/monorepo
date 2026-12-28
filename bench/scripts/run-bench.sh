@@ -229,6 +229,8 @@ trap cleanup EXIT INT TERM HUP
 
 # --- 1. database -------------------------------------------------------------
 ENGINE_UP=(up -d --force-recreate)
+# Measured from another machine, the engine is the image that was sent: one that is missing stops the run.
+[[ "$MODE" == serve-start ]] && ENGINE_UP+=(--no-build)
 if [[ -n "$BENCH_DB_HOST" ]]; then
   DATABASE="PostgreSQL on $BENCH_DB_HOST:$BENCH_DB_PORT"
   ENGINE_UP+=(--no-deps)
