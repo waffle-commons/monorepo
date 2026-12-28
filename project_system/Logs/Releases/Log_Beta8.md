@@ -1283,7 +1283,8 @@ waited on, in one interview.
   - The HTTP and kernel batch: ten of ten hold, S-A02-01 now complete. It left one item worth closing before the
     freeze: a passkey login reads at most 64 KiB of its body, sixteen levels deep (auth `136898e`).
   - The console and runtime batch: thirteen of fourteen hold. M-console-ops-07 (INFO, S) is completed since (console
-    `2a98a30`) and goes back to the reviewer with S-A03-01, the last one: 41 of the 43 are checked and hold.
+    `2a98a30`) and went back to the reviewer with S-A03-01: both hold. **All 43 fixes are checked and hold**, 40 of them at the
+    first check, three once completed.
     Two of its leftovers are closed as well: the last warning that still advised compiling the retired container
     (waffle `716da64`), and the academy's lesson 3.08 on vetoes (academy/obsidian `0d4c271`). M-kernel-04 and S-A05-02
     each leave a small one, still to look at.
