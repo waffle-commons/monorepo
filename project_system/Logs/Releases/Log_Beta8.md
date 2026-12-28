@@ -1187,6 +1187,30 @@ is local: nothing was pushed, no VM exists yet.
 - **Still to do before the first VM:** the maintainer's decisions on delta-1, the breaker and M-console-ops-01; then the
   fix-check and the second delta audit.
 
+### 2026-12-28 — The pre-soak interview: the first VMs on 8 January, and the last decisions
+
+Every framework repository was pushed (151 commits), then backed up. The maintainer then took every decision the soak
+waited on, in one interview.
+
+| Subject | Decision |
+|---|---|
+| Calendar | The first VMs on the evening of Friday 8 January 2027, the tag about Monday 18 January, RC1 in February (`Roadmap_Beta8.md` D2) |
+| VMs | Claude runs the commands over SSH, with a key made for these machines only; the maintainer creates and deletes them |
+| Breaking point | The highest rate with no failed request, none dropped and no growing queue, while the generator still has CPU to spare |
+| Alerts | ntfy, tested before the shakedown |
+| Circuit breaker | The rule of ten failures in a row stays (`data` `21dd258`) |
+| `/readyz` | The two template applications stop requiring the database, as the gateway does. The detailed report still shows it, and an application can require it again |
+| Slow readers | Left to the proxy in front of the gateway: nothing changes |
+| Compiled container | `container:compile` and `route:compile` are deprecated in beta8 and removed in RC1. The compiled DTO serializer stays |
+| A controller class without `#[Route]` | Its methods' routes were ignored without a word. The application now refuses to start, and names the class |
+| The end of a Redis address, in the skeleton | A path or a query was ignored without a word. It is refused at startup, as in the gateway |
+| PHP | `^8.5.14` in every repository |
+| Mago | Its program is checked against a known SHA-256 before it runs, as igor's is |
+| delta-1 (`[AUD-01]`) | The triage's proposal is accepted as a whole: 43 to fix, of which 41 are committed, and 39 after v1. The maintainer records it in the ledger |
+| Security reviews | One agent at a time, before the shakedown: the blind check of delta-1's fixes, then the second delta audit |
+| beta7 | Not released again. Composer has refused to install it since 14 December, for three low or medium advisories on Predis 2.4; beta8 requires Predis 3.8 |
+| The gateway's branch | Local until its 0.3.0 |
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
