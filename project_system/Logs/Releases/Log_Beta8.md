@@ -1284,6 +1284,9 @@ waited on, in one interview.
     freeze: a passkey login reads at most 64 KiB of its body, sixteen levels deep (auth `136898e`).
   - The console and runtime batch: thirteen of fourteen hold. M-console-ops-07 (INFO, S) is completed since (console
     `2a98a30`) and goes back to the reviewer with S-A03-01, the last one: 41 of the 43 are checked and hold.
+    Two of its leftovers are closed as well: the last warning that still advised compiling the retired container
+    (waffle `716da64`), and the academy's lesson 3.08 on vetoes (academy/obsidian `0d4c271`). M-kernel-04 and S-A05-02
+    each leave a small one, still to look at.
   - **One of the 43 had never been written:** M-kernel-06 (LOW, S), found while listing the next batches. The
     interview's table above counts it among the 41 committed by then; it was 40. Done in pipeline `4a27a3d`, cache
     `b6b3a24` and waffle `9c3ed3d` (`BC_Ledger_Beta8.md` §10.7).
