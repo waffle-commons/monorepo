@@ -60,6 +60,8 @@ x-app: &app
       condition: service_healthy
     redis:
       condition: service_healthy
+  extra_hosts:
+    - "waffle-downstream:${SOAK_NET:-172.16.212}.200"
   networks: [soak]
 
 services:
@@ -140,7 +142,9 @@ services:
         condition: service_started
 
   # The upstream of the fan-out route (/async/fan-out calls http://waffle-downstream/trace-downstream): a third
-  # instance of the same image. Stopping it is the soak's upstream-outage fault.
+  # instance of the same image. Stopping it is the soak's upstream-outage fault. Its address is fixed and the replicas
+  # know it by name, as in production: the fault is a machine that stops answering, never a name Docker has just
+  # removed (an immediate failure, which opens the circuit much sooner).
   downstream:
     <<: *app
     environment:
@@ -149,7 +153,7 @@ services:
     cpuset: ${LB_CPUS:-}
     networks:
       soak:
-        aliases: [waffle-downstream]
+        ipv4_address: ${SOAK_NET:-172.16.212}.200
 
   lb:
     image: dunglas/frankenphp:1.14.3-php8.5-trixie@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb
@@ -193,5 +197,10 @@ services:
     <<: *ember
     network_mode: "service:app-2"
 
+# Outside the ranges Docker creates its networks in. Two stacks on one machine: another value for the second one
+# (`--set SOAK_NET=172.16.214`).
 networks:
   soak:
+    ipam:
+      config:
+        - subnet: ${SOAK_NET:-172.16.212}.0/24
