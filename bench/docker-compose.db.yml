@@ -1,0 +1,16 @@
+# =============================================================================
+# PostgreSQL on a machine of its own: run b's second half (bench/VM-SETUP.md).
+#
+# On that machine:
+#   BENCH_DB_BIND=<its private address> docker compose \
+#     -f bench/docker-compose.bench.yml -f bench/docker-compose.db.yml up -d --wait bench-postgres
+# On the measured machine, BENCH_DB_HOST=<that address> points the engine at it (scripts/run-bench.sh,
+# scripts/run-remote.sh).
+#
+# The database's password is a public fixture: bind the PRIVATE address only, never 0.0.0.0, and let
+# nothing but the measured machine reach the port (security group).
+# =============================================================================
+services:
+  bench-postgres:
+    ports:
+      - "${BENCH_DB_BIND:?the private address of the database machine}:${BENCH_DB_PORT:-5432}:5432"

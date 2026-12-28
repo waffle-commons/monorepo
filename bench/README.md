@@ -13,9 +13,8 @@ doing Engine A's per-request work. Each comparison isolates one variable:
 
 Published numbers live in the tracked [`BENCH-GATE-RESULT.md`](./BENCH-GATE-RESULT.md)
 (benchmark-gate convention: baseline → representative load → verdict vs threshold → record).
-The beta6 results there were measured on FrankenPHP 1.12.2; the rig now pins 1.13.2 on PHP 8.5.12
-(the PHP2Shell security release, plus native `max_requests` thread recycling since 1.12.3), so a new
-run is a new series.
+The beta6 results there were measured on FrankenPHP 1.12.2; the rig now pins 1.14.3 on PHP 8.5.14, so a
+new run is a new series.
 
 ## Engine matrix & fairness pinning
 
@@ -216,6 +215,41 @@ Pool gauges / worker memory for BENCH-04 come from `/waffle-metrics`, which is
 **loopback-only** — sample it from inside the container
 (`docker exec engine-a php -r '...localhost/waffle-metrics...'`), not through the
 published port.
+
+## Engine A against Engine D, from another machine (D14)
+
+For a figure to publish, the engines run on a client-like VM and k6 on another one ([`VM-SETUP.md`](./VM-SETUP.md),
+run b). `scripts/run-remote.sh` does one run that way, and `scripts/run-pairs.sh` the whole comparison.
+
+**The images come from committed code.** They are built at home, then sent to the measured machine:
+
+```bash
+scripts/engine-images.sh ~/exports/run-b     # engine-a and engine-d; any engine can be named
+```
+
+Engine A's image runs the skeleton's production install with the framework's packages of the same commits, never the
+released ones: a package missing from the export stops the build. `~/exports/run-b/umbrella` is the folder both
+scripts take as the remote umbrella.
+
+**The comparison runs unattended**, on the generator:
+
+```bash
+RUN_ID=b1 scripts/run-pairs.sh bench@10.0.0.2 10.0.0.2 /home/bench/run-b/umbrella
+```
+
+A smoke run of each engine comes first. Three rounds follow, each measuring `dbread`, `dbwrite` and `json` on both
+engines, in the other order each time: what drifts on the machine weighs on both. It takes about 3 h 40. After a
+break, the same command resumes where it stopped. `results/REPORT.md` then gives the difference between the two
+engines at each rate: its mean over the rounds, the lowest and the highest.
+
+**PostgreSQL on a machine of its own** is the comparison's second half. On that machine, from the same export:
+
+```bash
+BENCH_DB_BIND=10.0.0.3 docker compose -f bench/docker-compose.bench.yml -f bench/docker-compose.db.yml up -d --wait bench-postgres
+```
+
+Then the sequence runs again on the generator with another `RUN_ID` and `BENCH_DB_HOST=10.0.0.3`, the address at which
+the measured machine reaches the database. The report's "PostgreSQL" column says where it ran.
 
 ## Rolling-restart check (OPS acceptance)
 

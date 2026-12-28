@@ -58,10 +58,18 @@ def k6_summary(args, results):
     workload = env.get('WORKLOAD') or default
     run_id = env.get('RUN_ID', 'norunid')
     out = Path(results) / f'{engine}-{scenario}-{workload}-{run_id}.json'
+    # STUB_K6_LATENCY="engine-a=2.0,engine-d=1.5": a median per engine, for every rate of a constant load.
+    latency = dict(pair.split('=') for pair in filter(None, os.environ.get('STUB_K6_LATENCY', '').split(',')))
+    metrics = {}
+    if engine in latency:
+        med = float(latency[engine])
+        for rate in env.get('RATES', '50').split(','):
+            metrics[f'http_req_duration{{scenario:rate_{rate}}}'] = {
+                'values': {'med': med, 'p(95)': 2 * med, 'p(99)': 3 * med, 'p(99.9)': 4 * med}}
     out.write_text(json.dumps({'bench': {'engine': engine, 'scenario': scenario, 'workload': workload,
                                          'run_id': run_id, 'target': target, 'env': env,
                                          'host_header': env.get('HOST_HEADER')},
-                               'metrics': {}}))
+                               'metrics': metrics}))
     sys.exit(int(os.environ.get('STUB_K6_EXIT', '0')))
 
 if argv[:1] == ['compose']:

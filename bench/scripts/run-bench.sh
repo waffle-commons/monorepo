@@ -32,7 +32,9 @@
 # Compose-interpolated knobs: DB_POOL_SIZE (BENCH-04 sweep), DB_PING_FRESHNESS_MS (CARRY-01 gate: the
 # pool's ping freshness window, ms), MAX_REQUESTS (pinned to 1000000 here unless the caller overrides —
 # Trap 3: worker recycle at the 500 default would mask leaks in the soak), BENCH_BIND (the address the
-# engines publish on: 127.0.0.1 unless a remote generator must reach them; never 0.0.0.0).
+# engines publish on: 127.0.0.1 unless a remote generator must reach them; never 0.0.0.0), BENCH_DB_HOST and
+# BENCH_DB_PORT (PostgreSQL on another machine, started there with docker-compose.db.yml: this script then
+# starts none, and seeds that one).
 #
 # Engines run ONE AT A TIME — this script starts exactly one engine plus bench-postgres, never two engines
 # (fairness pinning, see bench/README.md).
@@ -100,6 +102,11 @@ fi
 # The host record is written by python3: refuse to start without it rather than lose the record later.
 command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required (the host record, bench/scripts/host-record.py)" >&2; exit 1; }
 
+# The database's machine: empty = bench-postgres here. The engines read both names (docker-compose.bench.yml).
+export BENCH_DB_HOST="${BENCH_DB_HOST:-}" BENCH_DB_PORT="${BENCH_DB_PORT:-5432}"
+[[ "$BENCH_DB_HOST" =~ ^([A-Za-z0-9][A-Za-z0-9.-]*)?$ ]] || { echo "error: BENCH_DB_HOST must be an address or a host name, got '$BENCH_DB_HOST'" >&2; exit 2; }
+[[ "$BENCH_DB_PORT" =~ ^[0-9]+$ ]] || { echo "error: BENCH_DB_PORT must be a whole number, got '$BENCH_DB_PORT'" >&2; exit 2; }
+
 COMPOSE=(docker compose -f "$COMPOSE_FILE")
 # k6 writes its summary into the bind-mounted results/ folder. On Linux the image's own user (uid 12345)
 # cannot write into a folder the invoking user owns, and the summary would be lost: run it as that user.
@@ -126,10 +133,22 @@ HOST_JSON="$RESULTS_DIR/${STEM}-host.json"
 END_JSON="$RESULTS_DIR/${STEM}-end.json"
 STATE_FILE="$RESULTS_DIR/${STEM}.serving"
 
+# on_database <psql|pg_isready> [args]: against bench-postgres here, or against the machine BENCH_DB_HOST names,
+# with the same image's client (its own name: bench-postgres may exist here too).
+on_database() {
+  local tool="$1"
+  shift
+  if [[ -n "$BENCH_DB_HOST" ]]; then
+    "${COMPOSE[@]}" run --rm --no-deps -T --name bench-db-client -e PGPASSWORD=waffle bench-postgres \
+      "$tool" -h "$BENCH_DB_HOST" -p "$BENCH_DB_PORT" -U waffle -d waffle "$@"
+  else
+    "${COMPOSE[@]}" exec -T bench-postgres "$tool" -U waffle -d waffle "$@"
+  fi
+}
+
 seed_db() {
   log "(re)seeding bench database from sql/init.sql (TRUNCATE + 10000 rows)"
-  "${COMPOSE[@]}" exec -T bench-postgres \
-    psql -q -U waffle -d waffle -v ON_ERROR_STOP=1 < "$INIT_SQL"
+  on_database psql -q -v ON_ERROR_STOP=1 < "$INIT_SQL"
 }
 
 reseed_if_db_touching() {
@@ -169,7 +188,11 @@ teardown_engine() {
 # --- serve-stop: the measured host's last step of a remote-generator run -------------------------
 if [[ "$MODE" == serve-stop ]]; then
   [[ -f "$STATE_FILE" ]] || { echo "error: $STATE_FILE not found: no --serve-start with RUN_ID=$RUN_ID is serving" >&2; exit 1; }
-  SAMPLER_PID="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["sampler_pid"])' "$STATE_FILE")"
+  # The database is the one --serve-start used, whatever this call's environment says.
+  SERVED="$(python3 -I -c 'import json, sys
+state = json.load(open(sys.argv[1]))
+print(state["sampler_pid"], state.get("database_port") or "5432", state.get("database_host") or "")' "$STATE_FILE")"
+  read -r SAMPLER_PID BENCH_DB_PORT BENCH_DB_HOST <<< "$SERVED"
   if [[ "$SAMPLER_PID" =~ ^[0-9]+$ ]] && kill -0 "$SAMPLER_PID" 2>/dev/null; then
     log "stopping RSS sampler (pid $SAMPLER_PID)"
     kill "$SAMPLER_PID" 2>/dev/null || true
@@ -205,19 +228,26 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 
 # --- 1. database -------------------------------------------------------------
-log "starting bench-postgres"
-"${COMPOSE[@]}" up -d bench-postgres
+ENGINE_UP=(up -d --force-recreate)
+if [[ -n "$BENCH_DB_HOST" ]]; then
+  DATABASE="PostgreSQL on $BENCH_DB_HOST:$BENCH_DB_PORT"
+  ENGINE_UP+=(--no-deps)
+else
+  DATABASE=bench-postgres
+  log "starting bench-postgres"
+  "${COMPOSE[@]}" up -d bench-postgres
+fi
 
-log "waiting for bench-postgres to accept connections"
+log "waiting for $DATABASE to accept connections"
 PG_OK=0
 for _ in $(seq 1 30); do
-  if "${COMPOSE[@]}" exec -T bench-postgres pg_isready -q -U waffle -d waffle 2>/dev/null; then
+  if on_database pg_isready -q 2>/dev/null; then
     PG_OK=1; break
   fi
   sleep 2
 done
-[[ "$PG_OK" -eq 1 ]] || { echo "error: bench-postgres not ready after 60s" >&2; exit 1; }
-log "bench-postgres is ready"
+[[ "$PG_OK" -eq 1 ]] || { echo "error: $DATABASE not ready after 60s" >&2; exit 1; }
+log "$DATABASE is ready"
 
 seed_db
 
@@ -231,7 +261,7 @@ log "starting $ENGINE (and only $ENGINE — engines are benched sequentially)"
 #      disk, or fails for a reason already fixed.
 #   2. Measurement hygiene: every run should start from a cold worker set, with
 #      no opcache/JIT/pool state carried over from the previous engine's run.
-"${COMPOSE[@]}" up -d --force-recreate "$ENGINE"
+"${COMPOSE[@]}" "${ENGINE_UP[@]}" "$ENGINE"
 
 log "waiting for $ENGINE to answer GET / (in-network k6 probe, timeout 180s)"
 ENGINE_OK=0
@@ -257,6 +287,9 @@ KNOBS=(--knob "MODE=$MODE" --knob "STEM=$STEM")
 for v in WORKLOAD RATES STEP_DURATION RATE DURATION VUS_STEPS MAX_REQUESTS DB_POOL_SIZE DB_PING_FRESHNESS_MS BENCH_BIND; do
   if [[ -n "${!v:-}" ]]; then KNOBS+=(--knob "$v=${!v}"); fi
 done
+if [[ -n "$BENCH_DB_HOST" ]]; then
+  KNOBS+=(--knob "BENCH_DB_HOST=$BENCH_DB_HOST" --knob "BENCH_DB_PORT=$BENCH_DB_PORT")
+fi
 python3 -I "$SCRIPT_DIR/host-record.py" --out "$HOST_JSON" --run-id "$RUN_ID" --container "$ENGINE_CID" \
   --umbrella "$(dirname "$BENCH_DIR")" "${KNOBS[@]}" \
   --env-keep APP_ENV --env-keep APP_RUNTIME --env-keep FRANKENPHP_CONFIG --env-keep FRANKENPHP_LOOP_MAX \
@@ -274,12 +307,13 @@ if [[ "$MODE" == serve-start ]]; then
   nohup bash "$SCRIPT_DIR/sample-memory.sh" "$ENGINE_CID" "$MEM_CSV" 5 >/dev/null 2>&1 &
   SAMPLER_PID=$!
   disown "$SAMPLER_PID" 2>/dev/null || true
-  python3 -I - "$STATE_FILE" "$SAMPLER_PID" "$ENGINE" "$ENGINE_CID" <<'PY'
+  python3 -I - "$STATE_FILE" "$SAMPLER_PID" "$ENGINE" "$ENGINE_CID" "$BENCH_DB_HOST" "$BENCH_DB_PORT" <<'PY'
 import json, sys
 from datetime import datetime, timezone
-path, pid, engine, cid = sys.argv[1:5]
+path, pid, engine, cid, database_host, database_port = sys.argv[1:7]
 with open(path, 'x') as fh:
     json.dump({'sampler_pid': int(pid), 'engine': engine, 'container': cid,
+               'database_host': database_host, 'database_port': database_port,
                'serving_since': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}, fh)
     fh.write('\n')
 PY
@@ -312,7 +346,7 @@ cleanup
 reseed_if_db_touching
 end_record "$K6_EXIT"
 
-log "bench-postgres left running for the next run (docker compose -f $COMPOSE_FILE down to stop)"
+log "$DATABASE left running for the next run (docker compose -f $COMPOSE_FILE down to stop, on its machine)"
 log "results: $SUMMARY_JSON + $MEM_CSV + $HOST_JSON + $END_JSON"
 log "done (k6 exit code: $K6_EXIT)"
 exit "$K6_EXIT"

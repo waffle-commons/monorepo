@@ -15,8 +15,9 @@
 # summary. G's own environment is recorded as <stem>-generator.json: the report names both machines.
 #
 # Env: RUN_ID (default: the UTC start), and RATES, STEP_DURATION, RATE, DURATION, VUS_STEPS for k6;
-# MAX_REQUESTS, DB_POOL_SIZE, DB_PING_FRESHNESS_MS are passed to host 2. K6_IMAGE defaults to the digest
-# pinned in docker-compose.bench.yml.
+# MAX_REQUESTS, DB_POOL_SIZE, DB_PING_FRESHNESS_MS are passed to host 2, and BENCH_DB_HOST and BENCH_DB_PORT when
+# PostgreSQL runs on a machine of its own (docker-compose.db.yml): the address host 2 reaches it at. K6_IMAGE
+# defaults to the digest pinned in docker-compose.bench.yml.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,7 +80,11 @@ command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required (the ge
 
 # The knobs host 2 reads, passed as plain NAME=value words (validated: digits or a simple list).
 REMOTE_ENV=("RUN_ID=$RUN_ID" "BENCH_BIND=$BIND")
-for v in MAX_REQUESTS DB_POOL_SIZE DB_PING_FRESHNESS_MS; do
+if [[ -n "${BENCH_DB_HOST:-}" ]]; then
+  [[ "$BENCH_DB_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "error: BENCH_DB_HOST must be an address or a host name, got '$BENCH_DB_HOST'" >&2; exit 2; }
+  REMOTE_ENV+=("BENCH_DB_HOST=$BENCH_DB_HOST")
+fi
+for v in MAX_REQUESTS DB_POOL_SIZE DB_PING_FRESHNESS_MS BENCH_DB_PORT; do
   if [[ -n "${!v:-}" ]]; then
     [[ "${!v}" =~ ^[0-9]+$ ]] || { echo "error: $v must be a whole number" >&2; exit 2; }
     REMOTE_ENV+=("$v=${!v}")

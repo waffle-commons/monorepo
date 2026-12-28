@@ -30,9 +30,9 @@ services:
   # ---------------------------------------------------------------------------
   engine-a:
     build:
-      # Context is the MONOREPO ROOT: the image overlays the beta6 component
-      # working trees over skeleton's Packagist-resolved (beta5) vendor —
-      # see engines/waffle/Dockerfile for the full rationale.
+      # The umbrella: the skeleton takes the framework's packages from it, never the
+      # released ones (engines/waffle/Dockerfile). Here, the working tree; for a
+      # figure to publish, scripts/engine-images.sh builds from committed code.
       context: ..
       dockerfile: bench/engines/waffle/Dockerfile
       target: engine
@@ -105,8 +105,8 @@ services:
       APP_SECRET: "bench-fixture-app-secret-do-not-reuse-anywhere"
       WAFFLE_CSRF_SECRET: "bench-fixture-csrf-secret-do-not-reuse-anywhere"
       WAFFLE_AUTH_SECRET: "bench-fixture-auth-secret-do-not-reuse-anywhere"
-      DB_HOST: "bench-postgres"
-      DB_PORT: "5432"
+      DB_HOST: "${BENCH_DB_HOST:-bench-postgres}"
+      DB_PORT: "${BENCH_DB_PORT:-5432}"
       DB_NAME: "waffle"
       DB_USER: "waffle"
       DB_PASSWORD: "waffle"
@@ -149,8 +149,8 @@ services:
       APP_SECRET: "bench-fixture-app-secret-do-not-reuse-anywhere"
       # Canonical DB contract: the Symfony app reads DB_* (config/packages/
       # doctrine.yaml stub) — same env quintet as Engine A.
-      DB_HOST: "bench-postgres"
-      DB_PORT: "5432"
+      DB_HOST: "${BENCH_DB_HOST:-bench-postgres}"
+      DB_PORT: "${BENCH_DB_PORT:-5432}"
       DB_NAME: "waffle"
       DB_USER: "waffle"
       DB_PASSWORD: "waffle"
@@ -232,8 +232,8 @@ services:
       APP_DEBUG: "0"
       APP_SECRET: "bench-fixture-app-secret-do-not-reuse-anywhere"
       # Canonical DB contract: DB_* quintet (see engine-b note).
-      DB_HOST: "bench-postgres"
-      DB_PORT: "5432"
+      DB_HOST: "${BENCH_DB_HOST:-bench-postgres}"
+      DB_PORT: "${BENCH_DB_PORT:-5432}"
       DB_NAME: "waffle"
       DB_USER: "waffle"
       DB_PASSWORD: "waffle"
@@ -291,8 +291,9 @@ services:
 
   # ---------------------------------------------------------------------------
   # Shared PostgreSQL 17 — deterministic 10k-row seed via sql/init.sql (runs on
-  # a FRESH volume only: re-seed = `docker compose ... down -v` first, which is
-  # what scripts/run-bench.sh does between runs).
+  # a FRESH volume only; scripts/run-bench.sh re-seeds it before every run).
+  # It publishes no port: docker-compose.db.yml does, on a machine of its own
+  # that BENCH_DB_HOST then names (run b's second half, bench/VM-SETUP.md).
   # ---------------------------------------------------------------------------
   bench-postgres:
     image: postgres:17-alpine@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32

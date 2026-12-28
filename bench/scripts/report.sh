@@ -7,6 +7,7 @@
 #   - per engine x scenario x workload x rate: p50/p95/p99/p99.9, achieved
 #     req/s, error %, RSS mean/peak (per-rate RSS sliced from the CSV timeline
 #     for constant-load ladders)
+#   - two engines measured in turn (run-pairs.sh): their difference, round by round
 #   - RAM factor engine-b / engine-a (and engine-b / engine-c when present)
 #   - BENCH-04 pool_exhausted counts
 #   - BENCH-03 soak dM = mean(RSS last 10 min) - mean(RSS first 10 min
@@ -118,6 +119,7 @@ def run_file(stem, engine, scenario, run_id, suffix):
 # CARRY-02: every file of a run carries its id. Oldest first, unstamped (pre-CARRY-02)
 # runs before any stamped one, so the newest run of a triple is the one the ratio table keeps.
 runs, rows, factors_src, hosts, paired = [], [], {}, [], set()
+rounds = {}  # (series, workload, rate) -> {round: {engine: its latencies}}, from run-pairs.sh's names
 for run_id, _, data in sorted(loaded):
     bench = data['bench']
     engine, scenario, workload = bench['engine'], bench['scenario'], bench['workload']
@@ -144,6 +146,9 @@ for run_id, _, data in sorted(loaded):
             t = trend(metrics, f'http_req_duration{sub}')
             count = metrics.get(f'http_reqs{sub}', {}).get('values', {}).get('count')
             errr = metrics.get(f'http_req_failed{sub}', {}).get('values', {}).get('rate')
+            named = re.fullmatch(r'(.+)-r(\d+)(?:-try\d+)?', label)
+            if named and t['med'] is not None:
+                rounds.setdefault((named[1], workload, rate), {}).setdefault(int(named[2]), {})[engine] = t
             step_mem = slice_mem(mem, i * step_s, (i + 1) * step_s)
             m_mean, m_peak = mem_stats(step_mem)
             rows.append([label, engine, scenario, workload, str(rate),
@@ -174,18 +179,40 @@ out.append('')
 out.append('> constant-load RSS columns are sliced per rate step from the sampler')
 out.append('> timeline; other scenarios show whole-run RSS.\n')
 
+# Paired by round, so that what drifts on the machine cancels out. The range is over the rounds: with three of them it
+# is what was seen, not a confidence interval.
+gaps = []
+for (series, workload, rate), measured in sorted(rounds.items()):
+    engines = sorted({engine for both in measured.values() for engine in both})
+    common = [both for _, both in sorted(measured.items()) if len(both) == 2]
+    if len(engines) != 2 or not common:
+        continue
+    cells = []
+    for point in ('med', 'p(95)', 'p(99)'):
+        deltas = [both[engines[0]][point] - both[engines[1]][point] for both in common]
+        cells.append(f'{statistics.mean(deltas):+.2f} ({min(deltas):+.2f} to {max(deltas):+.2f})')
+    gaps.append(f"| {series} | {workload} | {rate} | {' − '.join(engines)} | {len(common)} | " + ' | '.join(cells) + ' |')
+if gaps:
+    out.append('## Two engines measured in turn: the difference, round by round\n')
+    out.append('| series | workload | target rps | difference | rounds | p50 ms | p95 ms | p99 ms |')
+    out.append('|---|---|---:|---|---:|---:|---:|---:|')
+    out.extend(gaps)
+    out.append('')
+    out.append('> Mean over the rounds, with the lowest and the highest. A positive value: the first engine is slower.\n')
+
 if hosts:
     GB = 1024 ** 3
     out.append('## Runs and hosts (CARRY-02: the hardware travels with every run)\n')
-    out.append('| run | engine | host CPU | cores | RAM GB | Docker VM CPUs / RAM GB | engine CPUs / RAM GB | umbrella commit |')
-    out.append('|---|---|---|---:|---:|---:|---:|---|')
+    out.append('| run | engine | host CPU | cores | RAM GB | Docker VM CPUs / RAM GB | engine CPUs / RAM GB | PostgreSQL | umbrella commit |')
+    out.append('|---|---|---|---:|---:|---:|---:|---|---|')
     for label, engine, h in hosts:
         host, docker, eng = h.get('host') or {}, h.get('docker') or {}, h.get('engine') or {}
         commit = (h.get('umbrella_commit') or 'unknown')[:10] + (' (dirty)' if h.get('umbrella_dirty') else '')
+        database = 'its own machine' if (h.get('knobs') or {}).get('BENCH_DB_HOST') else 'same machine'
         out.append(f"| {label} | {engine} | {host.get('cpu', 'unknown')} | {host.get('cores', 0)} | "
                    f"{fmt((host.get('memory_bytes') or 0) / GB)} | "
                    f"{docker.get('NCPU') or 'n/a'} / {fmt((docker.get('MemTotal') or 0) / GB)} | "
-                   f"{fmt(eng.get('cpus'), 2)} / {fmt((eng.get('memory_limit_bytes') or 0) / GB, 2)} | {commit} |")
+                   f"{fmt(eng.get('cpus'), 2)} / {fmt((eng.get('memory_limit_bytes') or 0) / GB, 2)} | {database} | {commit} |")
     out.append('')
 
 # A host record without a k6 summary is an aborted or remote run: list it, never drop it.

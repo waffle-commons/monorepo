@@ -1,4 +1,4 @@
-"""Tests for bench/scripts/run-bench.sh, host-record.py, report.sh and run-remote.sh (plan 4.7, D14).
+"""Tests for bench/scripts/run-bench.sh, host-record.py, report.sh, run-remote.sh and run-pairs.sh (plan 4.7, D14).
 
 The fix under test: a run can no longer lose its host record. Before it, an inherited or extra WORKLOAD
 named the k6 summary differently from the host and memory files (report.sh then never paired them), the
@@ -116,6 +116,39 @@ class RunBenchTest(unittest.TestCase):
         done = self.bench('--serve-start', 'engine-a', 'smoke')
         self.assertEqual(done.returncode, 2, done.stdout)
 
+    def test_a_database_on_its_own_machine_is_used_and_never_started_here(self) -> None:
+        start = self.bench('--serve-start', 'engine-a', 'constant', 'dbread', RUN_ID='D1', BENCH_DB_HOST='10.0.0.9')
+        self.assertEqual(start.returncode, 0, start.stdout)
+        started = len(self.box.calls())
+        # The stop knows its database by itself, and seeds the same one again.
+        stop = self.bench('--serve-stop', 'engine-a', 'constant', 'dbread', RUN_ID='D1')
+        self.assertEqual(stop.returncode, 0, stop.stdout)
+        compose = [call[3:] for call in self.box.calls() if call[:1] == ['compose']]
+        self.assertEqual([['up', '-d', '--force-recreate', '--no-deps', 'engine-a']],
+                         [call for call in compose if call[0] == 'up'])
+        self.assertEqual([], [call for call in compose if call[0] == 'exec'])
+        clients = [call for call in compose if call[0] == 'run' and 'bench-postgres' in call]
+        for call in clients:
+            self.assertEqual('10.0.0.9', call[call.index('-h') + 1])
+            self.assertEqual('5432', call[call.index('-p') + 1])
+        self.assertEqual(['pg_isready', 'psql'], [call[call.index('bench-postgres') + 1] for call in clients[:2]])
+        self.assertTrue([call for call in self.box.calls()[started:] if 'psql' in call and '10.0.0.9' in call])
+        knobs = json.loads((self.results / 'engine-a-constant-dbread-D1-host.json').read_text())['knobs']
+        self.assertEqual('10.0.0.9', knobs['BENCH_DB_HOST'])
+
+    def test_a_database_address_is_a_plain_name(self) -> None:
+        for bad in ('10.0.0.9; true', '-h', '$HOME'):
+            done = self.bench('engine-a', 'smoke', RUN_ID='D2', BENCH_DB_HOST=bad)
+            self.assertEqual(done.returncode, 2, f'{bad}: {done.stdout}')
+        self.assertEqual([], self.box.calls())
+
+    def test_the_engines_and_the_overlay_name_the_database_once(self) -> None:
+        compose = (benchstubs.BENCH / 'docker-compose.bench.yml').read_text()
+        self.assertEqual({'"${BENCH_DB_HOST:-bench-postgres}"'}, set(re.findall(r'^ +DB_HOST: (.+)$', compose, re.M)))
+        self.assertEqual({'"${BENCH_DB_PORT:-5432}"'}, set(re.findall(r'^ +DB_PORT: (.+)$', compose, re.M)))
+        overlay = (benchstubs.BENCH / 'docker-compose.db.yml').read_text()
+        self.assertIn('"${BENCH_DB_BIND:?', overlay)  # no address, no port published
+
 
 class ScenarioTableTest(unittest.TestCase):
     """run-bench.sh's and run-remote.sh's stems must use each scenario's own default workload."""
@@ -203,6 +236,7 @@ class ReportTest(unittest.TestCase):
         done = benchstubs.run(['bash', str(benchstubs.BENCH / 'scripts' / 'report.sh'), str(results)], box.env())
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn('| R1 | engine-a | StubCPU |', done.stdout)
+        self.assertIn('| same machine | cccccccccc |', done.stdout)
         self.assertIn('`engine-c-constant-json-R2-host.json`', done.stdout)
         self.assertNotIn('`engine-a-soak-all-R1-host.json`', done.stdout)
 
@@ -248,6 +282,48 @@ class RunRemoteTest(unittest.TestCase):
         self.assertEqual(done.returncode, 99, done.stdout)
         self.assertTrue((self.host2 / 'bench' / 'results' / 'engine-d-smoke-all-G3-end.json').is_file())
         self.assertFalse(list((self.host2 / 'bench' / 'results').glob('*.serving')))
+
+
+class RunPairsTest(RunRemoteTest):
+    """run-pairs.sh, on the two-machine sandbox of run-remote.sh (whose own tests run once, above)."""
+
+    test_one_stem_on_both_machines_and_both_recorded = None
+    test_public_or_loopback_binds_are_refused = None
+    test_k6_failure_still_stops_host_2 = None
+
+    def pairs(self, **env: str) -> subprocess.CompletedProcess[str]:
+        return benchstubs.run(
+            ['bash', str(self.gen / 'bench' / 'scripts' / 'run-pairs.sh'), 'bench@host2', '10.9.8.7', str(self.host2)],
+            self.box.env(RUN_ID='P1', WORKLOADS='dbread', RATES='50', **env))
+
+    def summary(self) -> list[list[str]]:
+        lines = (self.gen / 'bench' / 'results' / 'pairs-P1.summary').read_text().splitlines()
+        return [line.split() for line in lines if line.startswith('engine-')]
+
+    def test_the_order_turns_round_and_the_report_pairs_the_engines(self) -> None:
+        done = self.pairs(ROUNDS='2', STUB_K6_LATENCY='engine-a=2.0,engine-d=1.5', BENCH_DB_HOST='10.0.0.9')
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual([('engine-a', 'P1-smoke'), ('engine-d', 'P1-smoke'), ('engine-a', 'P1-r1'),
+                          ('engine-d', 'P1-r1'), ('engine-d', 'P1-r2'), ('engine-a', 'P1-r2')],
+                         [(line[0], line[2]) for line in self.summary()])
+        report = (self.gen / 'bench' / 'results' / 'REPORT.md').read_text()
+        self.assertIn('| P1 | dbread | 50 | engine-a − engine-d | 2 | +0.50 (+0.50 to +0.50) | +1.00 (', report)
+        self.assertIn('| its own machine |', report)
+
+    def test_the_same_command_resumes_and_a_broken_series_is_measured_again(self) -> None:
+        self.assertEqual(self.pairs(ROUNDS='1').returncode, 0)
+        results = self.gen / 'bench' / 'results'
+        (results / 'engine-d-constant-dbread-P1-r1.json').unlink()  # it broke before its summary
+        again = self.pairs(ROUNDS='1')
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(3, again.stdout.count('already measured'))
+        self.assertTrue((results / 'engine-d-constant-dbread-P1-r1-try2.json').is_file())
+
+    def test_a_failed_smoke_run_stops_the_sequence(self) -> None:
+        done = self.pairs(ROUNDS='1', STUB_WARMUP_EXIT='1')
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('engine-a fails its smoke run', done.stdout)
+        self.assertEqual(1, len(self.summary()))
 
 
 if __name__ == '__main__':
