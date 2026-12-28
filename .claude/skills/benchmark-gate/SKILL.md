@@ -43,7 +43,8 @@ item tagged *benchmark-gated*.
     current series, published in `bench/BENCH-GATE-RESULT.md` since 2026-11-02.
   - The method rules they set live in the protocol and the traps below.
 - **Beta8 `[GATE-03]`** — the EcoShield FinOps benchmark: k6 ≥1000 rps, legacy PHP-FPM direct vs
-  through the gateway — RAM ceiling, latency, breaking point (`[[ecoshield]]`).
+  through the gateway — RAM ceiling, latency, breaking point (`[[ecoshield]]`). A third subject, the same
+  legacy with its PostgreSQL connection kept open, separates the connection's cost from the framework's.
 - **RC1 `[RC-05]`** — the same benchmark re-run on the RC bits. Launch numbers come from the RC.
 - **v1 success indicator #2** — <10 ms p99 hello-world in production worker mode, and a memory-growth
   slope ~10× lower per concurrent request than PHP-FPM, published **with** the measured total-RAM factor
@@ -58,6 +59,8 @@ item tagged *benchmark-gated*.
 - **Compare like for like.** Next to a bare comparator, run one doing the subject's per-request work
   (Engine D: security, CSRF, one transaction per unsafe request). Pin every image by digest, and run the
   baseline on the subject's PHP.
+- **Name the baseline's database connection.** PHP-FPM opens one per request by default; a worker keeps its own. The
+  gateway's published ÷5.2 and ×10.5 hold against that default only.
 - **A leak is a positive slope** (least squares), measured from a settled baseline.
 - **Publish the 95 % bound, not just the value.**
 - **Worker recycling masks leaks:** pin `MAX_REQUESTS`, and each comparator's own limit (Symfony's

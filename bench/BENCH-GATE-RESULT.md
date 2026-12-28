@@ -65,6 +65,9 @@ requests FPM uses less memory; the fitted lines cross at ≈14; at 128 it uses 2
 (A, C, D) all grow at about the same rate: the slope is the runtime's, not the framework's.
 
 Throughput under this saturation (secondary): A 1 676, C 2 029, D 1 825 req/s; B 118.5 req/s with 1.16 % errors.
+B's figure holds for a PostgreSQL connection opened by every request, PHP-FPM's default: A, C and D keep theirs from
+one request to the next. B with a persistent connection (Doctrine's `persistent: true`) would serve more; this series
+did not measure it.
 At equal features, A is 8 % below D — consistent with its slower database path — while using 5–8.5 MiB less
 memory at every step.
 
@@ -465,6 +468,9 @@ Both engines under the *fairer* dynamic-pool FPM configuration:
 that BENCH-02's `pm.static` pinning unfairly penalised FPM: given a dynamic pool with
 128 children — a *more* favourable configuration — FPM still delivers an eighth of the
 throughput at 8.7× the p50 latency.
+
+> **Note, December 2026.** Engine B opens a PostgreSQL connection for every request, PHP-FPM's default. Both ratios
+> hold against that setting, not against a PHP-FPM application that keeps its connection open.
 
 ---
 

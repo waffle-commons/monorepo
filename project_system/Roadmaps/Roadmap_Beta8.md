@@ -298,6 +298,7 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
         - The gateway's 0.3.0 is tagged after the framework wave by design, since its releases install from Packagist. Exit gate #5 is met before the tag on a production-image variant built from the local beta8 tree (kickoff decision D1).
         - The benchmark runs on host 2, driven from generator G. `BENCHMARK_RESULTS.md` is in French and records both machines.
         - *Since 2026-12-16 (D4):* on client-like VMs. The baseline (2 dedicated vCPU, 4 GB, the whole stack on one VM) meets exit gate #5 before the tag. The eight single changes run beside or after the soak, before the gateway's 0.3.0, and the report gets them as an addendum.
+        - *Since 2026-12-28 (the maintainer's request):* a third subject right after the baseline campaign, Scenario A with its PostgreSQL connection kept open (`LEGACY_DB_PERSISTENT=1`, `perf-run.sh compare`, about 27 minutes). PHP-FPM opens one connection per request by default, and the published ÷5.2 and ×10.5 hold against that default only: the gateway's two pages say so on its branch, and in public from its next push. The subject informs the report and does not gate the tag; `[RC-05]` repeats it.
         
 
 ## 🔐 AXE 4: FINAL SECURITY RE-AUDIT

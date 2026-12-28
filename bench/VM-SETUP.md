@@ -18,11 +18,11 @@ the users over the private network.
 |---|---|---|---|
 | a. `[SPK-01]` | the Waffle pair | half a day; one run lasts 64 minutes | the cost of a deferred task |
 | b. D14, `[X-DB-PATH-GAP]` | the Waffle pair, with a database VM for its second half | 4 h, then 4 h | Waffle against Symfony on database requests |
-| c. `[GATE-03]` | the EcoShield pair | a day; one campaign lasts about 4 h | the FinOps benchmark, and the gateway's breaking point |
+| c. `[GATE-03]` | the EcoShield pair | a day; one campaign lasts about 4 h 30 | the FinOps benchmark, and the gateway's breaking point |
 | d. `[STAB-01]` | the two pairs, created again | about 5 days: the rehearsal, 72 h, the collection | the soak |
 | After the beta8 tag: GATE-03's eight single changes | an EcoShield pair each | a day each | what one setting changes |
 | e. `[RC-04]` | the EcoShield pair | four weeks or more, never shortened | the RC1 soak; an RC2 restarts its clock |
-| `[RC-05]` | another EcoShield pair | a day | run c again, on the RC |
+| `[RC-05]` | another EcoShield pair | a day | run c again, on the RC, its third subject included |
 
 Runs a to c go side by side. Nothing else runs on a machine while it measures.
 
@@ -197,6 +197,25 @@ docker compose -f docker-compose.yml -f docker-compose.perf.yml -f docker-compos
 CLIENT=ubuntu@<client> TARGET=http://<client>:8099 LEGACY_TARGET=http://<client>:8098 DURATION=3h \
   ~/eco/gateway/bench/scripts/perf-run.sh full
 ```
+
+Then the third subject, the old application with its database connection kept open. PHP-FPM opens a PostgreSQL
+connection for every request by default, and that cost weighs heavily in the comparison: a reader who sets
+`persistent: true` in Doctrine gets another figure, so the report gives both. It is the same image with one setting,
+its two curves alone, about 27 minutes:
+
+```bash
+# On the client VM, same directory and same exports. Nothing else restarts.
+LEGACY_DB_PERSISTENT=1 docker compose -f docker-compose.yml -f docker-compose.perf.yml -f docker-compose.symfony.yml \
+  -f docker-compose.client.yml up -d --no-deps legacy-fpm
+
+# On the generator.
+CLIENT=ubuntu@<client> TARGET=http://<client>:8099 LEGACY_TARGET=http://<client>:8098 \
+  LADDER_WORKLOADS=legacydb MEMSCALE_SUBJECTS=legacydb ~/eco/gateway/bench/scripts/perf-run.sh compare
+```
+
+It informs the report and does not gate the tag. The report names the setting that ran, counts the open connections
+after each phase against PostgreSQL's limit (100), and says how many the server refused. The soak keeps the old
+application as it is.
 
 The gateway's `README.md` describes the campaign. A step where the generator itself fell short is not published: the
 report says which side gave way.
