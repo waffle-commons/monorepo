@@ -24,7 +24,8 @@ services:
       POSTGRES_DB: waffle
       POSTGRES_USER: waffle
     shm_size: 256m
-    cpuset: ${DATA_CPUS:?the database and Redis CPU set}
+    # Empty on a measurement VM, which belongs to the stack alone.
+    cpuset: ${DATA_CPUS:-}
     restart: "no"
     logging: *logging
     healthcheck:
@@ -37,7 +38,7 @@ services:
   redis:
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     command: ["redis-server", "--save", ""]
-    cpuset: ${DATA_CPUS:?}
+    cpuset: ${DATA_CPUS:-}
     restart: "no"
     logging: *logging
     healthcheck:
@@ -73,7 +74,7 @@ services:
       - { type: tmpfs, target: /app/var/log, tmpfs: { mode: 0o1777 } }
       - { type: tmpfs, target: /app/var/uploads, tmpfs: { mode: 0o1777 } }
       - { type: tmpfs, target: /app/var/data, tmpfs: { mode: 0o1777 } }
-    cpuset: ${APP_CPUS:?the subject's CPU set}
+    cpuset: ${APP_CPUS:-}
     ports:
       # Host 2's private address on a measurement VM; 127.0.0.1 for a function check on one machine. Never 0.0.0.0.
       - "${SPK01_BIND:?}:${SPK01_PORT:?}:80"

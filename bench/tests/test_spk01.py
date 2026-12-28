@@ -159,9 +159,10 @@ class CountersTest(unittest.TestCase):
     STAT = 'usage_usec 123456\nuser_usec 100000\nsystem_usec 23456\nnr_periods 0\nnr_throttled 0\nthrottled_usec 0\n'
 
     def test_parse_cgroup_reads_cpu_stat_then_memory_current(self) -> None:
-        values = spk01.parse_cgroup(self.STAT + '52428800\n')
+        values = spk01.parse_cgroup(self.STAT + '52428800\ncpu  600 0 200 1000 100 0 50 50 0 0\ncpu0 1 2 3 4\n')
         self.assertEqual(values['usage_usec'], 123456)
         self.assertEqual(values['memory_bytes'], 52428800)
+        self.assertEqual((values['machine_busy'], values['machine_total']), (900, 2000))
 
     def test_read_counters_from_the_host_or_through_docker_exec(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -191,6 +192,13 @@ class CountersTest(unittest.TestCase):
         self.assertEqual(spk01.cpu_rate(gappy, 2.5, 8.5)['max_gap_s'], 5.0)
         self.assertIsNone(spk01.cpu_rate(samples, 2.0, 20.0))
         self.assertIsNone(spk01.cpu_rate(samples, 5.0, 5.0))
+
+    def test_the_whole_machine_counts_when_the_stack_has_it(self) -> None:
+        samples = [{'ts': float(t), 'usage_usec': t * 1e6, 'machine_busy': t * 180.0, 'machine_total': t * 200.0}
+                   for t in range(0, 11)]
+        self.assertAlmostEqual(spk01.machine_share(samples, 2.5, 7.5), 0.9)
+        # Samples from before the machine's CPU was recorded: unknown, never zero.
+        self.assertIsNone(spk01.machine_share([{'ts': 0.0, 'usage_usec': 0.0}, {'ts': 9.0, 'usage_usec': 1.0}], 1, 2))
 
     def test_sample_writes_one_row_a_tick(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -289,6 +297,16 @@ class AnalysisTest(unittest.TestCase):
         self.assertTrue(any('offered rate was not held' in issue for issue in result['issues']))
         self.assertTrue(result['verdict'].startswith('invalid'))
 
+    def test_a_full_machine_voids_the_low_load_steps_even_when_the_subject_has_cpu_left(self) -> None:
+        summary, samples = synthetic()
+        for index, row in enumerate(samples):
+            row['machine_busy'], row['machine_total'] = index * 190.0, index * 200.0
+        apart = spk01.analyze_run(summary, samples, CPUS, WORKERS, END, function_check=False)
+        self.assertEqual(apart['issues'], [])
+        together = spk01.analyze_run(summary, samples, CPUS, WORKERS, END, function_check=False, shared=True)
+        self.assertTrue(any('95% of its CPUs' in issue for issue in together['issues']))
+        self.assertTrue(together['verdict'].startswith('invalid'))
+
     def test_a_function_check_never_gets_a_verdict(self) -> None:
         summary, samples = synthetic()
         result = spk01.analyze_run(summary, samples, CPUS, WORKERS, END, function_check=True)
@@ -340,6 +358,8 @@ class FakeRunner:
             return 0, f'cid-{command[-1]}\n', ''
         if command[:2] == ['k6', 'version']:
             return 0, 'k6 v2.3.0\n', ''
+        if command[:2] == ['docker', 'info']:
+            return 0, '2\n', ''
         return 0, '', ''
 
 
@@ -377,8 +397,8 @@ class CommandsTest(unittest.TestCase):
                 started.append((command, options))
                 return FakeProcess()
 
-            code = spk01.cmd_serve_start(self.serve_args(run_dir, bind='10.0.0.2'), runner, popen=popen,
-                                         wait=lambda check, timeout: True)
+            code = spk01.cmd_serve_start(self.serve_args(run_dir, bind='10.0.0.2', app_cpus='0-3', data_cpus='4-5'),
+                                         runner, popen=popen, wait=lambda check, timeout: True)
             self.assertEqual(code, spk01.EXIT_OK)
             for name in ('app.env', 'db.env', 'stack.env'):
                 self.assertEqual(stat.S_IMODE((run_dir / 'env' / name).stat().st_mode), 0o600)
@@ -397,6 +417,20 @@ class CommandsTest(unittest.TestCase):
             self.assertTrue(options['start_new_session'])
             self.assertEqual(options['stdin'], spk01.subprocess.DEVNULL)
             self.assertEqual(json.loads((run_dir / 'serving.json').read_text())['sampler_pid'], 4242)
+
+    def test_without_cpu_sets_the_subject_has_the_machine(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / 'vm'
+            code = spk01.cmd_serve_start(self.serve_args(run_dir), FakeRunner(), popen=lambda *_, **__: FakeProcess(),
+                                         wait=lambda check, timeout: True)
+            self.assertEqual(code, spk01.EXIT_OK)
+            self.assertEqual(json.loads((run_dir / 'run.json').read_text())['cpus'],
+                             {'app': '', 'app_count': 2, 'data': ''})
+            self.assertIn('APP_CPUS=\n', (run_dir / 'env' / 'stack.env').read_text())
+            words = spk01.serve_arguments(self.serve_args(run_dir), '/r', 'vm', '10.0.0.2', False)
+            self.assertNotIn('--app-cpus', words)
+            with self.assertRaises(spk01.UsageError):
+                spk01.cmd_serve_start(self.serve_args(Path(tmp) / 'half', app_cpus='0-3'), FakeRunner())
 
     def test_serve_stop_collects_the_logs_before_the_stack_goes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

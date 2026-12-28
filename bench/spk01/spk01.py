@@ -74,7 +74,8 @@ VALIDITY = {
     'sample_gap_s': 5.0,
 }
 TRIM_S = 5.0
-SAMPLE_FIELDS = ('ts', 'usage_usec', 'user_usec', 'system_usec', 'nr_throttled', 'throttled_usec', 'memory_bytes')
+SAMPLE_FIELDS = ('ts', 'usage_usec', 'user_usec', 'system_usec', 'nr_throttled', 'throttled_usec', 'memory_bytes',
+                 'machine_busy', 'machine_total')
 # The runner's own warnings and errors (async DeferredTaskRunner, waffle DeferredTaskFlushListener).
 RUNNER_MARKERS = (
     'deferred task(s) were still pending',
@@ -83,6 +84,7 @@ RUNNER_MARKERS = (
     'Deferred-task flush failed',
     'budget',
 )
+MACHINE_STAT = Path('/proc/stat')
 SERVICES = ('app', 'postgres', 'redis')
 RUN_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,40}')
 SSH_TARGET = re.compile(r'[A-Za-z0-9._@-]+')
@@ -126,6 +128,16 @@ def cpu_count(cpuset: str) -> int:
     return count
 
 
+def cpu_sets(args: argparse.Namespace) -> int | None:
+    """The subject's CPU count when it is given CPU sets, None when the stack has the machine to itself."""
+    if bool(args.app_cpus) != bool(args.data_cpus):
+        raise UsageError('--app-cpus and --data-cpus: both, or none (the stack has the machine)')
+    if not args.app_cpus:
+        return None
+    cpu_count(args.data_cpus)
+    return cpu_count(args.app_cpus)
+
+
 def new_run_dir(path: Path) -> Path:
     if path.exists():
         raise RunExists(f'{path} exists: a run is never overwritten, give each run its own directory')
@@ -143,6 +155,14 @@ def run_id_of(args: argparse.Namespace, run_dir: Path) -> str:
     if not RUN_ID.fullmatch(run_id):
         raise UsageError(f'run id {run_id!r}: lowercase letters, digits, "-" and "_" (a Compose project name)')
     return run_id
+
+
+def machine_cpus(runner: Runner) -> int:
+    """The CPUs Docker has: on a measurement VM, the stack's own machine, all of them the subject's."""
+    code, out, err = runner(['docker', 'info', '--format', '{{.NCPU}}'], 30)
+    if code != 0 or not out.strip().isdigit():
+        raise UsageError(f'the machine\'s CPU count is unknown: {soak.tail(err, 2)}')
+    return int(out.strip())
 
 
 def compose(run_dir: Path, *args: str) -> list[str]:
@@ -178,9 +198,12 @@ def cgroup_dir(container: str, root: Path = Path('/sys/fs/cgroup')) -> Path | No
 
 
 def parse_cgroup(text: str) -> dict[str, int]:
-    """cpu.stat's `name value` lines, then memory.current's lone number."""
+    """cpu.stat's `name value` lines, memory.current's lone number, then the machine's own CPU line."""
     values: dict[str, int] = {}
     for line in text.splitlines():
+        if (times := soak.soak_ladder.cpu_times(line)) is not None:
+            values['machine_busy'], values['machine_total'] = times
+            continue
         parts = line.split()
         if len(parts) == 2 and parts[1].isdigit():
             values[parts[0]] = int(parts[1])
@@ -195,10 +218,12 @@ def read_counters(container: str, cgroup: Path | None, runner: Runner) -> dict[s
             text = (cgroup / 'cpu.stat').read_text() + (cgroup / 'memory.current').read_text()
         except OSError:
             return None
+        if MACHINE_STAT.exists():
+            text += MACHINE_STAT.read_text().partition('\n')[0]
     else:
         # Docker Desktop keeps the cgroups inside its VM: read them from inside the container (a function check).
         code, text, _ = runner(['docker', 'exec', container, 'cat', '/sys/fs/cgroup/cpu.stat',
-                                '/sys/fs/cgroup/memory.current'], 10)
+                                '/sys/fs/cgroup/memory.current', '/proc/stat'], 10)
         if code != 0:
             return None
     values = parse_cgroup(text)
@@ -237,20 +262,35 @@ def read_samples(path: Path) -> list[dict[str, float]]:
     rows = []
     for row in soak.read_csv(path):
         try:
-            rows.append({'ts': float(row['ts']), 'usage_usec': float(row['usage_usec'])})
+            values = {'ts': float(row['ts']), 'usage_usec': float(row['usage_usec'])}
         except (KeyError, ValueError):
             continue
+        for name in ('machine_busy', 'machine_total'):
+            if row.get(name):
+                values[name] = float(row[name])
+        rows.append(values)
     return sorted(rows, key=lambda row: row['ts'])
 
 
-def usage_at(samples: list[dict[str, float]], moment: float) -> float | None:
-    """The CPU counter at a moment, interpolated between the two samples around it."""
+def usage_at(samples: list[dict[str, float]], moment: float, counter: str = 'usage_usec') -> float | None:
+    """A CPU counter at a moment, interpolated between the two samples around it."""
     for left, right in zip(samples, samples[1:]):
         if left['ts'] <= moment <= right['ts']:
+            if counter not in left or counter not in right:
+                return None
             span = right['ts'] - left['ts']
             share = (moment - left['ts']) / span if span > 0 else 0.0
-            return left['usage_usec'] + share * (right['usage_usec'] - left['usage_usec'])
+            return left[counter] + share * (right[counter] - left[counter])
     return None
+
+
+def machine_share(samples: list[dict[str, float]], begin: float, end: float) -> float | None:
+    """How busy the whole machine was over [begin, end]: the subject, its database and its Redis together."""
+    ends = [usage_at(samples, moment, counter) for counter in ('machine_busy', 'machine_total')
+            for moment in (begin, end)]
+    if None in ends or ends[3] <= ends[2]:
+        return None
+    return (ends[1] - ends[0]) / (ends[3] - ends[2])
 
 
 def cpu_rate(samples: list[dict[str, float]], begin: float, end: float) -> dict | None:
@@ -328,7 +368,7 @@ def start_of(summary: dict, k6_log: Path | None) -> float:
 
 
 def step_metrics(summary: dict, step: dict, t0: float, samples: list[dict[str, float]], cpus: int,
-                 rate: int, vus: int, workers: int | None) -> dict:
+                 rate: int, vus: int, workers: int | None, shared: bool = False) -> dict:
     name, duration = step['name'], float(step['duration_s'])
     count = float(metric(summary, 'http_reqs', name).get('count', 0))
     latency = metric(summary, 'http_req_duration', name)
@@ -337,14 +377,17 @@ def step_metrics(summary: dict, step: dict, t0: float, samples: list[dict[str, f
     rps = count / duration if duration > 0 else 0.0
     trim = min(TRIM_S, duration / 6)
     begin = t0 + float(step['offset_s']) + trim
-    cpu = cpu_rate(samples, begin, t0 + float(step['offset_s']) + duration - trim)
+    finish = t0 + float(step['offset_s']) + duration - trim
+    cpu = cpu_rate(samples, begin, finish)
+    # Without CPU sets the database and Redis share the subject's CPUs: the queue starts when the machine is full.
+    shares = [cpu['cores'] / cpus if cpu and cpus else None, machine_share(samples, begin, finish) if shared else None]
     row = {key: step[key] for key in ('name', 'repeat', 'group', 'profile', 'mode', 'model', 'tasks', 'rounds',
                                       'work')}
     row.update({
         'requests': int(count), 'rps': rps, 'failed': failed, 'dropped': dropped,
         'med_ms': latency.get('med'), 'p95_ms': latency.get('p(95)'), 'p99_ms': latency.get('p(99)'),
         'cores': cpu['cores'] if cpu else None, 'max_gap_s': cpu['max_gap_s'] if cpu else None,
-        'utilisation': cpu['cores'] / cpus if cpu and cpus else None,
+        'utilisation': max((share for share in shares if share is not None), default=None),
         'cpu_us_per_request': cpu['cores'] * 1e6 / rps if cpu and rps > 0 else None,
         # Every worker busy (closed model): each request held a worker workers / rps seconds (Little's law).
         'worker_us_per_request': workers * 1e6 / rps if step['model'] == 'closed' and workers and rps > 0 else None,
@@ -384,14 +427,14 @@ def one(rows: list[dict], **fields: object) -> dict | None:
 
 
 def analyze_run(summary: dict, samples: list[dict[str, float]], cpus: int, workers: int | None, end: dict,
-                function_check: bool, k6_log: Path | None = None) -> dict:
+                function_check: bool, k6_log: Path | None = None, shared: bool = False) -> dict:
     meta = summary.get('spk01')
     if not isinstance(meta, dict) or not isinstance(meta.get('plan'), list):
         raise UsageError('the k6 summary carries no SPK-01 plan: was it written by spk01-deferral.js?')
     t0 = start_of(summary, k6_log)
     rate = int(meta['rate'])
     vus = int(meta.get('vus', 0))
-    rows = [step_metrics(summary, step, t0, samples, cpus, rate, vus, workers) for step in meta['plan']]
+    rows = [step_metrics(summary, step, t0, samples, cpus, rate, vus, workers, shared) for step in meta['plan']]
     repeats = sorted({row['repeat'] for row in rows})
 
     # The runner's own cost: CPU per request against the deferred task count, work 0.
@@ -488,7 +531,7 @@ def analyze_run(summary: dict, samples: list[dict[str, float]], cpus: int, worke
     return {
         'run_id': meta.get('run_id'), 'function_check': function_check, 'knobs': {
             key: meta.get(key) for key in ('target', 'rate', 'vus', 'step_s', 'rest_s', 'warmup_s', 'repeats')},
-        'subject_cpus': cpus, 'thresholds': THRESHOLDS, 'validity': VALIDITY, 'steps': rows,
+        'subject_cpus': cpus, 'cpus_shared': shared, 'thresholds': THRESHOLDS, 'validity': VALIDITY, 'steps': rows,
         'cost_per_task': cost, 'cost_per_task_saturated': saturated_cost, 'worker_time_per_task': worker_cost,
         'per_extra_round_us': mean_ci(rounds),
         'profiles': profiles,
@@ -594,8 +637,7 @@ def cmd_serve_start(args: argparse.Namespace, runner: Runner = soak.run_command,
     check(IPV4, args.bind, '--bind')
     if args.bind == '0.0.0.0':
         raise UsageError('--bind 0.0.0.0 would publish the subject on every interface: give host 2\'s private address')
-    app_cpus = cpu_count(args.app_cpus)
-    cpu_count(args.data_cpus)
+    app_cpus = cpu_sets(args) or machine_cpus(runner)
     if not 1 <= args.workers <= 256 or not 1024 <= args.port <= 65535 or args.max_requests < 1:
         raise UsageError('--workers 1..256, --port 1024..65535, --max-requests above 0')
     check(IMAGE, args.image, '--image')
@@ -608,7 +650,9 @@ def cmd_serve_start(args: argparse.Namespace, runner: Runner = soak.run_command,
     env_dir.mkdir(mode=0o700)
     (run_dir / 'logs').mkdir()
     db_password = secrets.token_hex(32)
-    app_env = {name: secrets.token_hex(32) for name in soak.SECRET_NAMES}
+    # The same application as the soak's: its description names the secrets it needs.
+    workspace = soak.soak_subject.load(soak.DEFAULT_SUBJECT)
+    app_env = {name: secrets.token_hex(32) for name in workspace['secrets']}
     app_env['DB_PASSWORD'] = db_password
     soak.write_private(env_dir / 'app.env', app_env)
     soak.write_private(env_dir / 'db.env', {'POSTGRES_PASSWORD': db_password})
@@ -620,15 +664,15 @@ def cmd_serve_start(args: argparse.Namespace, runner: Runner = soak.run_command,
         'SPK01_DB_ENV_FILE': str(env_dir / 'db.env'),
         'MAX_REQUESTS': str(args.max_requests),
         'WORKER_COUNT': str(args.workers),
-        'APP_CPUS': args.app_cpus,
-        'DATA_CPUS': args.data_cpus,
+        'APP_CPUS': args.app_cpus or '',
+        'DATA_CPUS': args.data_cpus or '',
         'SPK01_BIND': args.bind,
         'SPK01_PORT': str(args.port),
     })
     soak.write_new_json(run_dir / 'run.json', {
         'run_id': run_id, 'project': project, 'role': 'subject', 'image': args.image, 'image_id': image_id.strip(),
         'bind': args.bind, 'port': args.port, 'workers': args.workers, 'max_requests': args.max_requests,
-        'cpus': {'app': args.app_cpus, 'app_count': app_cpus, 'data': args.data_cpus},
+        'cpus': {'app': args.app_cpus or '', 'app_count': app_cpus, 'data': args.data_cpus or ''},
         'function_check': bool(args.function_check), 'prepared_at': soak.iso(soak.utc_now()),
     })
     soak.event(run_dir, 'prepared')
@@ -654,7 +698,7 @@ def cmd_serve_start(args: argparse.Namespace, runner: Runner = soak.run_command,
     record = ['python3', '-I', str(HOST_RECORD), '--out', str(run_dir / 'host.json'), '--run-id', run_id,
               '--umbrella', str(UMBRELLA), '--knob', 'ROLE=subject', '--knob', f'IMAGE={args.image}',
               '--knob', f'WORKERS={args.workers}', '--knob', f'MAX_REQUESTS={args.max_requests}',
-              '--knob', f'APP_CPUS={args.app_cpus}', '--knob', f'DATA_CPUS={args.data_cpus}',
+              '--knob', f'APP_CPUS={args.app_cpus or "all"}', '--knob', f'DATA_CPUS={args.data_cpus or "all"}',
               '--knob', f'BIND={args.bind}:{args.port}', '--knob', f'FUNCTION_CHECK={int(bool(args.function_check))}']
     for service in SERVICES:
         if containers[service]:
@@ -758,8 +802,9 @@ def generator_record(run_dir: Path, run_id: str, target: str, measured: str, run
 def serve_arguments(args: argparse.Namespace, run_dir: str, run_id: str, bind: str,
                     function_check: bool) -> list[str]:
     words = ['--run-dir', run_dir, '--run-id', run_id, '--image', args.image, '--bind', bind,
-             '--port', str(args.port), '--app-cpus', args.app_cpus, '--data-cpus', args.data_cpus,
-             '--workers', str(args.workers), '--max-requests', str(args.max_requests)]
+             '--port', str(args.port), '--workers', str(args.workers), '--max-requests', str(args.max_requests)]
+    if args.app_cpus:
+        words += ['--app-cpus', args.app_cpus, '--data-cpus', args.data_cpus or '']
     return words + (['--function-check'] if function_check else [])
 
 
@@ -774,8 +819,7 @@ def cmd_drive(args: argparse.Namespace, runner: Runner = soak.run_command,
     remote_root = check(ABSOLUTE_PATH, args.remote_umbrella, '--remote-umbrella')
     remote_run = check(ABSOLUTE_PATH, args.remote_run_dir, '--remote-run-dir')
     check(IMAGE, args.image, '--image')
-    cpu_count(args.app_cpus)
-    cpu_count(args.data_cpus)
+    cpu_sets(args)
     run_dir = new_run_dir(Path(args.run_dir).expanduser())
     run_id = run_id_of(args, run_dir)
     command = k6_command(run_dir, f'http://{bind}:{args.port}', run_id, args)
@@ -860,7 +904,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     result = analyze_run(load_json(summaries[0]), samples, int(run['cpus']['app_count']),
                          workers if isinstance(workers, int) else None, end,
                          bool(drive.get('function_check')) or bool(run.get('function_check')),
-                         run_dir / 'k6' / 'k6.log')
+                         run_dir / 'k6' / 'k6.log', shared=not run['cpus']['app'])
     moment = soak.stamp(soak.utc_now())
     soak.write_new_json(run_dir / f'analysis-{moment}.json', result)
     soak.write_new(run_dir / f'analysis-{moment}.md', render(result))
@@ -876,9 +920,9 @@ def parser() -> argparse.ArgumentParser:
     def subject_options(command: argparse.ArgumentParser) -> None:
         command.add_argument('--image', required=True)
         command.add_argument('--port', type=int, default=18095)
-        command.add_argument('--app-cpus', default='0-3')
-        command.add_argument('--data-cpus', default='4-5')
-        command.add_argument('--workers', type=int, default=8)
+        command.add_argument('--app-cpus', help='the subject\'s CPU set, on a machine it shares with the generator')
+        command.add_argument('--data-cpus', help='the CPU set of PostgreSQL and Redis; both sets, or none')
+        command.add_argument('--workers', type=int, default=4)
         command.add_argument('--max-requests', type=int, default=10_000_000)
         command.add_argument('--run-id')
 
