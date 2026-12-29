@@ -359,11 +359,23 @@ class DocsCoverageTest(unittest.TestCase):
     # stamps and usage
 
     def test_an_older_stamp_is_a_reminder_not_a_failure(self) -> None:
-        page = self.store("> *Verified for Waffle Framework 1.1.0 running on PHP 8.5.14+.*")
-        code, out = self.report("links", page)
+        for stamp in (
+            "> *Verified for Waffle Framework 1.1.0 running on PHP 8.5.14+.*",
+            "> **Release:** `1.1.0` &nbsp;|&nbsp; *Boxes with a label*",
+        ):
+            page = self.store(stamp)
+            code, out = self.report("links", page)
+            self.assertEqual(0, code, out)
+            self.assertIn("reference/store.md (1.1.0)", out)
+            self.assertNotIn("last verified for", self.report("links", page, version="1.1.0")[1])
+
+    def test_a_page_without_a_stamp_is_named_and_the_index_needs_none(self) -> None:
+        code, out = self.report("links", self.store("In `1.1.0`, a **Release:** of boxes."))
         self.assertEqual(0, code, out)
-        self.assertIn("reference/store.md (1.1.0)", out)
-        self.assertNotIn("last verified", self.report("links", page, version="1.1.0")[1])
+        self.assertIn("without a stamp", out)
+        self.assertIn("    reference/store.md\n", out)
+        self.assertNotIn("    reference/index.md\n", out)
+        self.assertNotIn("    reference/store.md\n", self.report("links", self.store("> **Release:** `1.2.0`"))[1])
 
     def test_an_unknown_check_is_a_usage_error(self) -> None:
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()) as error:

@@ -20,8 +20,9 @@ Reads documentation/ and the components' src/ (text only: no PHP, no container),
   links       each relative link or anchor that leads nowhere, and each link that leaves the repository: it works in
               the umbrella checkout and breaks for a reader of the documentation alone.
 
-Also printed, and never a failure: the pages whose stamp names another version than the current one. A stamp moves
-once its page has been followed again, which no script can do.
+Also printed, and never a failure: the pages whose stamp names another version than the current one, and those
+without a stamp. A stamp is a header, "> **Release:** `X`", or a closing line, "Verified for Waffle Framework X". It
+moves once its page has been followed again, which no script can do.
 
 A changelog is history: only its links are checked. A page that must name something gone (an upgrade guide) says so
 with `<!-- docs-coverage: ignore Name, Type::member -->`, on a line of its own; an entry nothing needs is reported.
@@ -45,8 +46,9 @@ import sys
 ROOT = pathlib.Path(os.environ.get("WFL_DOCS_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
 QUADRANTS = ("tutorials", "how-to", "reference", "explanation")
 CHECKS = ("matrix", "types", "names", "signatures", "commands", "links")
-# These ship no code to document: templates, the course and the documentation itself.
 ARCHITECTURE = "explanation/architecture.md"
+INDEX = "reference/index.md"
+# These ship no code to document: templates, the course and the documentation itself.
 NOT_DOCUMENTED = {"component-template", "documentation", "academy", "skeleton", "workspace"}
 SHOWN = 15
 # What `serializer:compile` and, until 1.0.0-RC1, `container:compile` write: no source file declares these.
@@ -85,7 +87,7 @@ DISPATCH = re.compile(r"^    ([a-z][\w:-]*)(?:\|[^)\n]*)?\)", re.MULTILINE)
 COMMAND = re.compile(r"(?:\breturn|=)\s*'([a-z]+(?::[a-z-]+)+)'\s*;")
 # A console command's name has a colon: without one, the word after `bin/waffle` is a sentence going on.
 CALLED = re.compile(r"(?<![\w-])(?:(wfl)\s+([a-z][\w:-]*)|(bin/waffle)\s+([a-z][\w-]*:[\w:-]+))")
-STAMP = re.compile(r"Verified for Waffle Framework (\d[\w.-]*\w)")
+STAMP = re.compile(r"(?:^> \*\*Release:\*\* `|Verified for Waffle Framework )(\d[\w.-]*\w)", re.MULTILINE)
 IGNORE = re.compile(r"^<!-- docs-coverage: ignore (.+?) -->$", re.MULTILINE)
 
 
@@ -576,7 +578,7 @@ def rows(index: Page) -> dict[str, dict[str, list[str]]]:
 
 
 def check_matrix(components: list[str], pages: list[Page]) -> list[str]:
-    index = next((page for page in pages if page.path == "reference/index.md"), None)
+    index = next((page for page in pages if page.path == INDEX), None)
     matrix = rows(index) if index else {}
     findings = [f"no row for {component}" for component in components if component not in matrix]
     findings += [f"the row {name} names no component" for name in matrix if name not in components]
@@ -634,7 +636,7 @@ def main(argv: list[str]) -> int:
         print("✗ documentation/ holds no page: is the submodule checked out?")
         return 1
     current = [page for page in pages if page.path != "CHANGELOG.md"]
-    reference = [page for page in current if page.path.startswith("reference/") and page.path != "reference/index.md"]
+    reference = [page for page in current if page.path.startswith("reference/") and page.path != INDEX]
     names = components()
     code = Code(names)
 
@@ -669,6 +671,12 @@ def main(argv: list[str]) -> int:
         print(f"! {len(stale)} page(s) last verified for another version than {version}:")
         for path, stamp in stale:
             print(f"    {path} ({stamp})")
+    # The index is a map: the matrix check holds it.
+    guides = [page for page in current if page.path.startswith(QUADRANTS) and page.path != INDEX]
+    if unstamped := [page.path for page in guides if not STAMP.search(page.text)]:
+        print(f"! {len(unstamped)} page(s) without a stamp: nothing says when they were last verified")
+        for path in unstamped:
+            print(f"    {path}")
     public = sum(one.state == "public" for types in code.of.values() for one in types)
     print(f"  read: {len(current)} pages, {len(names)} components, {public} public types")
     return 1 if failed else 0
