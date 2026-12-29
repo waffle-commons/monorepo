@@ -1292,6 +1292,19 @@ waited on, in one interview.
     interview's table above counts it among the 41 committed by then; it was 40. Done in pipeline `4a27a3d`, cache
     `b6b3a24` and waffle `9c3ed3d` (`BC_Ledger_Beta8.md` §10.7).
 
+### 2026-12-29 — The last leftovers of the blind check, before the second delta audit
+
+- **What the reviewers had left open is closed.** M-kernel-04 and S-A05-02 are completed (runtime `810cc56`, console
+  `ae0a154`), each with a test that failed first. The other two needed words, not code:
+  - a deprecated method that the framework itself still calls keeps its docblock tag alone, since the attribute would
+    fire on the framework's own calls; `BC-POLICY.md` §4 now says so (contracts `074714b`);
+  - `testing` spells out the name and values of `waffle.body_error` instead of requiring `utils` for three strings.
+    They never change within v1, and a test on each side asserts them (testing `6940db3`).
+- **A stop signal now ends `igor.sh`, `run-bench.sh` and `run-remote.sh`** (`a847a8a`). They cleaned up, then went on: a
+  stopped `--serve-start` announced the engine it had just torn down, and a stopped run exited 0, which `run-pairs.sh`
+  would have taken for a finished one. A run cut short from the generator now also says where its files stay on the
+  client VM. Checked under bash 3.2 (macOS) and 5.2 (the container), for the three signals.
+
 ## 1. Technical changelog (what changed)
 
 _Filled as the items land._
