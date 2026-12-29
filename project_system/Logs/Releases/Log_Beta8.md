@@ -1304,6 +1304,10 @@ waited on, in one interview.
   stopped `--serve-start` announced the engine it had just torn down, and a stopped run exited 0, which `run-pairs.sh`
   would have taken for a finished one. A run cut short from the generator now also says where its files stay on the
   client VM. Checked under bash 3.2 (macOS) and 5.2 (the container), for the three signals.
+- **The first delta run is closed.** The maintainer recorded its 82 decisions at 04:05, as the triage proposed: 43 to fix,
+  39 after v1. The 43 fixes, already checked blind, are recorded with their commits and tickets, and both roadmaps list the
+  findings (`Roadmap_Beta8.md` `[AUD-01]`, `Roadmap_Post_v1.md` §5). `wfl audit:check 0.1.0-beta8 --gate` went from 47
+  problems to 4, the AI-layer findings whose second check waits for the maintainer.
 
 ## 1. Technical changelog (what changed)
 

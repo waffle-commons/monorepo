@@ -91,7 +91,7 @@ The maintainer's verdicts of 2026-12-05 (`Roadmap_Beta8.md` AXE 1): `[ASYNC-01]`
 - **LTS execution & 1.x cadence** — policy defined at Gold (`[GOLD-02]`); execution lives here.
     
 
-### 5. Deferred by the beta8 release audit (`[AUD-01]`, the maintainer's decisions of 2026-12-04 and 2026-12-11)
+### 5. Deferred by the beta8 release audit (`[AUD-01]`, the maintainer's decisions of 2026-12-04, 2026-12-11 and 2026-12-29)
 
 Five findings of the full-surface audit (four INFO, one LOW), moved to post-v1. Their reason and residual risk are recorded in the run's ledger (`wfl audit:status 0.1.0-beta8`). None changes behaviour or security: each is a maintainability cost. The code stays as audited, except for the part of `M-console-ops-11` that beta8 fixed.
 
@@ -102,6 +102,24 @@ Five findings of the full-surface audit (four INFO, one LOW), moved to post-v1. 
 | `M-data-02` | `data` | Seven repositories repeat the same span/try/catch-Throwable/fail/finally wrapper 42 times | A refactor with no public change, in any 1.x release, once a shared form fits the coding rules (the beta8 fix-check found none). |
 | `M-data-04` | `data` | `JsonFileRepository` and `KeyValueRepository` exceed Mago's class thresholds | A refactor with no public change (split under the thresholds), in any 1.x release. |
 | `M-console-ops-11` | `console` | `ContainerCompiler` exceeds Mago's class thresholds: it reads the definitions, decides what to inline and emits the source in one class. `inlinableClass()` catches `Throwable` around the one call that can fail, a reflection. | A refactor with no public change (split the emitter out, narrow the catch), in any 1.x release. *Decided 2026-12-11:* the decided part shipped in beta8: the compiler reads the definitions through the `@internal` `CompilableContainerInterface` (D-077, console `74603e5`). The `memoise()` check by name waits for `M-kernel-04`. |
+
+**From the first delta run (`delta-1`, decided 2026-12-29):** 39 more, 25 LOW and 14 INFO, all of them modernization findings, none a security one. A few are small bugs whose fix has no compatibility cost: they may land in a 1.0.x patch, the rest in any 1.x release unless its ledger entry says otherwise. They are named by ID, severity, component and size only, as the audit's disclosure rule asks while the code ships as it is; each one's description, reason and residual risk is in the run's ledger (local archive). The IDs are that run's own: its `M-data-02` and `M-data-04` are not those of the table above.
+
+| Component | Findings (severity, size) |
+|---|---|
+| `auth` | `M-security-01` (LOW, M), `M-security-02` (INFO, S), `M-security-07` (INFO, S) |
+| `cache` | `M-kernel-05` (LOW, S), `M-kernel-08` (INFO, S) |
+| `container` | `M-kernel-02` (LOW, S) |
+| `data` | `M-data-01` (LOW, M), `M-data-02` (LOW, S), `M-data-03` (LOW, S), `M-data-04` (INFO, S), `M-data-05` (INFO, S), `M-data-06` (INFO, S) |
+| `error-handler` | `M-console-ops-05` (LOW, S) |
+| `http` | `M-http-01` (LOW, M), `M-http-02` (LOW, S), `M-http-03` (LOW, M) |
+| `pipeline` | `M-kernel-09` (INFO, S) |
+| `queue` | `M-api-async-07` (LOW, M), `M-api-async-08` (LOW, S), `M-api-async-10` (LOW, S), `M-api-async-05` (INFO, S) |
+| `routing` | `M-http-07` (INFO, S) |
+| `serializer` | `M-api-async-06` (LOW, M), `M-api-async-09` (LOW, S), `M-api-async-11` (INFO, S) |
+| `skeleton` | `M-app-01` (LOW, S), `M-app-02` (LOW, S), `M-app-03` (LOW, S), `M-app-04` (LOW, M), `M-app-05` (LOW, M), `M-app-06` (LOW, S), `M-app-08` (LOW, S), `M-app-07` (INFO, S), `M-app-09` (INFO, S), `M-app-10` (INFO, S) |
+| `telemetry` | `M-api-async-04` (LOW, M) |
+| `utils` | `M-foundation-03` (LOW, S), `M-foundation-05` (LOW, S), `M-foundation-04` (INFO, S) |
 
 ### 6. Decided at the beta8 freeze (the maintainer's interview of 2026-12-05)
 

@@ -552,6 +552,53 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
       - six hold and are recorded: M-foundation-01 and -06, M-kernel-03, -20 and -23, and M-security-01 (its missing regression test written, then re-checked);
       - M-console-ops-11 moves to post-v1 (the maintainer's call of 2026-12-11): its decided part is fixed, and its other two parts are in `Roadmap_Post_v1.md` §5.
       - The four open findings are S-AG-02, -03, -05 and -09, the maintainer's cockpit steps. `wfl audit:check 0.1.0-beta8 --gate`: 4 problems. Details in `Log_Beta8.md`, 2026-12-11.
+    - *Run 1 closed on 2026-12-29.* `delta-1`: 91 candidates, 82 findings (13 MEDIUM, 53 LOW, 16 INFO; no HIGH or CRITICAL). The maintainer took the triage's proposal as a whole that day: 43 to fix, 39 moved to post-v1, all of them modernization findings (`Roadmap_Post_v1.md` §5). The 43 fixes are in this release's branches, each checked blind and recorded with its commit (`wfl audit:status 0.1.0-beta8 --run delta-1`). The release gate is left with the four AI-layer findings above.
+
+        | # | Finding (run `delta-1`) | Severity | Component | Size |
+        |---|---|---|---|---|
+        | 1 | `S-A01-01` | MEDIUM | `http-client` | S |
+        | 2 | `S-A02-01` | MEDIUM | `skeleton` | S |
+        | 3 | `S-A03-01` | MEDIUM | `skeleton` | M |
+        | 4 | `S-A06-01` | MEDIUM | `skeleton` | S |
+        | 5 | `S-A06-02` | MEDIUM | `skeleton` | M |
+        | 6 | `S-A07-01` | MEDIUM | `skeleton` | M |
+        | 7 | `S-A08-01` | MEDIUM | `routing` | M |
+        | 8 | `S-A08-02` | MEDIUM | `http` | M |
+        | 9 | `S-A09-01` | MEDIUM | `runtime` | M |
+        | 10 | `S-A10-03` | MEDIUM | `auth` | S |
+        | 11 | `S-W1-01` | MEDIUM | `skeleton` | S |
+        | 12 | `S-W1-02` | MEDIUM | `skeleton` | S |
+        | 13 | `M-console-ops-01` | MEDIUM | `console` | M |
+        | 14 | `S-A02-02` | LOW | `skeleton` | S |
+        | 15 | `S-A02-03` | LOW | `openapi` | S |
+        | 16 | `S-A03-02` | LOW | `skeleton` | S |
+        | 17 | `S-A04-01` | LOW | `auth` | S |
+        | 18 | `S-A04-02` | LOW | `utils` | S |
+        | 19 | `S-A04-03` | LOW | `auth` | S |
+        | 20 | `S-A05-01` | LOW | `log` | S |
+        | 21 | `S-A05-02` | LOW | `console` | S |
+        | 22 | `S-A09-02` | LOW | `auth` | M |
+        | 23 | `S-WA-01` | LOW | `auth` | S |
+        | 24 | `S-WA-02` | LOW | `auth` | S |
+        | 25 | `M-api-async-01` | LOW | `async` | S |
+        | 26 | `M-api-async-02` | LOW | `queue` | S |
+        | 27 | `M-api-async-03` | LOW | `queue` | S |
+        | 28 | `M-console-ops-03` | LOW | `event-dispatcher` | S |
+        | 29 | `M-console-ops-04` | LOW | `config` | S |
+        | 30 | `M-console-ops-06` | LOW | `console` | S |
+        | 31 | `M-console-ops-08` | LOW | `console` | S |
+        | 32 | `M-foundation-02` | LOW | `utils` | S |
+        | 33 | `M-http-04` | LOW | `routing` | S |
+        | 34 | `M-http-05` | LOW | `http` | S |
+        | 35 | `M-http-06` | LOW | `http-client` | S |
+        | 36 | `M-kernel-03` | LOW | `waffle` | S |
+        | 37 | `M-kernel-04` | LOW | `runtime` | S |
+        | 38 | `M-kernel-06` | LOW | `pipeline` | S |
+        | 39 | `M-kernel-07` | LOW | `runtime` | S |
+        | 40 | `M-security-03` | LOW | `auth` | M |
+        | 41 | `M-security-06` | LOW | `auth` | S |
+        | 42 | `S-A09-05` | INFO | `telemetry` | S |
+        | 43 | `M-console-ops-07` | INFO | `console` | S |
         
 
 ## 📚 AXE 5: DOCUMENTATION & ONBOARDING COMPLETION
