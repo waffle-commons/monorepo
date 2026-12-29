@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -22,10 +24,13 @@ IGOR_VERSION = '0.11.0'
 WITH_IGOR = '{"require-dev": {"igor-php/igor-php": "^0.11.0"}}\n'
 WITHOUT_IGOR = '{"require-dev": {"phpunit/phpunit": "^12.5"}}\n'
 # The auditor's two answers: the version banner (on stderr, as igor-php prints it), then the audit, which
-# fails when the component holds a FAIL file. A REFUSED file stands for a release that did not check out.
+# fails when the component holds a FAIL file. A REFUSED file stands for a release that did not check out, a SLOW
+# file for an audit that takes two seconds; AUDITED is left where an audit ran.
 IGOR_STUB = '''#!/bin/sh
 if [ -f REFUSED ]; then echo "✗ not the pinned sum: nothing was run" >&2; exit 1; fi
 if [ "$1" = --version ]; then echo "igor-php version $IGOR_VERSION" >&2; exit 0; fi
+touch AUDITED
+if [ -f SLOW ]; then sleep 2; fi
 echo "auditor called with: $*"
 if [ -f FAIL ]; then echo "KO (Dangerous State): 1"; exit 1; fi
 echo "KO (Dangerous State): 0"
@@ -118,6 +123,27 @@ class IgorDiscoveryTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn('not the pinned sum: nothing was run', done.stdout)
         self.assertIn('failed: cache', done.stdout)
+
+    def test_a_stop_signal_ends_the_run_and_removes_its_files(self) -> None:
+        self.component('cache')
+        self.component('routing')
+        write(self.root / 'cache/SLOW', '')
+        temporary = self.root / 'tmp'
+        temporary.mkdir()
+        env = {k: v for k, v in os.environ.items() if k not in ('IGOR_VERSION', 'WAFFLE_IN_CONTAINER')}
+
+        run = subprocess.Popen([str(self.root / 'igor.sh'), '--local', '--silent'],
+                               env={**env, 'TMPDIR': str(temporary)}, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+        started = time.monotonic()
+        while not (self.root / 'cache/AUDITED').exists() and time.monotonic() - started < 20:
+            time.sleep(0.05)
+        run.terminate()
+        output, _ = run.communicate(timeout=20)
+
+        self.assertEqual(run.returncode, -signal.SIGTERM, output)
+        self.assertFalse((self.root / 'routing/AUDITED').exists(), 'no other component is audited after the signal')
+        self.assertEqual(list(temporary.iterdir()), [], 'its temporary files are gone')
 
     def test_directories_that_are_never_components_stay_skipped_under_academy(self) -> None:
         self.component('academy/vendor')

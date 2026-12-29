@@ -28,7 +28,8 @@ usage() {
   echo "usage: $0 <ssh-target> <bind-address> <remote-umbrella> <engine> <scenario> [workload]" >&2
   exit 2
 }
-log() { echo "[run-remote $(date -u '+%H:%M:%S')] $*"; }
+# A lost terminal must not stop the clean-up: a line that cannot be written is left out.
+log() { echo "[run-remote $(date -u '+%H:%M:%S')] $*" || true; }
 
 [[ $# -ge 5 && $# -le 6 ]] || usage
 SSH_TARGET="$1"
@@ -101,7 +102,15 @@ stop_remote() {
   log "client VM: --serve-stop"
   ssh "$SSH_TARGET" env "RUN_ID=$RUN_ID" "$REMOTE_RUN" --serve-stop "${REMOTE_ARGS[@]}" || log "WARNING: --serve-stop failed on the client VM: stop the engine there by hand"
 }
-trap stop_remote EXIT INT TERM HUP
+# Still started on the way out, the run was cut short: the client VM is stopped, and nothing was copied from it.
+leave() {
+  [[ "$STARTED" -eq 1 ]] || return 0
+  stop_remote
+  log "this run was cut short: its files stay on the client VM, $REMOTE_ROOT/bench/results/$STEM-*"
+}
+# EXIT also runs when a stop signal ends the run; INT is sent again (see run-bench.sh).
+trap leave EXIT
+trap 'trap - INT; kill -s INT "$$"' INT
 
 log "client VM: --serve-start $ENGINE $SCENARIO ${WORKLOAD_ARG} (RUN_ID=$RUN_ID, BENCH_BIND=$BIND)"
 STARTED=1

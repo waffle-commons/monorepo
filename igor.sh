@@ -80,7 +80,12 @@ usage() {
 # --- Temp workspace + cleanup trap -------------------------------------------
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/igor-audit.XXXXXX")"
 cleanup() { rm -rf "$TMP_DIR"; }
-trap cleanup EXIT INT TERM
+# bash runs EXIT when a stop signal ends the script, so the signals need no
+# clean-up of their own: a trap that only cleaned up would go on without its
+# files. INT is sent again, or bash goes on when the program it ran handled the
+# Ctrl-C itself.
+trap cleanup EXIT
+trap 'trap - INT; kill -s INT "$$"' INT
 
 SUMMARY_FILE="$TMP_DIR/summary.tsv"
 CANDIDATES_FILE="$TMP_DIR/candidates.txt"

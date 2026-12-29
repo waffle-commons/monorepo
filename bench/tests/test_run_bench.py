@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -111,6 +112,22 @@ class RunBenchTest(unittest.TestCase):
             time.sleep(0.5)
         else:
             self.fail('the sampler outlived --serve-stop')
+
+    def test_a_stopped_start_tears_the_engine_down_and_never_says_it_serves(self) -> None:
+        script = str(self.umb / 'bench' / 'scripts' / 'run-bench.sh')
+        code, output = benchstubs.stop_during('warmup.js', ['bash', script, '--serve-start', 'engine-a', 'constant',
+                                                            'dbread'], self.box, RUN_ID='S2')
+        self.assertEqual(code, -signal.SIGTERM, output)
+        self.assertNotIn('serving engine-a', output)
+        self.assertEqual(self.files(), ['engine-a-constant-dbread-S2-host.json'])
+        self.assertEqual(self.box.calls()[-1][-3:], ['rm', '-f', 'engine-a'])
+
+    def test_a_stopped_run_leaves_no_end_record(self) -> None:
+        script = str(self.umb / 'bench' / 'scripts' / 'run-bench.sh')
+        code, output = benchstubs.stop_during('smoke.js', ['bash', script, 'engine-a', 'smoke'], self.box, RUN_ID='S3')
+        self.assertEqual(code, -signal.SIGTERM, output)
+        self.assertNotIn('engine-a-smoke-all-S3-end.json', self.files())
+        self.assertEqual(self.box.calls()[-1][-3:], ['rm', '-f', 'engine-a'])
 
     def test_the_serve_steps_need_a_run_id(self) -> None:
         done = self.bench('--serve-start', 'engine-a', 'smoke')
@@ -289,6 +306,17 @@ class RunRemoteTest(unittest.TestCase):
         self.assertTrue((self.host2 / 'bench' / 'results' / 'engine-d-smoke-all-G3-end.json').is_file())
         self.assertFalse(list((self.host2 / 'bench' / 'results').glob('*.serving')))
 
+    def test_a_stopped_run_stops_the_client_vm_and_says_where_its_files_are(self) -> None:
+        script = str(self.gen / 'bench' / 'scripts' / 'run-remote.sh')
+        code, output = benchstubs.stop_during('smoke.js', ['bash', script, 'bench@host2', '10.9.8.7', str(self.host2),
+                                                           'engine-a', 'smoke'], self.box, RUN_ID='G4')
+        self.assertEqual(code, -signal.SIGTERM, output)
+        there = self.host2 / 'bench' / 'results'
+        self.assertTrue((there / 'engine-a-smoke-all-G4-end.json').is_file(), output)
+        self.assertFalse(list(there.glob('*.serving')))
+        self.assertIn(f'cut short: its files stay on the client VM, {there}/engine-a-smoke-all-G4-*', output)
+        self.assertNotIn('done: ', output)
+
 
 class RunPairsTest(RunRemoteTest):
     """run-pairs.sh, on the two-machine sandbox of run-remote.sh (whose own tests run once, above)."""
@@ -296,6 +324,7 @@ class RunPairsTest(RunRemoteTest):
     test_one_stem_on_both_machines_and_both_recorded = None
     test_public_or_loopback_binds_are_refused = None
     test_k6_failure_still_stops_host_2 = None
+    test_a_stopped_run_stops_the_client_vm_and_says_where_its_files_are = None
 
     def pairs(self, **env: str) -> subprocess.CompletedProcess[str]:
         return benchstubs.run(

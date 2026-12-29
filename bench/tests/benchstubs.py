@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent.parent
@@ -20,7 +21,7 @@ UMBRELLA = BENCH.parent
 
 # The docker stub. Every call is appended to $STUB_LOG as one JSON line (argv + the k6 env it saw).
 DOCKER_STUB = r'''#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, re, sys, time
 from pathlib import Path
 
 argv = sys.argv[1:]
@@ -45,6 +46,8 @@ def k6_summary(args, results):
     if script is None:
         sys.exit(0)
     name = Path(script).name
+    if name in os.environ.get('STUB_SLOW', '').split(','):  # a script that takes two seconds, to be stopped in
+        time.sleep(2)
     if '/lib/' in script:  # probe.js, warmup.js
         if name == 'warmup.js' and os.environ.get('STUB_WARMUP_EXIT'):
             sys.exit(int(os.environ['STUB_WARMUP_EXIT']))
@@ -166,6 +169,18 @@ class Sandbox:
 def run(args: list[str], env: dict[str, str], timeout: int = 120) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                           timeout=timeout)
+
+
+def stop_during(script: str, args: list[str], box: Sandbox, **env: str) -> tuple[int, str]:
+    """Runs `args` and sends it SIGTERM while k6 runs `script`, which takes two seconds: (exit code, output)."""
+    process = subprocess.Popen(args, env=box.env(STUB_SLOW=script, **env), stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+    started = time.monotonic()
+    while time.monotonic() - started < 30 and not any(a.endswith('/' + script) for c in box.calls() for a in c):
+        time.sleep(0.05)
+    process.terminate()
+    output, _ = process.communicate(timeout=60)
+    return process.returncode, output
 
 
 def scenario_defaults() -> dict[str, tuple[str, str]]:

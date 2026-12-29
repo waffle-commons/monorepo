@@ -225,7 +225,11 @@ cleanup() {
   fi
   teardown_engine
 }
-trap cleanup EXIT INT TERM HUP
+# bash runs EXIT when a stop signal ends the run, and the caller sees the signal. A trap on the signals that only
+# cleaned up would go on: a start would announce the engine it had just torn down, a run would exit 0. INT is sent
+# again, or bash goes on when the program it ran handled the Ctrl-C itself.
+trap cleanup EXIT
+trap 'trap - INT; kill -s INT "$$"' INT
 
 # --- 1. database -------------------------------------------------------------
 ENGINE_UP=(up -d --force-recreate)
