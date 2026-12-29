@@ -1308,6 +1308,23 @@ waited on, in one interview.
   39 after v1. The 43 fixes, already checked blind, are recorded with their commits and tickets, and both roadmaps list the
   findings (`Roadmap_Beta8.md` `[AUD-01]`, `Roadmap_Post_v1.md` §5). `wfl audit:check 0.1.0-beta8 --gate` went from 47
   problems to 4, the AI-layer findings whose second check waits for the maintainer.
+- **Four decisions of the maintainer.** The second delta audit reviews security and quality: 14 reviews, each followed by an
+  independent check, one agent at a time until 8 January. The four AI-layer findings get their second check before it. The
+  workspace takes the skeleton's two rules below, and the cockpit follows the checksum launchers.
+- **The cockpit reads a pinned launcher as the tool it runs** (0.7.13, `9486b92`; the permission rules, `6365abc`). Since the
+  launchers of 28 December, it took `scripts/mago-pinned.sh` and `scripts/igor-pinned.sh` for unknown scripts. An audit
+  agent could no longer run `composer linter`, `analyzer`, `guard` or `igor`, while the limits meant for Mago and igor-php
+  (never on the host, no reformatting by a read-only agent) did not reach the launchers. Both follow the tool again.
+- **The workspace applies the skeleton's rules for the Redis address and for passkey registration** (workspace `d62d7a5`).
+  - A Redis pool refuses an address whose scheme, path, fragment or options it would not honour. `rediss://` and `tls://` now
+    speak TLS, with the certificate and the host name checked, and an ACL user goes with its password.
+  - `waffle.auth.webauthn.registration` says who may register a passkey: anyone in `dev` and `test`, for one day; nobody
+    elsewhere until the configuration chooses. Login does not depend on it.
+- **Predis 3.9.0** (cache `6330a5c`, workspace `43ec203`). GHSA-76pm-m236-89rf, published on the evening of 28 December,
+  covers every release up to 3.8.2: a persistent connection could be reused with the unread replies of an interrupted
+  request. Nothing in the framework opens one, but the cache passes its DSN's options on, so `?persistent=1` would. The
+  gates pass on 3.9.0 in the cache, the workspace, the skeleton (98.50 %) and the gateway (236 tests), whose tracked lock
+  waits for the beta8 packages.
 
 ## 1. Technical changelog (what changed)
 
