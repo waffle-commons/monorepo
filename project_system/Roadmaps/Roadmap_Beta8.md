@@ -616,6 +616,9 @@ _Verdicts 2026-12-05, the maintainer's (D11 sets the evidence each one records):
   - Found on the way and fixed: `contracts/BC-POLICY.md` §8.3 contradicted the code on four points (contracts `a3ea37d`). Three were defaults: `TrustedHostMiddleware`'s `allowEmpty` and `ApiDocsMiddleware`'s `enabled` are true, `CompiledNormalizerLoader`'s `requireWriteProtected` false. The fourth was a writable compiled container, which the kernel logs and skips instead of refusing. The section now also lists the key-material rule for auth's secrets, the CSRF secret and the queue signing key. `reference/openapi.md` lacked `ApiDocsMiddleware`'s `$generator` and `$enabled`.
   - *Corrected 2026-12-28:* on the three defaults the policy was right and the code was late. BC ledger §10.5 had decided the safe values on 2026-12-05, and no component carried them. They are in the code since openapi `a482081`, pipeline `a8bd593` and serializer `adcb96b`, with the rest of §10.5 that was still missing (release log, 2026-12-28); the policy, the guide and the reference pages follow.
   - Still open in this item (plan v2 6.2): the coverage matrix per component, and the three tutorials, still stamped `0.1.0-beta6`. They are re-run on the beta8 tree before the tag, then from Packagist after the wave, and a page's stamp moves only once that page has been re-verified.
+- *State 2026-12-29:* "covers every component" has a measure, `wfl docs:coverage` (`scripts/docs-coverage.py`). It reads the pages and the code, and fails when a component has no row in the matrix of `reference/index.md` or no reference page, when no reference page names a public type or a command, or when a page gives a name, a signature, a command or a link that does not exist. **Exit gate #6 asks for its exit code 0, and for no page with an older stamp.**
+  - Its first run found 59 public types without a mention, about 40 wrong signatures, names and members, and 53 undocumented `wfl` commands. They are corrected, the matrix is written, and six of the seven older stamps have moved after a reading against the code (documentation `8a2078f`, `b1dcfb7`, `acb2125`).
+  - Still open: the two database steps of the CRUD tutorial, whose footer keeps `0.1.0-beta6` until they are replayed; one public type of `waffle` without a mention; and the three tutorials again from Packagist, after the wave.
         
 
 ### `[DOC-02]` RFC & Internal Doc Reconciliation
@@ -634,5 +637,5 @@ Beta8 tags only when **all** of the following hold; this checklist is re-verifie
 3. 72h soak: zero memory drift, zero leaked connections/transactions, zero un-injected 5xx.
 4. Security audit: zero open criticals; report archived in `project_system/` (`[AUD-01]`: `wfl audit:check 0.1.0-beta8 --gate` passes).
 5. EcoShield-Gateway benchmark report produced; RAM factor documented.
-6. Docs complete for all components; Academy labs green against beta8.
+6. Docs complete for all components (`wfl docs:coverage` exits 0 and no page carries an older stamp, `[DOC-01]`); Academy labs green against beta8.
 7. Standard gates everywhere: `composer mago && composer tests`, $\geq 95\%$ coverage, zero baselines, `wfl igor` 0 KO.

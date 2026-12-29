@@ -28,7 +28,9 @@ paraphrased or invented:
 - **`#[\Override]`** and attributes (`#[Route]`, `#[Voter]`, `#[PublicAccess]`, `#[Dto]`,
   `#[AsEventListener]`) shown with their real argument shapes.
 - **Verify each signature against the file before publishing** — a doc that drifts from the code is
-  a bug.
+  a bug. `wfl docs:coverage` checks what a script can: every component, public type and command has its page, and
+  every name, signature, command and link on a page exists. It reads text only (2 s, no Docker); run it before and
+  after an edit. What a page explains, and whether an example runs, still needs your reading.
 
 ## Core Constraints
 - Explicitly explain the PHP 8.5 feature each example uses.
@@ -46,7 +48,8 @@ paraphrased or invented:
 ## Toward the freeze (beta8 `[DOC-01]`)
 - **Coverage:** `documentation/` covers every component at its v1 API state, including the four beta7
   newcomers (`queue`, `openapi`, `serializer`, `testing`) — each with at least a Reference page, plus a
-  How-to or Tutorial where a user has a task to do.
+  How-to or Tutorial where a user has a task to do. The matrix in `reference/index.md` holds that map: a new page
+  gets its link there.
 - **Reference against the freeze:** Reference pages are re-verified symbol by symbol against the
   **frozen** contracts (`[[api-freeze]]`). `contracts/BC-POLICY.md` is linked wherever the BC promise
   matters.
