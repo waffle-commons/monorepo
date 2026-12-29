@@ -80,14 +80,15 @@ or say "library code: reachable only when an application wires it so".
 ### A03 Software Supply Chain Failures
 - `composer audit` is clean in every lock (evidence). Locks include the 2026-11-04 Symfony fixes (threat
   notes).
-- **The PHP runtime is 8.5.12 or later everywhere a request is served:** the skeleton, the workspace,
-  `waffle-dev`, the gateway, the CI images. Check `ARG` lines, `FROM` tags and digests, and
+- **The PHP runtime is at `.php-floor` (8.5.14) or later everywhere a request is served:** the skeleton, the
+  workspace, `waffle-dev`, the gateway, the CI images. Check `ARG` lines, `FROM` tags and digests, and
   `wfl images:pin --verify` (report-only).
 - `composer.json` `php` constraints: does any package still allow a PHP release that PHP2Shell affects?
 - `minimum-stability` and `prefer-stable` (the `[FIX-01]` 10 pattern); path repositories pinned by commit.
 - **Pinned tools:**
-  - the igor bootstrapper downloads a binary, and `.igor-version` pins it;
-  - Mago, Psalm and Infection versions are pinned;
+  - igor and Mago start only through `scripts/igor-pinned.sh` and `scripts/mago-pinned.sh`, which check the
+    downloaded program's SHA-256 before every run (the same two files in every repository);
+  - Psalm and Infection versions are pinned;
   - TruffleHog runs in CI;
   - Actions are pinned in workflows.
 - The release wave: the `RELEASE_INCLUDE` allowlist, the ancestry check, the release-tag guard.
@@ -130,8 +131,8 @@ or say "library code: reachable only when an application wires it so".
   - the circuit breaker's state is shared, so check whether tenants that should be isolated share a key;
   - the dead-letter store keeps the full envelope, so check who can read it.
 - **Retries:** non-idempotent methods are never replayed without an opt-in; the total time across
-  attempts is bounded; `RetryPolicy` has no ceiling (a known beta8 question: record it, do not
-  re-discover it).
+  attempts is bounded; `RetryPolicy`, `TimeoutPolicy` and `CircuitBreakerPolicy` refuse a value above
+  their ceilings (decided 2026-12-05).
 - **Trust boundaries:** `APP_SECRET` as the root secret; the gateway in front of a legacy monolith; the
   stateless design (no PHP sessions anywhere).
 
@@ -189,7 +190,7 @@ or say "library code: reachable only when an application wires it so".
   `sys_get_temp_dir()`.
 - **PHP2Shell CVE-2026-109619 lives at the engine level:** freed state from one request is reused by
   the next request on the same worker. The framework cannot fix the engine. It can make sure that:
-  - every image runs PHP 8.5.12 or later;
+  - every image runs the PHP of `.php-floor` or later;
   - an upgrade restarts every worker (the `[OPS-02]` rolling restart and drain);
   - `MAX_REQUESTS` recycling bounds a worker's life;
   - the deployment docs say so.
@@ -254,6 +255,37 @@ lens owns it. The owner checks it as its card says.
 | The EcoShield proxy path | A05 | smuggling, hop-by-hop handling, header injection; A01 checks egress and `X-Forwarded-*` trust, A08 shared caching |
 
 ## Threat notes (dated: refresh before each run)
+**2026-12-29** (public advisories since 2026-11-21; the stack the audit reads runs PHP 8.5.14, FrankenPHP 1.14.3,
+Caddy 2.11.9 and Predis 3.9.0, all fixed for what follows)
+- **PHP 8.5.14** (2026-12-17, now the floor): 15 CVEs. Those a worker SAPI can reach:
+  - CVE-2024-8928 (the temporary files of aborted requests fill the disk), CVE-2026-150739 (an unbounded loop in
+    `DateTimeZone::getTransitions()`), CVE-2026-150728 (the files session handler);
+  - CVE-2026-150690 and CVE-2026-150691 (OPcache shared-cache type confusion, JIT memory corruption);
+  - CVE-2026-128988 and CVE-2026-150185 (shell escaping: a bypass with legacy charsets, a hang on ZTS builds);
+  - CVE-2026-151070 and CVE-2026-151083 (MySQL escaping with gb18030, mysqlnd over-reads).
+  - The others touch the Apache module, FPM, SOAP and PDO Firebird.
+- **FrankenPHP 1.14.3** (2026-12-24): GHSA-gvm3-m7rw-gpvq (HTTP/3 0-RTT runs PHP with an unverified
+  `REMOTE_ADDR`), GHSA-7hvr-6rhf-jcf9 (double slashes kept in `SCRIPT_NAME`), GHSA-73h6-mgvj-fg8v (a crash in
+  extension workers).
+  - 1.14.1 and 1.14.2 fixed three high ones: a placeholder document root (GHSA-629j-9g2w-m748,
+    GHSA-h69m-723r-5w86) and a use-after-free of `getenv()` under the JIT (GHSA-2v8j-j26h-cpx5). Also
+    GHSA-3qrj-qhp9-8p3c and GHSA-8m4q-mprv-2j9v (request targets and escaped paths that skip Caddy's path rules).
+  - Two name no fixed release, but end at 1.14.2: GHSA-232x-8crf-5xq4 (embedded apps) and GHSA-qvv6-x7vg-cj95 (a
+    document root on a FAT file system). Neither applies here.
+- **Caddy** (published 2026-12-24, fixed in 2.11.5 or 2.11.9): GHSA-mwj6-mfrc-8vvq (high: a dot-form header spoofs a
+  `$_SERVER` key), GHSA-78xx-29qj-496p (high: `handle_path` and `strip_prefix` against path rules),
+  GHSA-88g7-23pf-hgq3 (escaped exact paths), GHSA-vcm3-56cf-hwwg (`read_body` ignored over HTTP/3).
+- **Predis** GHSA-76pm-m236-89rf (2026-12-28, every release before 3.9.0): a persistent connection reused with the
+  unread replies of an interrupted request. `cache` requires `^3.9.0`. The gateway's lock keeps 2.4.1 and its four
+  advisories until the beta8 wave: known, do not report them again.
+- **Symfony:** the 2026-11-04 advisories entered GitHub's database on 2026-12-01; every range ends below 8.1.11, and
+  the locks are above it. **Guzzle** CVE-2026-147643: no lock holds Guzzle.
+- **CISA KEV** (catalogue 2026.12.28): nothing new for this stack. CVE-2026-52910 (Linux kernel, added 2026-12-09)
+  concerns the hosts: `bench/VM-SETUP.md` upgrades and restarts a machine before a run.
+- Not checked: PostgreSQL, MySQL, MariaDB and MongoDB since November, and the CI actions.
+- Sources: the security advisories of php/php-src, php/frankenphp, caddyserver/caddy and redis/redis on GitHub, the
+  GitHub Advisory Database (Composer), CISA KEV.
+
 **2026-11-21** (public advisories since 2026-11-05; the stack the audit reads ran PHP 8.5.12, FrankenPHP 1.13.2,
 Caddy 2.11.7 and Redis 7.4.10 on that date)
 - **PHP security release of 2026-11-19** (8.5.13, 8.4.28, 8.3.37, 8.2.36), rated critical by PHP for
