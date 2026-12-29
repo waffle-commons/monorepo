@@ -80,6 +80,12 @@ describe('the instant check', () => {
     expect(lintContextOf('security', 'src/A.php', [' INFO No issues found.\n', '\n INFO No issues found.\n'])).toBeUndefined()
   })
 
+  test("the launcher's own notes are no finding; its failure is one", () => {
+    const first = ' INFO No issues found.\n\n· downloading Mago 1.61.0 (aarch64-unknown-linux-gnu)\n'
+    expect(lintContextOf('security', 'src/A.php', [first, ' INFO No issues found.\n'])).toBeUndefined()
+    expect(lintContextOf('security', 'src/A.php', ['\n✗ could not download https://github.com/x\n'])).toContain('✗ could not download')
+  })
+
   test('findings reach the model, capped', () => {
     const out = lintContextOf('security', 'src/A.php', ['warning[no-isset]: Use of isset\n  ┌─ src/A.php:12:9'], 60)
     expect(out).toContain('Mago on security/src/A.php is not clean')

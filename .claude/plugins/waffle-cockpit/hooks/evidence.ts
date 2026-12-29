@@ -183,8 +183,8 @@ export function withRecords(history: Readonly<Record<string, DodRecord>>, record
   return next
 }
 
-/** Mago's own all-clear and Composer's echo, which are not findings. */
-const BENIGN = /^\s*$|^\s*INFO\s|^> /
+/** Mago's own all-clear, Composer's echo and the pinned launcher's notes (`· downloading …`), which are not findings. */
+const BENIGN = /^\s*$|^\s*INFO\s|^> |^· /
 
 /**
  * What the model reads after an edit when Mago finds something in the file;

@@ -511,7 +511,8 @@ async function instantLint($: EngineInterface, root: string, component: string, 
   if (mode === 'off' || (await read($, status))?.container !== 'running') return undefined
   // A check of a copy the container has not caught up with reports what is not there: skip it.
   if (!(await caughtUp($, root, component, inner))) return undefined
-  const base = ['docker', 'exec', '-w', `/waffle-commons/${component}`, CONTAINER, 'vendor/bin/mago']
+  // The launcher checks the program against its SHA-256 first; vendor/bin/mago runs what it downloaded as it came.
+  const base = ['docker', 'exec', '-w', `/waffle-commons/${component}`, CONTAINER, 'bash', 'scripts/mago-pinned.sh']
   const outputs: string[] = []
   for (const sub of mode === 'lint' ? ['lint'] : ['lint', 'analyze']) {
     try {

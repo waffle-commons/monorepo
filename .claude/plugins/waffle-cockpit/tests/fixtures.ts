@@ -107,7 +107,7 @@ function stdoutOf(argv: readonly string[], answers: Answers): string {
   if (argv[0] === '/bin/sh' && line.includes('pwd -P')) return `${answers.realPaths?.[argv[4] ?? ''] ?? argv[4] ?? ''}\n`
   if (argv[0] === 'git' && argv[3] === 'config') return answers.gitConfig?.[argv[2] ?? ''] ?? ''
   if (line.includes('local-only.sh')) return 'local-only 91\nbackup-age-s 7200\n'
-  if (argv.includes('vendor/bin/mago')) return answers.mago ?? ' INFO No issues found.\n'
+  if (argv.includes('scripts/mago-pinned.sh')) return answers.mago ?? ' INFO No issues found.\n'
   if (argv[0]?.endsWith('/bin/wfl') && argv[1] === 'dod') return answers.dod ?? ''
   if (argv[0]?.endsWith('/bin/wfl') && argv[1] === 'audit:status') return answers.auditStatus ?? ''
   if (line.includes('--show-toplevel')) return `${ROOT}\n`

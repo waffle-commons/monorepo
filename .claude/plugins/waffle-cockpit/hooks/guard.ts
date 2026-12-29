@@ -1778,13 +1778,9 @@ function gitVerdictOf(args: string[], releaseTag: string): string | undefined {
   return undefined
 }
 
-/**
- * The script a shell runs: the first word after its options when one of them
- * is `-c`, alone or in a cluster (`-lc`, `-ec`, `-eo pipefail -c`). Undefined
- * when the shell runs no `-c` script.
- */
-function shellScriptOf(args: string[]): string | undefined {
-  let runsScript = false
+/** A shell's options: how many words they take, and the letters it sets (`-eo pipefail -c`: `eoc`). */
+function shellOptionsOf(args: string[]): { count: number; letters: string } {
+  let letters = ''
   let i = 0
   while (i < args.length) {
     const a = args[i] ?? ''
@@ -1795,7 +1791,7 @@ function shellScriptOf(args: string[]): string | undefined {
     if (SHELL_OPTION_WITH_VALUE.has(a)) {
       i += 2
     } else if (/^[-+][A-Za-z]+$/.test(a)) {
-      if (a.startsWith('-') && a.includes('c')) runsScript = true
+      if (a.startsWith('-')) letters += a.slice(1)
       i += /[oO]$/.test(a) ? 2 : 1 // `-eo pipefail`: the cluster's last option takes the next word
     } else if (a.startsWith('--')) {
       i++
@@ -1804,7 +1800,41 @@ function shellScriptOf(args: string[]): string | undefined {
     }
   }
 
-  return runsScript ? args[i] : undefined
+  return { count: i, letters }
+}
+
+/**
+ * The script a shell runs: the first word after its options when one of them
+ * is `-c`, alone or in a cluster (`-lc`, `-ec`, `-eo pipefail -c`). Undefined
+ * when the shell runs no `-c` script.
+ */
+function shellScriptOf(args: string[]): string | undefined {
+  const { count, letters } = shellOptionsOf(args)
+
+  return letters.includes('c') ? args[count] : undefined
+}
+
+/**
+ * The tool a pinned launcher runs once it has checked it, as the path that ran it before:
+ * `scripts/mago-pinned.sh` is `vendor/bin/mago`. Undefined for any other path.
+ */
+function launchedToolOf(path: string): string | undefined {
+  const [, folder = '', tool] = /^(.*\/)?scripts\/(mago|igor)-pinned\.sh$/.exec(path) ?? []
+  if (tool === undefined || isDynamic(path)) return undefined
+
+  return `${folder}vendor/bin/${tool === 'igor' ? 'igor-php' : tool}`
+}
+
+/** Why the tool a command starts through its pinned launcher is refused, or undefined: the launcher changes none of its rules. */
+function launchedVerdictOf(words: string[], ctx: Ctx): string | undefined {
+  const cmd = commandWordsOf(words)
+  const shell = SHELLS.has(basenameOf(cmd[0] ?? '')) ? shellOptionsOf(cmd.slice(1)) : undefined
+  // `-c` runs the text it is given, which is read on its own, and `-n` runs nothing.
+  if (shell !== undefined && /[cn]/.test(shell.letters)) return undefined
+  const at = shell === undefined ? 0 : shell.count + 1
+  const tool = launchedToolOf(cmd[at] ?? '')
+
+  return tool === undefined ? undefined : verdictOfWords([tool, ...cmd.slice(at + 1)], ctx)
 }
 
 /** What a `docker [options] [container] exec [options] <container> <command…>` runs, or undefined. */
@@ -3776,7 +3806,8 @@ const READ_ONLY_SCRIPTS = new Set(['tests', 'phpunit', 'linter', 'analyzer', 'gu
  * every simple command it runs must be a reading one (`READ_ONLY_COMMANDS` without the words that make one
  * write or run a program, `git log|show|diff|…`, its own `wfl` commands), or, for an agent with the
  * container entry, `docker exec -w /waffle-commons/<component> waffle-dev` running a gate check. Wrappers,
- * shells, interpreters and variables set for a command are refused (fail closed).
+ * shells, interpreters and variables set for a command are refused (fail closed), but for a plain
+ * `bash scripts/mago-pinned.sh …`: a pinned launcher is the tool it runs.
  */
 function allowListVerdictOf(words: string[], ctx: Ctx): string | undefined {
   const allow = ctx.guard.allowList
@@ -3792,7 +3823,9 @@ function allowListVerdictOf(words: string[], ctx: Ctx): string | undefined {
     if (!(ctx.isInContainer && /^XDEBUG_MODE=/.test(plain[i] ?? ''))) return refuse(plain[i] ?? '')
     i++
   }
-  const cmd = plain.slice(i)
+  // No option of the shell: `--rcfile` would run a file of its own first.
+  const launched = plain[i] === 'bash' ? launchedToolOf(plain[i + 1] ?? '') : undefined
+  const cmd = launched === undefined ? plain.slice(i) : [launched, ...plain.slice(i + 2)]
   const head = cmd[0] ?? ''
   const args = cmd.slice(1)
   const name = basenameOf(head)
@@ -4999,9 +5032,12 @@ const GLOB_OPTION_FREE = new Set(['echo', 'printf', 'test', '[', '[[', 'expr'])
 /** The options whose value is a pattern, which may start with a dash. */
 const PATTERN_OPTIONS = new Set(['-e', '--regexp', '-g', '--glob', '--iglob', '--include', '--exclude', '-name', '-iname', '-path', '--grep', '-m', '--message'])
 
-/** Why one simple command is refused, or undefined: the rules that read its words, then the fail-closed rules. */
+/**
+ * Why one simple command is refused, or undefined: the rules that read its words, the fail-closed rules, then the
+ * rules of the tool it starts through a pinned launcher.
+ */
 function verdictOfWords(words: string[], ctx: Ctx): string | undefined {
-  return wordVerdictOf(words, ctx) ?? failClosedVerdictOf(words, ctx)
+  return wordVerdictOf(words, ctx) ?? failClosedVerdictOf(words, ctx) ?? launchedVerdictOf(words, ctx)
 }
 
 /** The interpreters and shells whose here-doc body is code. */

@@ -50,7 +50,7 @@ describe('Edit and Write checks', () => {
     const ran = await $.tool.call({ tool: 'Edit', file_path: `${ROOT}/security/src/A.php`, old_string: 'a', new_string: 'b' })
 
     expect((ran.context ?? []).join('\n')).toContain('Mago on security/src/A.php is not clean')
-    expect(world.runs).toContainEqual(['docker', 'exec', '-w', '/waffle-commons/security', 'waffle-dev', 'vendor/bin/mago', 'analyze', 'src/A.php'])
+    expect(world.runs).toContainEqual(['docker', 'exec', '-w', '/waffle-commons/security', 'waffle-dev', 'bash', 'scripts/mago-pinned.sh', 'analyze', 'src/A.php'])
   })
 
   test('the instant check waits until the container sees the whole file', async ($, on) => {
@@ -80,7 +80,7 @@ describe('Edit and Write checks', () => {
     const ran = await call
 
     expect((ran.context ?? []).join('\n')).not.toContain('Mago on')
-    expect(world.runs.some(argv => argv.includes('vendor/bin/mago'))).toBe(false)
+    expect(world.runs.some(argv => argv.includes('scripts/mago-pinned.sh'))).toBe(false)
   })
 })
 
