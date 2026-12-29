@@ -115,10 +115,14 @@ identity exists. Mongo, Cassandra, key-value, Firestore and the JSON file alread
 UPDATE and GraphQL an `update_*_by_pk` mutation, which wrote nothing when no record matched; both now
 compile an upsert:
 
-- MySQL and MariaDB: `INSERT … ON DUPLICATE KEY UPDATE`;
+- MySQL and MariaDB: no upsert is limited to one key there, so the row is inserted, or the record in its way locked
+  unchanged, and the record of the identity is then updated, in one transaction (*amended 2026-12-29*);
 - PostgreSQL and SQLite: `INSERT … ON CONFLICT (…) DO UPDATE`;
 - SQL Server and Oracle: `MERGE`;
 - GraphQL: an insert mutation with `on_conflict`.
+
+An upsert never changes another record: a unique value it already holds makes `save()` throw. The row holds every
+column the store requires, since the engines check the insert first.
 
 An implementation that cannot upsert throws a `DatabaseExceptionInterface` when nothing was written.
 A null identity still inserts, but `save()` does not report the identity the backend assigns: an entity

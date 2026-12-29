@@ -1637,3 +1637,12 @@ added beyond its decided row is kept when it matches the shipped code and closes
   `InvalidReadinessProbeException`, cache's `InvalidCacheConfigurationException` and waffle's
   `ControllerDispatchException`. Each extends the PHP class thrown before at the same place, so a catch keeps working
   and the HTTP status stays.
+
+### 10.8 Amendments, 2026-12-29
+
+- **D-095, on MySQL and MariaDB (no signature changes in `contracts`):** `ON DUPLICATE KEY UPDATE` fires on any unique
+  index, so data no longer builds it as their upsert. `SQLWriteCompiler::compileUpsert()`, new in beta8, refuses the two
+  dialects, and the new `upsertsByIdentity()` tells which ones it serves; `SQLRepository::save()` runs its statements in
+  one transaction instead (RFC-022, amended the same day).
+- **D-095, on every SQL engine but SQL Server and Oracle:** a mapper's row must hold each column the table requires, also
+  for a record that exists. beta7 ran a plain update and accepted a partial row. The upgrade guide says so.
