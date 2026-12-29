@@ -75,9 +75,16 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.
   | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
 sudo apt-get update
 sudo apt-get -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-sudo usermod -aG docker "$USER"   # then log out and back in
+sudo usermod -aG docker "$USER"
 
-# Checks: each must hold before a run starts.
+# Ubuntu's own updates start at random times of the day. They stay off for the life of a measurement VM, a few days;
+# run e lasts four weeks and decides this again.
+sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
+sudo reboot                      # loads the upgrade's kernel, and gives this user the docker group
+
+# Checks, once it is back: each must hold before a run starts.
+test ! -e /var/run/reboot-required && echo ok    # ok: no update waits for a restart
+systemctl list-timers 'apt-daily*'               # 0 timers listed
 stat -fc %T /sys/fs/cgroup/      # cgroup2fs
 chronyc tracking                 # "Leap status : Normal", a small system time offset
 docker compose version           # v2
