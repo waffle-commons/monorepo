@@ -579,16 +579,16 @@
       "Bash(docker exec -w /waffle-commons/* waffle-dev composer validate *)",
       "Bash(docker exec -w /waffle-commons/* waffle-dev composer show *)",
       "Bash(docker exec -w /waffle-commons/* waffle-dev composer outdated *)",
-      "Bash(docker exec -w /waffle-commons/* waffle-dev vendor/bin/mago)",
       "Bash(docker exec -w /waffle-commons/* waffle-dev vendor/bin/phpunit)",
-      "Bash(docker exec -w /waffle-commons/* waffle-dev vendor/bin/igor-php)",
-      "Bash(docker exec -w /waffle-commons/* waffle-dev vendor/bin/mago *)",
       "Bash(docker exec -w /waffle-commons/* waffle-dev vendor/bin/phpunit *)",
-      "Bash(docker exec -w /waffle-commons/* waffle-dev vendor/bin/igor-php *)",
       "Bash(docker exec -w /waffle-commons waffle-dev php scripts/coverage-gaps.php *)",
       "Bash(docker exec -w /waffle-commons waffle-dev php scripts/coverage-percent.php *)",
       "Bash(docker exec -w /waffle-commons waffle-dev php scripts/sec03-compare-audit.php *)",
-      "Bash(docker exec -w /waffle-commons waffle-dev php scripts/academy-card.php *)"
+      "Bash(docker exec -w /waffle-commons waffle-dev php scripts/academy-card.php *)",
+      "Bash(docker exec -w /waffle-commons/* waffle-dev bash scripts/mago-pinned.sh)",
+      "Bash(docker exec -w /waffle-commons/* waffle-dev bash scripts/igor-pinned.sh)",
+      "Bash(docker exec -w /waffle-commons/* waffle-dev bash scripts/mago-pinned.sh *)",
+      "Bash(docker exec -w /waffle-commons/* waffle-dev bash scripts/igor-pinned.sh *)"
     ],
     "ask": [
       "Bash(git reset)",

@@ -16,13 +16,16 @@ typing the command in a terminal; `wfl run|mago|test` choose for you.
 
 | Intent | `{command}` |
 |--------|-------------|
-| Format | `composer formatter` (`vendor/bin/mago fmt`) |
-| Lint | `composer linter` (`vendor/bin/mago lint`) |
-| Analyze | `composer analyzer` (`vendor/bin/mago analyze`) |
-| Guard (dependency perimeter) | `composer guard` (`vendor/bin/mago guard`) |
+| Format | `composer formatter` (`bash scripts/mago-pinned.sh fmt`) |
+| Lint | `composer linter` (`bash scripts/mago-pinned.sh lint`) |
+| Analyze | `composer analyzer` (`bash scripts/mago-pinned.sh analyze`) |
+| Guard (dependency perimeter) | `composer guard` (`bash scripts/mago-pinned.sh guard`) |
 | All static gates | `composer mago` (fmt + lint + analyze + guard) |
 | Tests (PHPUnit 12.5, ≥95% coverage) | `composer tests` |
-| Worker-safety audit (`wfl igor`) | `composer igor` (`vendor/bin/igor-php .`) |
+| Worker-safety audit (`wfl igor`) | `composer igor` (`bash scripts/igor-pinned.sh .`) |
+
+The two launchers check their program against a pinned SHA-256 before running it. Never call `vendor/bin/mago`
+or `vendor/bin/igor-php` directly: they run what they downloaded as it came.
 
 **`mago` is clean only at ZERO output** — zero errors **and** zero warnings, info, and help/notice
 messages. Native-first fixes; never a baseline or suppression.

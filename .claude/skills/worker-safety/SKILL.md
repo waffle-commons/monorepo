@@ -26,7 +26,7 @@ every component's definition of done — see `[[mago-purge]]`, `[[contracts-firs
 - **OK:** clean.
 
 `wfl igor` runs `igor.sh` across all components (root). Per component: `composer igor`
-(`vendor/bin/igor-php .`). This is **separate** from `security:audit` (ABAC/CSRF) — don't conflate.
+(`bash scripts/igor-pinned.sh .`). This is **separate** from `security:audit` (ABAC/CSRF) — don't conflate.
 
 ## Remediation taxonomy (pick the narrowest honest fix)
 1. **Direct `ResettableInterface` + `reset()`** — for genuine request-scoped state that must clear

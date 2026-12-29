@@ -271,19 +271,28 @@ COMPOSER_NAMES = (
     "show",
     "outdated",
 )
-VENDOR_TOOLS = ("mago", "phpunit", "igor-php")
+VENDOR_TOOLS = ("phpunit",)
+# Each checks its program against the SHA-256 it pins before running it; vendor/bin/mago and vendor/bin/igor-php
+# run what they downloaded as it came.
+PINNED_LAUNCHERS = ("mago-pinned.sh", "igor-pinned.sh")
 UMBRELLA_PHP_SCRIPTS = ("coverage-gaps.php", "coverage-percent.php", "sec03-compare-audit.php", "academy-card.php")
 CONTAINER_ALLOW = (
     [f"Bash({DEV} composer {name})" for name in COMPOSER_NAMES]
     + [f"Bash({DEV} composer {name} *)" for name in COMPOSER_NAMES]
     + [f"Bash({DEV} vendor/bin/{tool})" for tool in VENDOR_TOOLS]
     + [f"Bash({DEV} vendor/bin/{tool} *)" for tool in VENDOR_TOOLS]
+    + [f"Bash({DEV} bash scripts/{launcher})" for launcher in PINNED_LAUNCHERS]
+    + [f"Bash({DEV} bash scripts/{launcher} *)" for launcher in PINNED_LAUNCHERS]
     + [f"Bash(docker exec -w /waffle-commons waffle-dev php scripts/{script} *)" for script in UMBRELLA_PHP_SCRIPTS]
 )
 
-# Allow rules the hardened settings remove: the four wildcards the pinned lines replace, and the two commands
-# that now ask.
+# Allow rules the hardened settings remove: the four wildcards the pinned lines replace, the two tools that now go
+# through their launcher, and the two commands that now ask.
 RETIRED_ALLOW = [
+    f"Bash({DEV} vendor/bin/mago)",
+    f"Bash({DEV} vendor/bin/mago *)",
+    f"Bash({DEV} vendor/bin/igor-php)",
+    f"Bash({DEV} vendor/bin/igor-php *)",
     "Bash(docker exec -w /waffle-commons/* waffle-dev composer *)",
     "Bash(docker exec -it -w /waffle-commons/* waffle-dev composer *)",
     "Bash(docker exec -w /waffle-commons/* waffle-dev vendor/bin/*)",

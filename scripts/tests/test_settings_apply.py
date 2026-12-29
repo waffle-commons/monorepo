@@ -171,6 +171,12 @@ class DecisionTest(unittest.TestCase):
         ('docker exec -w /waffle-commons/auth -u root waffle-dev composer tests', 'deny'),
         ('docker exec -w /waffle-commons/auth waffle-dev composer run-script anything', None),
         ('docker exec -w /waffle-commons/auth waffle-dev vendor/bin/anything', None),
+        # Mago and igor-php through the launchers that check the program first, never as they come.
+        ('docker exec -w /waffle-commons/auth waffle-dev bash scripts/mago-pinned.sh lint src/A.php', 'allow'),
+        ('docker exec -w /waffle-commons/auth waffle-dev bash scripts/igor-pinned.sh .', 'allow'),
+        ('docker exec -w /waffle-commons/auth waffle-dev bash scripts/anything.sh', None),
+        ('docker exec -w /waffle-commons/auth waffle-dev vendor/bin/mago lint', None),
+        ('docker exec -w /waffle-commons/auth waffle-dev vendor/bin/igor-php .', None),
         ('docker exec -w /waffle-commons waffle-dev php scripts/../tmp/x.php', None),
         ('docker exec -it -w /waffle-commons/auth waffle-dev composer tests', None),
         ('docker context use remote', 'deny'),
