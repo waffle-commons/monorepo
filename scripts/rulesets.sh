@@ -8,6 +8,13 @@
 #   component-ruleset.json  → "main"                   (default branch)
 #   tags-ruleset.json       → "tags"                   (all tags)
 #   fork-ruleset.json       → "Enforce Fork Workflow"  (all branches)
+# plus one the umbrella alone carries (repo_templates below):
+#   umbrella-tags-ruleset.json → "release-tags-umbrella" (*.*.* tags, no bypass)
+#
+# The umbrella's tag lock (D15, decided 2026-12-05) has no bypass actor: no
+# release tag reaches the umbrella until the maintainer turns it off on release
+# day. A check while it is off reports `enforcement: disabled → active`: the
+# reminder to turn it back on once the wave is dispatched.
 #
 #   check [repo…]   read-only: compare each repo's live rulesets to the files
 #   sync  [repo…]   create missing / update drifted rulesets to match the files
@@ -31,6 +38,12 @@ set -uo pipefail
 REPO_ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 ORG="waffle-commons"
 TEMPLATES=("component-ruleset.json" "tags-ruleset.json" "fork-ruleset.json")
+# The templates one repository carries on top of TEMPLATES, one per line.
+repo_templates() {
+  case "$1" in
+    monorepo) echo "umbrella-tags-ruleset.json" ;;
+  esac
+}
 DEPENDABOT_APP_ID=29110
 
 # Repos that deliberately run their own ruleset set.
@@ -58,7 +71,7 @@ case "$MODE" in
 esac
 command -v gh >/dev/null || die "gh not found"
 command -v jq >/dev/null || die "jq not found"
-for t in "${TEMPLATES[@]}"; do
+for t in "${TEMPLATES[@]}" "$(repo_templates monorepo)"; do
   jq -e .name "$REPO_ROOT/$t" >/dev/null 2>&1 || die "invalid or missing template: $t"
 done
 
@@ -118,7 +131,9 @@ for repo in "${REPOS[@]}"; do
   fi
 
   issues=(); expected=()
-  for t in "${TEMPLATES[@]}"; do
+  repo_tpls=("${TEMPLATES[@]}")
+  while IFS= read -r t; do [ -n "$t" ] && repo_tpls+=("$t"); done < <(repo_templates "$repo")
+  for t in "${repo_tpls[@]}"; do
     tpl="$TMP/tpl.json"
     jq --argjson drop "$drop_dependabot" \
       'if $drop then .bypass_actors |= map(select(.actor_id != '"$DEPENDABOT_APP_ID"')) else . end' \

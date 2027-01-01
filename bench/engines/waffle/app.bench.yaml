@@ -11,16 +11,22 @@
 #   2. cache.adapter array — the bench rig has no Redis service; skeleton's
 #      default `redis` adapter would point at a non-existent host. The array
 #      adapter is per-worker in-memory, which mirrors Symfony's in-process
-#      compiled caches (fairness note in bench/README.md).
+#      compiled caches (fairness note in bench/README.md). Passkeys are off for
+#      the same reason: in production their store needs Redis, and the kernel
+#      refuses to boot without it. No scenario uses them.
 #   3. database — pgsql against bench-postgres (skeleton's tracked default was
 #      the broken mysql-no-service pairing; Phase B fixes it to pgsql too).
 #   4. rate_limit and http_client.breaker disabled — same reason as 2: no Redis
 #      in the rig, so the limiter would fail open and log a warning on every
 #      request, and the breaker would warn on every outbound call. The retry
 #      and timeout policy needs no Redis and mirrors the skeleton.
-# Everything else must mirror skeleton/config/app.yaml.
+#   5. telemetry.metrics.allowed_ips: the samplers read /waffle-metrics from
+#      inside the container, and the skeleton allows no address by default.
+# Everything else must mirror skeleton/config/app.yaml:
+# bench/tests/test_engine_config.py fails when it does not.
 waffle:
   env: '%env(APP_ENV)%'
+  secret: '%env(APP_SECRET)%'
   # Bench delta #1: accept the compose service hostname + loopback.
   trusted_hosts:
     - engine-a
@@ -35,13 +41,21 @@ waffle:
   # marker (OPS-02). The benchmarks never read /readyz; scripts/rolling-restart.sh
   # does, through its load balancer.
   health:
-    required:
-      - db.pool
+    required: []
     drain_marker: '/tmp/waffle-draining'
+  telemetry:
+    metrics:
+      token: '%env(METRICS_TOKEN)%'
+      # Bench delta #5: the loopback, for the samplers inside the container.
+      allowed_ips:
+        - '127.0.0.1'
+        - '::1'
   security:
     level: 10
     csrf:
       secret: '%env(WAFFLE_CSRF_SECRET)%'
+    cookie:
+      secure: true
     cors:
       allowed_origins: []
     ssrf:
@@ -63,15 +77,20 @@ waffle:
       enabled: false
   auth:
     secret: '%env(WAFFLE_AUTH_SECRET)%'
+    legacy_raw_assertion_key: false
     tenant: 'skeleton'
     jwt:
       issuer: 'https://waffle-dev.local'
       audience: 'waffle-skeleton'
     webauthn:
+      # Bench delta #2: no atomic store without Redis.
+      enabled: false
       rp_id: 'localhost'
       rp_name: 'Waffle Skeleton'
       allowed_origins:
         - 'https://localhost'
+      user_verification: 'required'
+      redis_prefix: 'waffle:webauthn:'
     assert_hosts: []
   paths:
     controllers: 'src/Controller'
@@ -91,6 +110,12 @@ waffle:
     username: '%env(DB_USER)%'
     password: '%env(DB_PASSWORD)%'
     charset: 'utf8'
+    connect_timeout: '%env(DB_CONNECT_TIMEOUT)%'
+    statement_timeout_ms: '%env(DB_STATEMENT_TIMEOUT_MS)%'
+    keepalives_idle: '%env(DB_KEEPALIVES_IDLE)%'
+    keepalives_interval: '%env(DB_KEEPALIVES_INTERVAL)%'
+    keepalives_count: '%env(DB_KEEPALIVES_COUNT)%'
+    tcp_user_timeout_ms: '%env(DB_TCP_USER_TIMEOUT_MS)%'
     migrations_path: 'migrations'
     # BENCH-04 knob (Phase B wires DB_POOL_SIZE into buildConnectionPool();
     # harmless extra key if Phase B reads the environment directly instead).

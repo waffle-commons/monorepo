@@ -9,6 +9,29 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Developer tooling (umbrella only — no framework change)
+
+- **Release wave, dry run first (D15):** pushing the umbrella tag runs the wave's dry run; the LIVE
+  wave runs only from a `workflow_dispatch` with `dry_run=false` on the pushed tag. Any other event or
+  input stays a dry run, and the fan-out script re-checks that before its first network call. The
+  checkout names `refs/tags/<tag>`, and `run-name` labels each run `(dry run)` or `(LIVE)`. The token
+  pre-flight now says what it proves: authentication, not repository access.
+- **Umbrella tag lock:** the umbrella-only `release-tags-umbrella` ruleset blocks every `*.*.*` tag,
+  with no bypass, until the maintainer turns it off on release day. `umbrella-tags-ruleset.json` is its
+  template, and `wfl rulesets:check` reports it while it is off.
+- **`wfl ci:check`:** holds `release-wave.yml` to D15, and the EcoShield gateway's FrankenPHP,
+  Composer, Redis and PostgreSQL images to the skeleton's, tag and digest (skipped without a gateway
+  checkout). Tested in `scripts/tests/test_ci_check.py`.
+- **Umbrella CI:** a `skeleton` job holds the skeleton to the component bar (Mago, `composer audit`,
+  igor 0 KO, a clean PHPUnit verdict, coverage ≥ 95 % and ≥ its floor) against the components the
+  commit pins, whenever the skeleton or a component moves.
+- **Code owners:** `CODEOWNERS` names the control plane by path after the default rule, so a narrower
+  rule added later cannot take a control file away from the core team
+  (`docs/reference/codeowners.md`).
+- **`wfl ai:settings`:** the shell denies also cover `~/.aws`, Composer's `auth.json` and Docker's
+  `config.json`, and the code-owners ask rules name the three places GitHub reads the file from
+  (`/CODEOWNERS`, `/.github/CODEOWNERS`, `/docs/CODEOWNERS`).
+
 ## [0.1.0-beta7] — 2026-11
 
 **Theme: the production surface (Roadmap_Beta7).**

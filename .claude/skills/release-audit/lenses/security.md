@@ -80,14 +80,15 @@ or say "library code: reachable only when an application wires it so".
 ### A03 Software Supply Chain Failures
 - `composer audit` is clean in every lock (evidence). Locks include the 2026-11-04 Symfony fixes (threat
   notes).
-- **The PHP runtime is 8.5.12 or later everywhere a request is served:** the skeleton, the workspace,
-  `waffle-dev`, the gateway, the CI images. Check `ARG` lines, `FROM` tags and digests, and
+- **The PHP runtime is at `.php-floor` (8.5.14) or later everywhere a request is served:** the skeleton, the
+  workspace, `waffle-dev`, the gateway, the CI images. Check `ARG` lines, `FROM` tags and digests, and
   `wfl images:pin --verify` (report-only).
 - `composer.json` `php` constraints: does any package still allow a PHP release that PHP2Shell affects?
 - `minimum-stability` and `prefer-stable` (the `[FIX-01]` 10 pattern); path repositories pinned by commit.
 - **Pinned tools:**
-  - the igor bootstrapper downloads a binary, and `.igor-version` pins it;
-  - Mago, Psalm and Infection versions are pinned;
+  - igor and Mago start only through `scripts/igor-pinned.sh` and `scripts/mago-pinned.sh`, which check the
+    downloaded program's SHA-256 before every run (the same two files in every repository);
+  - Psalm and Infection versions are pinned;
   - TruffleHog runs in CI;
   - Actions are pinned in workflows.
 - The release wave: the `RELEASE_INCLUDE` allowlist, the ancestry check, the release-tag guard.
@@ -130,8 +131,8 @@ or say "library code: reachable only when an application wires it so".
   - the circuit breaker's state is shared, so check whether tenants that should be isolated share a key;
   - the dead-letter store keeps the full envelope, so check who can read it.
 - **Retries:** non-idempotent methods are never replayed without an opt-in; the total time across
-  attempts is bounded; `RetryPolicy` has no ceiling (a known beta8 question: record it, do not
-  re-discover it).
+  attempts is bounded; `RetryPolicy`, `TimeoutPolicy` and `CircuitBreakerPolicy` refuse a value above
+  their ceilings (decided 2026-12-05).
 - **Trust boundaries:** `APP_SECRET` as the root secret; the gateway in front of a legacy monolith; the
   stateless design (no PHP sessions anywhere).
 
@@ -151,8 +152,9 @@ or say "library code: reachable only when an application wires it so".
   - envelope fields (attempts, available-at) validated;
   - trace-context headers sanitized.
 - **Serializer:** hydration never bypasses a `set` hook; depth and size are bounded (`[API-02]`).
-- **AOT artefacts:** a missing or corrupt `CompiledContainer` or route trie falls back to reflection
-  safely (`aot-compilation`).
+- **AOT artefacts:** compiled normalizers that are missing, damaged, not in the manifest or writable by the
+  worker fall back to the interpreted serializer. Until RC1 removes it, so does the deprecated compiled
+  container, to reflection (`aot-compilation`).
 - **Caches:** no shared caching of `Authorization` or `Cookie` responses, in the PSR-16 adapters and in
   the gateway's shield.
 
@@ -188,7 +190,7 @@ or say "library code: reachable only when an application wires it so".
   `sys_get_temp_dir()`.
 - **PHP2Shell CVE-2026-109619 lives at the engine level:** freed state from one request is reused by
   the next request on the same worker. The framework cannot fix the engine. It can make sure that:
-  - every image runs PHP 8.5.12 or later;
+  - every image runs the PHP of `.php-floor` or later;
   - an upgrade restarts every worker (the `[OPS-02]` rolling restart and drain);
   - `MAX_REQUESTS` recycling bounds a worker's life;
   - the deployment docs say so.
@@ -253,6 +255,93 @@ lens owns it. The owner checks it as its card says.
 | The EcoShield proxy path | A05 | smuggling, hop-by-hop handling, header injection; A01 checks egress and `X-Forwarded-*` trust, A08 shared caching |
 
 ## Threat notes (dated: refresh before each run)
+**2026-12-29** (public advisories since 2026-11-21; the stack the audit reads runs PHP 8.5.14, FrankenPHP 1.14.3,
+Caddy 2.11.9 and Predis 3.9.0, all fixed for what follows)
+- **PHP 8.5.14** (2026-12-17, now the floor): 15 CVEs. Those a worker SAPI can reach:
+  - CVE-2024-8928 (the temporary files of aborted requests fill the disk), CVE-2026-150739 (an unbounded loop in
+    `DateTimeZone::getTransitions()`), CVE-2026-150728 (the files session handler);
+  - CVE-2026-150690 and CVE-2026-150691 (OPcache shared-cache type confusion, JIT memory corruption);
+  - CVE-2026-128988 and CVE-2026-150185 (shell escaping: a bypass with legacy charsets, a hang on ZTS builds);
+  - CVE-2026-151070 and CVE-2026-151083 (MySQL escaping with gb18030, mysqlnd over-reads).
+  - The others touch the Apache module, FPM, SOAP and PDO Firebird.
+- **FrankenPHP 1.14.3** (2026-12-24): GHSA-gvm3-m7rw-gpvq (HTTP/3 0-RTT runs PHP with an unverified
+  `REMOTE_ADDR`), GHSA-7hvr-6rhf-jcf9 (double slashes kept in `SCRIPT_NAME`), GHSA-73h6-mgvj-fg8v (a crash in
+  extension workers).
+  - 1.14.1 and 1.14.2 fixed three high ones: a placeholder document root (GHSA-629j-9g2w-m748,
+    GHSA-h69m-723r-5w86) and a use-after-free of `getenv()` under the JIT (GHSA-2v8j-j26h-cpx5). Also
+    GHSA-3qrj-qhp9-8p3c and GHSA-8m4q-mprv-2j9v (request targets and escaped paths that skip Caddy's path rules).
+  - Two name no fixed release, but end at 1.14.2: GHSA-232x-8crf-5xq4 (embedded apps) and GHSA-qvv6-x7vg-cj95 (a
+    document root on a FAT file system). Neither applies here.
+- **Caddy** (published 2026-12-24, fixed in 2.11.5 or 2.11.9): GHSA-mwj6-mfrc-8vvq (high: a dot-form header spoofs a
+  `$_SERVER` key), GHSA-78xx-29qj-496p (high: `handle_path` and `strip_prefix` against path rules),
+  GHSA-88g7-23pf-hgq3 (escaped exact paths), GHSA-vcm3-56cf-hwwg (`read_body` ignored over HTTP/3).
+- **Predis** GHSA-76pm-m236-89rf (2026-12-28, every release before 3.9.0): a persistent connection reused with the
+  unread replies of an interrupted request. `cache` requires `^3.9.0`. The gateway's lock keeps 2.4.1 and its four
+  advisories until the beta8 wave: known, do not report them again.
+- **Symfony:** the 2026-11-04 advisories entered GitHub's database on 2026-12-01; every range ends below 8.1.11, and
+  the locks are above it. **Guzzle** CVE-2026-147643: no lock holds Guzzle.
+- **CISA KEV** (catalogue 2026.12.28): nothing new for this stack. CVE-2026-52910 (Linux kernel, added 2026-12-09)
+  concerns the hosts: `bench/VM-SETUP.md` upgrades and restarts a machine before a run.
+- Not checked: PostgreSQL, MySQL, MariaDB and MongoDB since November, and the CI actions.
+- Sources: the security advisories of php/php-src, php/frankenphp, caddyserver/caddy and redis/redis on GitHub, the
+  GitHub Advisory Database (Composer), CISA KEV.
+
+**2026-11-21** (public advisories since 2026-11-05; the stack the audit reads ran PHP 8.5.12, FrankenPHP 1.13.2,
+Caddy 2.11.7 and Redis 7.4.10 on that date)
+- **PHP security release of 2026-11-19** (8.5.13, 8.4.28, 8.3.37, 8.2.36), rated critical by PHP for
+  non-default or uncommon setups; **8.5.12 is affected**. Among its 18 CVEs, those a worker SAPI can reach:
+  - session: CVE-2026-115560 (the 2026-10-23 advisory) is **now fixed**; CVE-2026-126714 (a partly overwritten
+    session file, code execution); CVE-2026-129481 (use-after-free after an interrupted session shutdown);
+  - core: CVE-2026-129474 (use-after-free in magic-method backtraces) and CVE-2026-129182
+    (`last_fatal_error_backtrace` after shutdown);
+  - date: CVE-2026-129496 (a timezone-cache use-after-free);
+  - URI: CVE-2026-129438, and uriparser 1.0.3 (CVE-2026-48841);
+  - standard: CVE-2026-128064 (a mixed-case `HTTPS://`/`FTPS://` URL sent in plain text) and CVE-2026-127960
+    (folded response headers, denial of service);
+  - Phar: CVE-2026-128090 (a signature bypass); DOM and SOAP fixes; FPM and CGI fixes do not apply here.
+  - Upgrade, and restart every worker.
+- **FrankenPHP:** 1.13.2 lacks the security fixes of 1.13.3 (2026-10-21), 1.13.4 (2026-10-26) and 1.13.5
+  (2026-11-05); 1.13.6 (2026-11-19) bundles PHP 8.5.13 and Caddy 2.11.9. It lacks those of 1.14.1 (2026-12-03),
+  1.14.2 (2026-12-17) and **1.14.3** (2026-12-24, PHP 8.5.14 in its `php8.5` image; `php8` is PHP 8.6 since 1.14.0).
+  Worker-mode state across requests (lens W1):
+  - GHSA-75j9-f38w-7vc9: a request refused for its body size re-runs the previous request's post-handler code;
+  - GHSA-6ch7-hcgm-ch56: the `SID` constant keeps a previous request's session ID;
+  - GHSA-hcv2-j2xv-j358: a body leaks when `php://input` is closed after its request ended;
+  - GHSA-8qcf-v46r-g2mc: code of a previous request runs while the next client's output is active;
+  - GHSA-8386-64gm-3m8q: per-request environment variables leak into later requests;
+  - GHSA-pmvg-8483-mw84: `http_get_last_response_headers()` leaks upstream headers across requests;
+  - GHSA-4gfw-9v29-gp9h: libxml's error state leaks across requests;
+  - GHSA-cm3q-jw2q-9rh5 (SplTempFileObject streams) and GHSA-rgpj-f2qx-xwhf (`putenv()` at shutdown):
+    use-after-free across requests;
+  - GHSA-fq24-r53r-xcx3: queued requests run after their client disconnected.
+  - Server, routing and headers (lenses A01, A02, A07): GHSA-j99q-3wr8-xj43 (high: non-PHP files run as PHP),
+    GHSA-2x4j-r638-wxff (dot segments bypass path rules), GHSA-2725-rh2w-9j9w (an HTTP/2 `host` overrides
+    `HTTP_HOST`), GHSA-388m-835f-7723 (a Basic auth header overrides `REMOTE_USER` and `env` values),
+    GHSA-jvmv-5538-pqpg (open redirect), GHSA-v7hf-4gqv-hf8p (source served with a worker match rule),
+    GHSA-j45x-h238-h4xx (`request_body_timeout` does not stop slow bodies).
+  - Crashes (lens A10): GHSA-5f4m-ff4w-g458 (high: a client disconnect with an uncommon header name),
+    GHSA-5359-vg53-5464, GHSA-q6vv-3p75-53wr, GHSA-ccgp-ch9h-533f.
+  - Static binaries: GHSA-p746-jj3f-94p8 (the Brotli of CVE-2026-111497).
+- **Caddy 2.11.9** (2026-11-05; 2.11.7 is affected): GHSA-q34h-28rj-5hjm (a request header overrides FastCGI
+  `env` `HTTP_*`), a FastCGI path-matcher bypass through encoded slashes and dot segments, an HTTP/2 `host`
+  that changes `HTTP_HOST`, a stricter `client_auth` dropped when TLS policies merge, go-jose
+  GHSA-mgcc-cww5-fp2q.
+- **Redis 7.4.12** (2026-10-26): a cluster-bus heap overflow, cluster mode only. No Redis advisory in November.
+- **PostgreSQL** 18.7 / 17.12 / 16.16 / 15.20 / 14.25 (2026-11-12): 52 CVEs; the dev and bench images only.
+- **Symfony:** the 2026-11-04 advisories now carry CVE ids (serializer CVE-2026-118515, -121623, -122053;
+  http-client CVE-2026-121971, -123119); every range ends below 8.1.11, so the locks are not affected.
+  CVE-2026-121619 (trusted proxies) touches framework-bundle and http-foundation, which no lock holds.
+- **Composer packages:** no advisory published 2026-11-05 → 11-20 names a locked package (the GHSA Composer
+  feed and FriendsOfPHP; ~110 packages were checked through the feed only, not one by one). PHPUnit's
+  GHSA-9vw2-f4vp-x7gf covers 13.4.0–13.4.3 only.
+- **CISA KEV:** CVE-2026-109619 is in the catalogue since 2026-10-26, with CVE-2026-109618 (this settles the
+  2026-11-05 note); CVE-2026-111497 since 2026-10-27. Nothing added for this stack after 2026-11-05.
+- **php-src #24488:** fixed in 8.4.28; the 8.5.13 changelog does not list it (unconfirmed for 8.5).
+- Not checked: MongoDB and the Docker official images, the CI actions, OWASP's news.
+- Sources: php.net/archive/2026.php and ChangeLog-8, github.com/php/frankenphp releases and security
+  advisories, github.com/caddyserver/caddy releases, Redis and PostgreSQL release notes, Symfony's security
+  blog, the GitHub Advisory Database, CISA KEV (catalogue of 2026-11-20).
+
 **2026-11-05**
 - **PHP2Shell** (PHP security release of 2026-10-21, CVSS 4.0 9.2 for both CVEs, exploited in the
   wild; CVE-2026-109618 has been in CISA's KEV catalogue since 2026-10-26, and sources differ on

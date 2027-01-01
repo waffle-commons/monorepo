@@ -160,7 +160,8 @@ ${C_DIM}EXECUTION${C_RST}
   igor [args...]        run the Igor memory-leak/state audit across all components (igor.sh)
   compare-audit [comp...]  SEC-03 gate: ban naive === / !== on secret/token/hmac sites (hash_equals)
   check:all [--with-tests]  parallel 'composer mago' across all components (add --with-tests for PHPUnit)
-  dod <comp> [--compare-audit]  full Definition of Done (mago 0 + tests + coverage ≥95 and ≥ floor + igor 0 KO + composer audit)
+  dod <comp> [--compare-audit]  full Definition of Done (mago 0 + tests + coverage ≥95 and ≥ floor + igor 0 KO + composer audit); academy's sandbox by its path, academy/sandbox
+  dod:sweep [comp…] [--compare-audit]  the DoD over several components in turn (every gateable one by default, academy/sandbox included): one verdict line each, logs in tmp/dod-sweep/; add --compare-audit before a push (umbrella-ci gates SEC-03)
   coverage:ratchet <comp…>|--all [--dry-run]  raise .coverage-floors to the last measured coverage (never lowers)
   mutation <comp> [--min-msi=N] [--ratchet]   Infection mutation testing (pinned phar); MSI vs .mutation-floors
   coverage <comp>       print line-coverage % from clover.xml (parses var/data/phpunit-coverage)
@@ -172,6 +173,9 @@ ${C_DIM}DIAGNOSTICS / AGENT HELPERS${C_RST}
   changed               list the umbrella + submodules with uncommitted git changes (review/commit prep)
   sync:status [--fetch] read-only: branch, dirty, ahead/behind origin/main, gitlink match per repo
   ci:check              report CI / Dependabot / toolchain drift of every component against component-template
+  ci:runs [--pushed] [--failures] [repo…]  read-only, after a push: each repo's GitHub Actions runs on its local HEAD, or on its last pushed commit (PASS/FAIL/RUNNING/NONE); --failures adds the failed jobs' error lines
+  docs:coverage [check…] [--all]  read-only: what the documentation leaves out (components, public types, commands) and what it says that the code no longer does (names, signatures, links)
+  bench:test [module…]  the measurement tools' own tests, bench/tests (soak, spk01, run_bench…); no Docker, no network
   boot-smoke <app>      boot a template app's kernel without HTTP (runs its Boot/Smoke test)
   drain-check [image]   SIGTERM the skeleton Caddyfile on a FrankenPHP image: in-flight drain, /readyz 503 during shutdown_delay (re-run on every FrankenPHP bump)
   rolling-restart [--path=marker|delay|none] [--rate=N] [--build]  restart 2 production replicas behind a /readyz load balancer under k6: zero lost requests (OPS acceptance)
@@ -186,14 +190,18 @@ ${C_DIM}RELEASE AUDIT${C_RST}  (the release-audit skill drives the agents; files
   audit:calibrate <ver>   the calibration snapshots: known beta6 defects on their pre-fix trees
   audit:status <ver>|--latest [--json]   what is done and the next step
   audit:claims <ver> <S-A05> [--ids a,b]   a candidates file's claims without the finder's reasoning (blind verification)
+  audit:assemble <ver>   ledger.json from the triager's ledger.parts/*.json (a ledger too large for one Write; never over a decided one)
+  audit:link <ver> --tickets <dir>   each decided fix's roadmap item and ticket, from the ticket files (never a decision)
   audit:check <ver>|--latest [--gate [--for <release>]] [--render]   the ledger against the run; --gate: complete, decided, fixed, released, covered
   audit:sign <ver> <ID> fix|accept|post-v1 ["reason"] [--residual "risk"]   the maintainer's decision, typed in their own terminal (or /audit)
+  audit:sign <ver> --as-proposed   every finding still open takes the triage's proposal, all or none, after one confirmation (terminal only)
   audit:fixed <ver> <ID> <repo>@<sha>   record the commit that fixed a finding, once its fix-check HOLDS
   audit:profile <ver> [--profile thorough|balanced|economy] [--model r=m] [--effort r=e] [--wave N]   who runs the agents from now on
 
 ${C_DIM}SUPPLY CHAIN / INDEPENDENCE${C_RST}
   sbom <comp…>|--all    CycloneDX 1.5 SBOM from composer.lock → tmp/sbom/<comp>-<version>.cdx.json
   images:pin [--write] [--pull] [--verify]  report (or pin) every base/service image without a digest; --verify checks each pin against the image its tag names
+  php:floor <release>   move the PHP release every repository requires (.php-floor): manifests, CI, lock hashes; commits nothing
   offline warm|check|status [comp…]  persistent Composer cache (tmp/composer-cache); check installs with the network off
   local-only            commits on no remote + age of the last backup (what the cockpit shows)
   backup [--dest DIR] [--dry-run]  bundle every repository off-disk (iCloud by default) and stamp the time
@@ -222,7 +230,7 @@ ${C_DIM}DEVELOPMENT${C_RST}
   csrf-init [token-id]          generate matching WAFFLE_SID & CSRF token for testing (defaults to '_default')
   secret-gen                    generate a fresh 32-byte cryptographically secure application secret
   monorepo:sync [--fix]         report (or with --fix, align) waffle-commons/* version constraints across components
-  sync:contracts [comp|--all]   mirror fresh contracts/src into a consumer's vendored copy (skew fix)
+  sync:contracts [comp|--all]   mirror fresh contracts/src and utils/src into a consumer's vendored copies (skew fix)
   sync:demos [workspace|skeleton|--all]  refresh template apps' vendored framework src + dump-autoload
   new-component <Name> <git-url> "<desc>" [slug]  scaffold a new submodule from component-template, then run dod
   pre-release [comp|--all]      release-readiness: dod + version stamp (0.1.0-betaN) + CHANGELOG entry
@@ -398,7 +406,7 @@ cmd_academy_test() {
   # Gate statique (lecture seule) → ligne « propreté du code » de la carte.
   local mago_status="ok"
   docker exec -w "/waffle-commons/academy/labs" "$CONTAINER" sh -c \
-    'vendor/bin/mago fmt --check >/dev/null 2>&1 && vendor/bin/mago lint >/dev/null 2>&1 && vendor/bin/mago analyze >/dev/null 2>&1 && vendor/bin/mago guard --perimeter >/dev/null 2>&1' \
+    'bash scripts/mago-pinned.sh fmt --check >/dev/null 2>&1 && bash scripts/mago-pinned.sh lint >/dev/null 2>&1 && bash scripts/mago-pinned.sh analyze >/dev/null 2>&1 && bash scripts/mago-pinned.sh guard --perimeter >/dev/null 2>&1' \
     || mago_status="ko"
 
   # Carte de progression terminale (ACAD-02).
@@ -1006,8 +1014,8 @@ cmd_flake_hunt() {
   exec "$REPO_ROOT/scripts/flake-hunt.sh" "$@"
 }
 
-# Mirror fresh contracts/src into a consumer's vendored copy (the mago-green ≠
-# PHPUnit-green skew fix). See scripts/sync-contracts.sh.
+# Mirror fresh contracts/src and utils/src into a consumer's vendored copies (the
+# mago-green ≠ PHPUnit-green skew fix). See scripts/sync-contracts.sh.
 cmd_sync_contracts() {
   [ -x "$REPO_ROOT/scripts/sync-contracts.sh" ] || die "scripts/sync-contracts.sh not found or not executable"
   exec "$REPO_ROOT/scripts/sync-contracts.sh" "$@"
@@ -1135,6 +1143,7 @@ main() {
     compare-audit) cmd_compare_audit "$@" ;;
     check:all)   cmd_check_all   "$@" ;;
     dod)         cmd_dod         "$@" ;;
+    dod:sweep)   cmd_script dod-sweep.sh "$@" ;;
     coverage)    cmd_coverage    "$@" ;;
     flake-hunt)  cmd_flake_hunt  "$@" ;;
     academy:test)   cmd_academy_test   "$@" ;;
@@ -1165,6 +1174,7 @@ main() {
     mutation)      cmd_script mutation.sh        "$@" ;;
     sbom)          cmd_script sbom.py            "$@" ;;
     images:pin)    cmd_script images-pin.py      "$@" ;;
+    php:floor)     cmd_script php-floor.py       "$@" ;;
     offline)       cmd_script offline.sh         "$@" ;;
     local-only)    cmd_script local-only.sh      "$@" ;;
     backup)        cmd_script backup-bundles.sh  "$@" ;;
@@ -1174,6 +1184,9 @@ main() {
     changed)       cmd_changed       "$@" ;;
     sync:status)   cmd_sync_status   "$@" ;;
     ci:check)      cmd_ci_check      "$@" ;;
+    ci:runs)       cmd_script ci-runs.sh "$@" ;;
+    docs:coverage) cmd_script docs-coverage.py "$@" ;;
+    bench:test)    exec "$REPO_ROOT/bench/tests/run.sh" "$@" ;;
     boot-smoke)    cmd_boot_smoke    "$@" ;;
     drain-check)   cmd_script drain-check.sh     "$@" ;;
     rolling-restart) cmd_script rolling-restart.sh "$@" ;;
@@ -1183,6 +1196,8 @@ main() {
     audit:calibrate) cmd_script release-audit.py calibrate "$@" ;;
     audit:status)    cmd_script release-audit.py status "$@" ;;
     audit:claims)    cmd_script release-audit.py claims "$@" ;;
+    audit:assemble)  cmd_script release-audit.py assemble "$@" ;;
+    audit:link)      cmd_script release-audit.py link "$@" ;;
     audit:check)     cmd_script release-audit.py check "$@" ;;
     audit:sign)      cmd_script release-audit.py sign "$@" ;;
     audit:fixed)     cmd_script release-audit.py fixed "$@" ;;

@@ -9,7 +9,7 @@ aliases: []
 
 # RFC-021: Universal Authentication Bridge (UAB)
 
-**Status:** Accepted (implementation target: Beta 3)
+**Status:** Shipped in `0.1.0-beta3`: the `waffle-commons/auth` component, with the assertion, JWT, OAuth2/OIDC, API-key and Basic schemes, inbound and outbound. WebAuthn passkeys (`[AUTH-01]`) joined in `0.1.0-beta5` and are a go for v1.0, decided 2026-12-05 (`[SPK-03]`). Amended 2026-12-05 for the freeze (beta8 `[FRZ-01]`): §4.5.
 
 **Components:** `waffle-commons/contracts`, `waffle-commons/auth` (demo wiring in `workspace`)
 
@@ -280,6 +280,27 @@ A native, stateless OAuth2/OIDC relying-party engine:
   discovery without a preset.
 - The component ships the engine; applications wire the login/callback **routes**
   (the framework does not impose URLs).
+
+*Amended 2026-12-05 (beta8 `[FRZ-01]`, BC ledger §10.2 point 8.9: D-007, D-010):*
+
+- **The key labels join `Auth\Constant`.** The bridge's keys derive from its root secret
+  (`SECRET_ENV_KEY`, `WAFFLE_AUTH_SECRET`) with HKDF-SHA256, 32 bytes of output and no salt, under
+  one info label per purpose: `ASSERTION_KEY_INFO` (`waffle-commons/auth/assertion/v1`, §4.3),
+  `JWT_KEY_INFO` (`waffle-commons/auth/jwt-hs256/v1`, §4.4) and `OAUTH_TRANSACTION_KEY_INFO`
+  (`waffle-commons/auth/oauth-transaction/v1`, the key that signs the transaction above). A bridge
+  peer reproduces them to verify what this side signs, so they are wire protocol, like
+  `ASSERTION_HEADER`. Until beta8 they lived only in the template apps, whose `SecretFactory`
+  constants become aliases of them; added after the tag, they could only have come in 1.1.
+- **The transaction cookie's name leaves contracts.** `Auth\Constant::OAUTH_TRANSACTION_COOKIE` is
+  removed before the tag: no code read it, since the transaction codec names no cookie. The
+  application names the cookie that carries the transaction (the constant held `WAFFLE_OAUTH_TX`);
+  `OAUTH_TRANSACTION_TTL` stays.
+- **No `refresh()` or `userinfo()` in v1.0.** `OauthClientInterface` keeps its three operations
+  (`createAuthorizationUrl()`, `exchangeCode()`, `clientCredentials()`). After 1.0 an interface
+  never gains a method, so a 1.x minor may add token refresh and userinfo through a capability
+  interface beside it, checked with `instanceof` (BC ledger §10.2 point 8.7, `Roadmap_Post_v1.md`
+  §6). Until then the application reads the userinfo endpoint itself
+  (`ProviderMetadataInterface::$userinfoEndpoint`), as the GitHub preset requires.
 
 ### 4.6 API key & HTTP Basic
 

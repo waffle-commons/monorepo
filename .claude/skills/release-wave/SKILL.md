@@ -41,12 +41,19 @@ single component out of band.
    Before the umbrella tag, `wfl pre-release --all` must be READY. From beta8 on, that includes the
    release audit's gate (`wfl audit:check <version> --gate --for <version>`, the `[[release-audit]]`
    skill); a Gold with no code delta sets `WFL_AUDIT_VERSION` to its RC.
-4. **Umbrella tag → dry-run → LIVE:**
-   - Push the **umbrella** tag to the remote.
-   - The dispatch **dry-run checks out `ref:<tag>`**, so the tag **must already exist on the remote**
-     before the dry-run runs.
-   - ⚠️ **Pushing the umbrella tag auto-fires the LIVE wave.** There is no "dry-run first then push" —
-     the push *is* the trigger. Treat the push as the point of no return.
+4. **Umbrella tag → dry run → LIVE (D15, decided 2026-12-05):** the tag push runs the wave's **dry
+   run** only; the LIVE wave is a separate `workflow_dispatch`. In order:
+   1. The person turns the umbrella's tag ruleset `release-tags-umbrella` off. It has no bypass actor:
+      while it is on, nobody can push a `*.*.*` tag to the umbrella.
+   2. Push the **umbrella** tag. The push runs the dry run by itself (`release-wave <tag> (dry run)` in
+      the run list): every gate, a `git push --dry-run` per component, no release created.
+   3. Read the dry run: every `RELEASE_INCLUDE` component passes, and nothing is skipped or failed
+      that should ship. A red dry run stops the release; ask the person how to go on (the guard refuses
+      moving or deleting a release tag).
+   4. On the person's approval, dispatch the LIVE wave on the tag (`gh workflow run` asks first). This
+      dispatch is the point of no return. Only a dispatch with `dry_run=false` runs LIVE; the script
+      re-checks that before its first network call, and anything else stays a dry run.
+   5. The person turns `release-tags-umbrella` back on and clears `releaseTag`.
 5. **Verify** Packagist resolves each package at the new version; confirm the wave's CI is green.
 
 ## New components in a wave
@@ -75,11 +82,14 @@ When a release introduces packages (beta7: `queue`, `openapi`, `serializer`, `te
 ## Execution
 ```bash
 # per component (loop): prove green, branch, stamp, tag — see release-manager
-# then, once ALL are pushed:
-git tag <umbrella-tag> && git push origin <umbrella-tag>   # ⚠️ fires the LIVE wave
+# then, once ALL are pushed and the person has turned release-tags-umbrella off:
+git tag <umbrella-tag> && git push origin <umbrella-tag>   # runs the DRY run (D15)
+# read that run; then, on the person's approval:
+gh workflow run release-wave.yml --ref <umbrella-tag> -f tag=<umbrella-tag> -f dry_run=false   # ⚠️ LIVE
 ```
-> The person's request for the release ("release beta7", "run the wave") is the go-ahead for the
-> whole protocol, umbrella tag included (AGENTS.md §6). The `waffle-cockpit` guard lets through only
-> the tag named by its `releaseTag` option. If it refuses, ask the person to set `releaseTag` to that
-> version in their user settings. Never work around the guard. Stop and ask when the tag name, the
-> component set or a gate result is in doubt: the push is the point of no return.
+> The person's request for the release ("release beta8", "run the wave") is the go-ahead for the
+> whole protocol, umbrella tag included (AGENTS.md §6); the LIVE dispatch still waits for their
+> approval of the dry run. The `waffle-cockpit` guard lets through only the tag named by its
+> `releaseTag` option. If it refuses, ask the person to set `releaseTag` to that version in their user
+> settings. Never work around the guard. Stop and ask when the tag name, the component set or a gate
+> result is in doubt.

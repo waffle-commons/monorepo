@@ -69,6 +69,5 @@ Per component `composer.json`, on `pre-release/1.0.0-RC1`:
 `wfl pre-release` and `wfl ci:check` cover the stamps, descriptions and toolchain; nothing checks the
 other fields yet, so review them by hand (`[[rc-certification]]`).
 
-> ⚠️ Pushing the **umbrella** tag auto-fires the LIVE wave, and the dispatch dry-run checks out
-> `ref:<tag>` (the tag must already exist on the remote). Coordinate via `[[release-wave]]` — do not
-> push tags ad hoc.
+> ⚠️ Pushing the **umbrella** tag runs the wave's dry run, and a dispatch with `dry_run=false` on that
+> tag runs the LIVE wave (D15). Coordinate via `[[release-wave]]` — do not push tags ad hoc.

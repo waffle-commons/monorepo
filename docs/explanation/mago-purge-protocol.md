@@ -8,15 +8,17 @@
 Every component, on every commit, must pass:
 
 ```bash
-vendor/bin/mago fmt --check
-vendor/bin/mago lint
-vendor/bin/mago analyze
-vendor/bin/mago guard
+bash scripts/mago-pinned.sh fmt --check
+bash scripts/mago-pinned.sh lint
+bash scripts/mago-pinned.sh analyze
+bash scripts/mago-pinned.sh guard
 ```
 
 with **zero errors, zero warnings, zero notices, zero hints**, and **no baseline files** (`mago-*-baseline.toml`). This is the Mago Purge Protocol.
 
 Mago is the unified PHP code-quality toolchain Waffle uses (formatter + linter + static analyzer + architectural guard). Each phase is a hard gate.
+
+Every repository carries `scripts/mago-pinned.sh`, and its Composer scripts and its CI go through it: it runs one Mago release, once that release's archive matches the SHA-256 written in the script. The Composer package is only a bootstrapper: `vendor/bin/mago` downloads its program and runs it as it comes.
 
 ## Why we run all four phases
 
@@ -78,7 +80,7 @@ Igor is an ultra-fast Go static linter purpose-built for FrankenPHP worker mode.
 | Incomplete reset | A service implementing `ResettableInterface` whose `reset()` leaves a mutable property set. |
 | Dangerous globals | Superglobals (`$_GET`, `$_SERVER`), `exit`/`die`, and ambient mutations (`date_default_timezone_set`) that poison the resident worker. |
 
-It runs exactly like the Mago phases — a `composer igor` script (`vendor/bin/igor-php .`, configured per component in `igor.json`):
+It runs exactly like the Mago phases — a `composer igor` script (`bash scripts/igor-pinned.sh .`, which runs the pinned release once its archive is checked), configured per component in `igor.json`:
 
 ```bash
 docker exec -w /waffle-commons/<component> waffle-dev composer igor
@@ -104,7 +106,7 @@ Common situations:
 
 - **"Mago says my type is wrong but I'm sure it's right."** Read the analyzer message carefully — Mago is usually right about types. If you genuinely disagree, narrow the scope (add explicit type annotations) until you can prove the analyzer's claim is unfounded; if you still disagree, file an issue.
 - **"Mago wants me to use a Property Hook here but the legacy code is everywhere."** Convert the call site to the new style. If the surrounding code can't be changed yet, you're touching a refactor opportunity — open a separate refactor PR.
-- **"My formatter changes are being rejected."** Re-run `composer formatter` (or `vendor/bin/mago fmt`) and let the tool fix everything before committing.
+- **"My formatter changes are being rejected."** Re-run `composer formatter` (or `bash scripts/mago-pinned.sh fmt`) and let the tool fix everything before committing.
 
 ## Related
 

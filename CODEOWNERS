@@ -1,1 +1,24 @@
-@waffle-commons/waffle-core
+# The umbrella's code owners (docs/reference/codeowners.md). GitHub applies the LAST pattern that matches
+# a path, so the default comes first and the control plane after it.
+
+# Default: every file.
+*                                       @waffle-commons/waffle-core
+
+# The control plane: the files that constrain the AI agents and the release. Named on their own so that
+# a narrower rule added above can never take them away from the core team.
+/.claude/settings.json                  @waffle-commons/waffle-core
+/.claude/plugins/                       @waffle-commons/waffle-core
+/.claude/agents/                        @waffle-commons/waffle-core
+/.claude/skills/                        @waffle-commons/waffle-core
+/.claude-plugin/                        @waffle-commons/waffle-core
+/.mcp.json                              @waffle-commons/waffle-core
+/scripts/mcp/                           @waffle-commons/waffle-core
+/scripts/claude/                        @waffle-commons/waffle-core
+/scripts/hooks/                         @waffle-commons/waffle-core
+/scripts/release-audit.py               @waffle-commons/waffle-core
+/scripts/rulesets.sh                    @waffle-commons/waffle-core
+/*-ruleset.json                         @waffle-commons/waffle-core
+/.github/                               @waffle-commons/waffle-core
+/AGENTS.md                              @waffle-commons/waffle-core
+/CLAUDE.md                              @waffle-commons/waffle-core
+/CODEOWNERS                             @waffle-commons/waffle-core

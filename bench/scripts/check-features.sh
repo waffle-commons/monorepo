@@ -68,7 +68,8 @@ for engine in "${ENGINES[@]}"; do
   base="http://127.0.0.1:$(port_of "$engine")"
   log "$engine: starting (force-recreate, alone with bench-postgres)"
   CURRENT="$engine"
-  "${COMPOSE[@]}" up -d --force-recreate "$engine" >/dev/null
+  # The image about to be measured, never one built here in its place (engine-images.sh builds them).
+  "${COMPOSE[@]}" up -d --force-recreate --no-build "$engine" >/dev/null
   up=0
   for _ in $(seq 1 36); do
     if [[ "$(http_status -H 'Host: localhost' "$base/")" == "200" ]]; then up=1; break; fi

@@ -134,6 +134,7 @@ export function findingsOf(ledgerJson: string): AuditFinding[] | undefined {
         fix: stringOf(f.fix),
         status: stringOf(f.status) || 'open',
         decision: decisionLabelOf(f.decision),
+        decidedChoice: stringOf(objectOf(f.decision).choice),
       }),
     )
     .sort((a, b) => rank(a.severity) - rank(b.severity) || a.id.localeCompare(b.id))
@@ -144,9 +145,57 @@ export function choiceOf(proposal: string): AuditView['choice'] {
   return proposal === 'accept' || proposal === 'post-v1' ? proposal : 'fix'
 }
 
+/**
+ * The choice the pane shows for a finding: its recorded decision, else the triager's proposal. A decided finding
+ * shows what was decided, so a stray press of Record re-records it (and asks twice) instead of changing it.
+ */
+export function choiceFor(finding: AuditFinding | undefined): AuditView['choice'] {
+  const decided = finding?.decidedChoice ?? ''
+  return decided === 'fix' || decided === 'accept' || decided === 'post-v1' ? decided : choiceOf(finding?.proposal ?? '')
+}
+
 /** The finding the pane selects first: the most severe undecided one, else the first. */
 export function firstOf(findings: readonly AuditFinding[]): AuditFinding | undefined {
   return findings.find(f => f.decision === '') ?? findings[0]
+}
+
+/**
+ * Where the pane goes after a decision: the most severe finding still undecided, else the finding just decided.
+ * Never back to the first one: on 2026-12-04, with every finding decided, each record snapped the pane to the
+ * first finding, and the next press of Record re-signed that one.
+ */
+export function afterRecordOf(findings: readonly AuditFinding[], recorded: string): AuditFinding | undefined {
+  return findings.find(f => f.decision === '') ?? findings.find(f => f.id === recorded) ?? findings[0]
+}
+
+/** The most options a `Select` takes (the engine refuses a tree with more): the picker pages past it. */
+export const PICKER_LIMIT = 64
+
+/** How many findings one page of the picker holds, when the ledger holds more than PICKER_LIMIT. */
+export const PAGE_SIZE = 60
+
+/** One page of the picker: its findings, in the ledger's order, and the line the page select shows. */
+export type AuditPage = { value: string; label: string; findings: AuditFinding[] }
+
+/**
+ * The picker's pages: one page holding every finding when they fit a `Select`, else pages of PAGE_SIZE in the
+ * same order (most severe first), each labelled with its range, its severities and how many wait for a decision.
+ */
+export function pagesOf(findings: readonly AuditFinding[]): AuditPage[] {
+  if (findings.length <= PICKER_LIMIT) return [{ value: 'p1', label: 'all', findings: [...findings] }]
+  const pages: AuditPage[] = []
+  for (let start = 0; start < findings.length; start += PAGE_SIZE) {
+    const slice = findings.slice(start, start + PAGE_SIZE)
+    const severities = [...new Set(slice.map(f => f.severity))].join('/')
+    const open = slice.filter(f => f.decision === '').length
+    pages.push({ value: `p${pages.length + 1}`, label: `${start + 1}–${start + slice.length} · ${severities} · ${open} undecided`, findings: slice })
+  }
+  return pages
+}
+
+/** The page that holds a finding (the first page when none does). */
+export function pageOf(pages: readonly AuditPage[], id: string): AuditPage | undefined {
+  return pages.find(page => page.findings.some(f => f.id === id)) ?? pages[0]
 }
 
 /** The picker's line for a finding: id, severity, decided or not, title. */
@@ -162,7 +211,7 @@ export function decisionsTextOf(view: AuditView): string {
   if (view.recorded.length > 0) lines.push(`Recorded just now: ${view.recorded.join(', ')}.`)
   lines.push(
     decided === view.findings.length
-      ? `Every finding has its decision: continue the release audit with the integration step (wfl audit:status ${view.version}${run}).`
+      ? `Every finding has its decision; wfl audit:status ${view.version}${run} says what the run needs next.`
       : `${view.findings.length - decided} finding(s) still wait for my decision.`,
   )
   return `${lines.join('\n')}\n`

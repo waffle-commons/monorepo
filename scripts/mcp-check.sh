@@ -82,7 +82,7 @@ if command -v node >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then
     _ok "node / npx" "$node_v"
   fi
 else
-  _fail "node / npx" "install Node.js 22+ (the postgres launcher uses npx)"
+  _fail "node / npx" "install Node.js 22+ (the postgres launcher runs npm ci and node)"
 fi
 
 if [ -d "$HOME/.npm" ] && [ -n "$(find "$HOME/.npm" -user 0 -print -quit 2>/dev/null)" ]; then

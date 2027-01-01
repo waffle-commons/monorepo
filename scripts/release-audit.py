@@ -26,11 +26,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import hmac
 import io
 import json
 import os
+import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -318,7 +321,7 @@ def toolchain() -> dict:
         m = re.search(r"^ARG FRANKEN_VERSION='?([0-9.]+)", dockerfile.read_text(encoding='utf-8'), re.M)
         franken = m.group(1) if m else 'unknown'
     igor = (ROOT / '.igor-version').read_text(encoding='utf-8').strip() if (ROOT / '.igor-version').is_file() else 'unknown'
-    mago = docker_out(['vendor/bin/mago', '--version'], '/waffle-commons/contracts') or 'unknown'
+    mago = docker_out(['bash', '/waffle-commons/scripts/mago-pinned.sh', '--version'], '/waffle-commons/contracts') or 'unknown'
     return {
         'php': docker_out(['php', '-r', 'echo PHP_VERSION;']) or 'unknown',
         'frankenphp': franken,
@@ -617,7 +620,7 @@ def evidence_for(repo: dict, out: Path) -> dict:
     host = ROOT / repo['path']
     summary: dict = {'repo': repo['name'], 'sha': repo['sha'], 'collected': now(), 'tools': {}}
 
-    code, stdout, stderr = run_tool(['docker', 'exec', '-w', workdir, CONTAINER, 'vendor/bin/mago', 'lint',
+    code, stdout, stderr = run_tool(['docker', 'exec', '-w', workdir, CONTAINER, 'bash', '/waffle-commons/scripts/mago-pinned.sh', 'lint',
                                      '--only', METRIC_RULES, '--reporting-format', 'json'])
     data = parse_json(stdout)
     (out / 'mago-metrics.json').write_text(stdout or stderr, encoding='utf-8')
@@ -819,8 +822,18 @@ def blocks(text: str, head: re.Pattern) -> list[dict]:
         if nxt:
             body = body[:nxt.start()]
         fields: dict[str, str] = {}
-        for key, value in FIELD.findall(body):
-            fields.setdefault(key, value.strip())  # the first occurrence wins: a snippet cannot override a field
+        current = None  # the field an indented line continues (a claim written as a list under its field)
+        for line in body.splitlines():
+            field = FIELD.match(line)
+            if field:
+                key, value = field.groups()
+                # The first occurrence wins: a snippet cannot override a field, nor continue it.
+                current = key if key not in fields else None
+                fields.setdefault(key, value.strip())
+            elif current is not None and line.startswith('  ') and line.strip():
+                fields[current] += '\n' + line.rstrip()
+            else:
+                current = None
         out.append({'groups': mt.groups(), 'fields': fields})
     return out
 
@@ -1521,10 +1534,166 @@ def git_user() -> str:
     return name or os.environ.get('USER', 'unknown')
 
 
+def cmd_assemble(a: argparse.Namespace) -> int:
+    """ledger.json from ledger.parts/*.json, in file-name order: the triager's way to write a ledger too large for one
+    Write. The first part gives the top-level fields; `findings` and `refuted` are concatenated. It never replaces a
+    ledger that holds a decision, and refuses a part that carries one: decisions are signed, never assembled."""
+    rd = resolve_run(a)
+    load_manifest(rd)
+    parts = sorted((rd / 'ledger.parts').glob('*.json'))
+    if not parts:
+        raise Problem(f"no ledger parts in {rel(rd / 'ledger.parts')}: the triager writes them (NN.json)")
+    target = rd / 'ledger.json'
+    if target.is_file():
+        try:
+            old = json.loads(target.read_text(encoding='utf-8'))
+        except json.JSONDecodeError:
+            old = None
+        olds = old.get('findings') if isinstance(old, dict) else None
+        if isinstance(olds, list) and any(isinstance(f, dict) and f.get('decision') is not None for f in olds):
+            raise Problem(f'{rel(target)} already holds a decision: assembling would overwrite a signed finding')
+    head: dict | None = None
+    findings: list = []
+    refuted: list = []
+    seen: set[str] = set()
+    for part in parts:
+        try:
+            data = json.loads(part.read_text(encoding='utf-8'))
+        except json.JSONDecodeError as exc:
+            raise Problem(f'{rel(part)} is not JSON: {exc}') from exc
+        if not isinstance(data, dict) or not isinstance(data.get('findings', []), list):
+            raise Problem(f'{rel(part)} is not a ledger part (an object with a "findings" list)')
+        if head is None:
+            head = {k: v for k, v in data.items() if k not in ('findings', 'refuted')}
+        for f in data.get('findings', []):
+            fid = f.get('id') if isinstance(f, dict) else None
+            if isinstance(f, dict) and f.get('decision') is not None:
+                raise Problem(f'{rel(part)}: {fid} carries a decision; decisions are signed (wfl audit:sign), never assembled')
+            if fid in seen:
+                raise Problem(f'{rel(part)}: {fid} appears twice across the parts')
+            seen.add(fid)
+            findings.append(f)
+        extra = data.get('refuted', [])
+        refuted.extend(extra if isinstance(extra, list) else [])
+    write_json(target, {**(head or {}), 'findings': findings, 'refuted': refuted})
+    say(f'✓ {rel(target)}: {len(findings)} findings from {len(parts)} parts; next: wfl audit:check {a.version} --render')
+    return 0
+
+
+def cmd_link(a: argparse.Namespace) -> int:
+    """Integration (skill §6): set each decided fix's `roadmap` and `ticket` from the ticket files' `Roadmap:` and
+    `Finding: <ID> … run <run>` lines. Only those two fields, only on a finding decided "fix" that has none yet:
+    a decision is never touched, and an id with two tickets in the run is refused."""
+    rd = resolve_run(a)
+    m = load_manifest(rd)
+    tickets = Path(a.tickets)
+    if not tickets.is_dir():
+        raise Problem(f'no tickets folder {a.tickets}')
+    line = re.compile(r'^Finding: (\S+) .*\brun ' + re.escape(m['run']) + r'\b', re.M)
+    roadmap_line = re.compile(r'^Roadmap: (\S+)', re.M)
+    found: dict[str, tuple[str, str]] = {}
+    for path in sorted(tickets.glob('*.md')):
+        text = path.read_text(encoding='utf-8')
+        hit = line.search(text)
+        if hit is None:
+            continue
+        if hit.group(1) in found:
+            raise Problem(f'{hit.group(1)} has two tickets: {found[hit.group(1)][1]} and {rel(path)}')
+        rm = roadmap_line.search(text)
+        found[hit.group(1)] = (rm.group(1) if rm else '', rel(path))
+    target = rd / 'ledger.json'
+    ledger = load_ledger(rd)
+    linked = 0
+    for f in findings_of(ledger):
+        decision = f.get('decision')
+        if not (isinstance(decision, dict) and decision.get('choice') == 'fix') or f.get('id') not in found:
+            continue
+        roadmap, ticket = found[f['id']]
+        if f.get('roadmap') == roadmap and f.get('ticket') == ticket:
+            continue
+        # The same file, however it was spelled (a bare name, a repository-relative path), is the same link.
+        if f.get('ticket') not in (None, '') and Path(str(f['ticket'])).name != Path(ticket).name:
+            raise Problem(f"{f['id']} is already linked to {f['ticket']}, not {ticket}")
+        f['roadmap'], f['ticket'] = roadmap or f.get('roadmap'), ticket
+        linked += 1
+    if linked:
+        write_json(target, ledger)
+    say(f'✓ {linked} finding(s) linked to their roadmap item and ticket; next: wfl audit:check {a.version} --render')
+    return 0
+
+
+SIGN_TOKEN_DIR = Path('.local') / 'state' / 'waffle-cockpit' / 'sign-tokens'
+SIGN_TOKEN_TTL_S = 120
+
+
+def sign_token_home() -> Path:
+    """The account's home folder, from the password database: never $HOME, which the caller chooses."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def ancestors_of(pid: int) -> list[int]:
+    """The live ancestors of a process, nearest first, as `ps` reports them."""
+    found: list[int] = []
+    while pid > 1 and len(found) < 64:
+        done = subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True, check=False)
+        parent = done.stdout.strip()
+        if done.returncode != 0 or not parent.isdigit():
+            break
+        pid = int(parent)
+        found.append(pid)
+    return found
+
+
+def consume_sign_token() -> None:
+    """The /audit pane's one-time token: found, checked, matched and deleted, or the pane path is refused.
+
+    The pane writes 32 random bytes as a file named by their hex, mode 0600, in a mode-0700 folder of the home
+    folder (outside the repository), and hands the hex to the one child it starts as WFL_AUDIT_SIGN_TOKEN. The
+    variable WFL_AUDIT_SIGNER alone, which any child of Claude's shell could set, records nothing. The file also
+    names the Claude Code session and its engine's process: the token holds only for that session
+    (WFL_AUDIT_SIGN_SESSION) and while that engine is a live ancestor of this process. A guard rail against a
+    same-account forger, not a proof: only the permission rules keep Claude's shell out of the token folder.
+    """
+    token = os.environ.get('WFL_AUDIT_SIGN_TOKEN', '')
+    if not re.fullmatch(r'[0-9a-f]{64}', token):
+        raise Problem("the cockpit path needs the /audit pane's one-time token: decide in /audit, or run audit:sign "
+                      'yourself in a terminal, where it asks you to type the finding ID')
+    folder = sign_token_home() / SIGN_TOKEN_DIR
+    path = folder / token
+    try:
+        folder_stat = os.lstat(folder)
+        token_stat = os.lstat(path)
+    except FileNotFoundError:
+        raise Problem("no one-time token from the /audit pane matches: decide in /audit, or in your own terminal") from None
+    try:
+        content = path.read_text(encoding='utf-8').strip().split('\n')
+    finally:
+        path.unlink(missing_ok=True)  # one time: consumed whatever follows
+    if folder.resolve().is_relative_to(ROOT.resolve()):
+        raise Problem('the one-time token folder sits inside the repository: nothing recorded')
+    if not stat.S_ISDIR(folder_stat.st_mode) or folder_stat.st_uid != os.getuid() or folder_stat.st_mode & 0o077:
+        raise Problem(f'the one-time token folder {folder} must be a folder of yours, mode 0700: nothing recorded')
+    if not stat.S_ISREG(token_stat.st_mode) or token_stat.st_uid != os.getuid() or stat.S_IMODE(token_stat.st_mode) != 0o600 \
+            or token_stat.st_nlink != 1:
+        raise Problem('the one-time token must be a plain file of yours, mode 0600: nothing recorded')
+    if dt.datetime.now().timestamp() - token_stat.st_mtime > SIGN_TOKEN_TTL_S:
+        raise Problem(f'the one-time token is older than {SIGN_TOKEN_TTL_S} s: decide again in /audit')
+    if len(content) != 3 or not hmac.compare_digest(content[0], token):
+        raise Problem('the one-time token does not match its file: nothing recorded')
+    session, engine = content[1], content[2]
+    if not session or not hmac.compare_digest(session, os.environ.get('WFL_AUDIT_SIGN_SESSION', '')):
+        raise Problem('the one-time token belongs to another Claude Code session: nothing recorded')
+    if not engine.isdigit() or int(engine) not in ancestors_of(os.getpid()):
+        raise Problem("the one-time token's engine process is not this process's live ancestor: nothing recorded")
+
+
 def cmd_sign(a: argparse.Namespace) -> int:
-    # The cockpit's /audit pane, or the maintainer's own terminal, typing the ID back. Claude's shell has no
-    # terminal, and the cockpit guard refuses the command to Claude: guard rails, not a sandbox (the skill).
+    # The cockpit's /audit pane, proven by its one-time token, or the maintainer's own terminal, typing the ID
+    # back. Claude's shell has no terminal, and the cockpit guard refuses the command, the variables and the
+    # token folder to Claude: guard rails, not a sandbox (the skill).
     via = 'cockpit' if os.environ.get('WFL_AUDIT_SIGNER') == 'cockpit' else 'terminal'
+    if via == 'cockpit':
+        consume_sign_token()
     if via == 'terminal':
         if os.environ.get('AI_AGENT', '').endswith('_agent') or os.environ.get('CLAUDECODE'):
             raise Problem("audit:sign records the maintainer's decision, so it refuses a command an AI agent runs. "
@@ -1534,30 +1703,82 @@ def cmd_sign(a: argparse.Namespace) -> int:
                           'to type the finding ID, or decide in the cockpit (/audit).')
     rd = resolve_run(a)
     ledger = load_ledger(rd)
+    if a.as_proposed:
+        return sign_as_proposed(a, rd, ledger, via)
+    if not a.id or not a.choice:
+        raise Problem('give a finding ID and a choice, or --as-proposed for every finding still open')
     f = find(ledger, a.id)
-    reason = (a.reason or '').strip()
-    residual = (a.residual or '').strip()
-    if a.choice in ('accept', 'post-v1') and not reason:
-        raise Problem(f'a {a.choice} decision needs its reason, in quotes')
-    if a.choice in ('accept', 'post-v1') and not residual:
-        raise Problem(f'a {a.choice} decision needs its residual risk: --residual "what stays exposed, and to whom"')
-    if a.choice == 'post-v1' and f.get('severity') == 'CRITICAL':
-        raise Problem('a CRITICAL cannot move to post-v1: fix it or accept the risk')
+    decision = decision_on(f, a.choice, (a.reason or '').strip(), (a.residual or '').strip(), via)
     if via == 'terminal':
-        typed = input(f'Type {a.id} to record "{a.choice}": ').strip()
+        # Say "the finding ID" outright: the earlier "Type <ID> to record <choice>" read as "type the choice".
+        typed = input(f'{a.id} → {a.choice}. To confirm, type the finding ID ({a.id}), not the choice: ').strip()
         if typed != a.id:
-            raise Problem('the ID typed does not match: nothing recorded')
+            raise Problem(f'the ID typed ("{typed}") does not match {a.id}: nothing recorded (type the finding ID itself, not the choice)')
+    record(f, decision)
+    save_signed(rd, ledger)
+    say(f"✓ {a.id}: {a.choice}" + (f" ({decision['reason']})" if decision['reason'] else '') + f" · {decision['by']} · {decision['at']}")
+    return 0
+
+
+def decision_on(f: dict, choice: str, reason: str, residual: str, via: str) -> dict:
+    """The decision to record on one finding, or a Problem when something it needs is missing."""
+    if choice in ('accept', 'post-v1') and not reason:
+        raise Problem(f'a {choice} decision needs its reason, in quotes')
+    if choice in ('accept', 'post-v1') and not residual:
+        raise Problem(f'a {choice} decision needs its residual risk: --residual "what stays exposed, and to whom"')
+    if choice == 'post-v1' and f.get('severity') == 'CRITICAL':
+        raise Problem('a CRITICAL cannot move to post-v1: fix it or accept the risk')
+    return {'choice': choice, 'reason': reason, 'residual_risk': residual, 'by': git_user(), 'at': now(),
+            'via': via, 'subject': subject_of(f)}
+
+
+def record(f: dict, decision: dict) -> None:
     if f.get('decision'):
         f.setdefault('decision_history', []).append(f['decision'])
-    f['decision'] = {'choice': a.choice, 'reason': reason, 'residual_risk': residual, 'by': git_user(), 'at': now(),
-                     'via': via, 'subject': subject_of(f)}
-    if a.choice == 'fix':
+    f['decision'] = decision
+    if decision['choice'] == 'fix':
         f['status'] = 'fixed' if f.get('status') == 'fixed' else 'open'
     else:
-        f['status'] = 'accepted' if a.choice == 'accept' else 'deferred'
+        f['status'] = 'accepted' if decision['choice'] == 'accept' else 'deferred'
+
+
+def save_signed(rd: Path, ledger: dict) -> None:
     write_json(rd / 'ledger.json', ledger)
     write_atomic(rd / 'ledger.md', render_ledger(ledger))
-    say(f"✓ {a.id}: {a.choice}" + (f' ({reason})' if reason else '') + f" · {f['decision']['by']} · {f['decision']['at']}")
+
+
+def sign_as_proposed(a: argparse.Namespace, rd: Path, ledger: dict, via: str) -> int:
+    """The triage's proposal for every finding still open, all or none. A postponed or accepted finding keeps the
+    triager's note as its residual risk, so each decision says what stays."""
+    if via != 'terminal':
+        raise Problem('--as-proposed is typed in your own terminal: the /audit pane decides one finding at a time')
+    if a.id:
+        raise Problem('--as-proposed decides every finding still open: give no finding ID')
+    waiting = [f for f in findings_of(ledger) if not f.get('decision')]
+    if not waiting:
+        raise Problem('every finding is decided already')
+    reason = f'as the triage proposed: {len(waiting)} decision(s) taken as a whole'
+    signed, groups = [], {}
+    for f in waiting:
+        choice = f.get('proposal')
+        if choice not in CHOICES:
+            raise Problem(f"{f['id']}: the triage proposes nothing for it: decide it alone, then run this again")
+        residual = '' if choice == 'fix' else ((a.residual or '').strip() or str(f.get('notes') or '').strip())
+        try:
+            signed.append((f, decision_on(f, choice, reason, residual, via)))
+        except Problem as problem:
+            raise Problem(f"{f['id']}: {problem}") from None
+        groups.setdefault(choice, []).append(f['id'])
+    for choice in CHOICES:
+        if choice in groups:
+            say(f"  {choice:<8} {len(groups[choice]):>3}  {' '.join(groups[choice])}")
+    typed = input(f'To record these {len(waiting)} decisions, type their number ({len(waiting)}): ').strip()
+    if typed != str(len(waiting)):
+        raise Problem(f'"{typed}" is not {len(waiting)}: nothing recorded')
+    for f, decision in signed:
+        record(f, decision)
+    save_signed(rd, ledger)
+    say(f"✓ {len(signed)} decisions recorded ({', '.join(f'{c} {len(ids)}' for c, ids in groups.items())}) · {signed[0][1]['by']}")
     return 0
 
 
@@ -1659,6 +1880,13 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument('--json', action='store_true')
     sp.set_defaults(fn=cmd_status)
 
+    sp = add('link', "set each decided fix's roadmap and ticket from the ticket files (never a decision)")
+    sp.add_argument('--tickets', required=True, help='the folder of ticket files (.scratch/<feature>/issues)')
+    sp.set_defaults(fn=cmd_link)
+
+    sp = add('assemble', 'ledger.json from the triager\'s ledger.parts/*.json (never over a decided ledger)')
+    sp.set_defaults(fn=cmd_assemble)
+
     sp = add('claims', "a candidates file's claims, without the finder's reasoning", version_optional=True)
     sp.add_argument('file', help='the candidates file, e.g. S-A05 or candidates/S-A05.md')
     sp.add_argument('--ids', help='only these candidate ids (comma-separated)')
@@ -1671,10 +1899,11 @@ def parser() -> argparse.ArgumentParser:
     sp.add_argument('--json', action='store_true')
     sp.set_defaults(fn=cmd_check)
 
-    sp = add('sign', "record the maintainer's decision on one finding")
-    sp.add_argument('id')
-    sp.add_argument('choice', choices=CHOICES)
+    sp = add('sign', "record the maintainer's decision on one finding, or on all of them as the triage proposed")
+    sp.add_argument('id', nargs='?')
+    sp.add_argument('choice', nargs='?', choices=CHOICES)
     sp.add_argument('reason', nargs='?', default='')
+    sp.add_argument('--as-proposed', action='store_true', help="every finding still open takes the triage's proposal, all or none")
     sp.add_argument('--residual', default='', help='accept and post-v1: the residual risk (what stays exposed, and to whom)')
     sp.set_defaults(fn=cmd_sign)
 

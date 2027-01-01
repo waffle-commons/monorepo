@@ -37,7 +37,7 @@ services:
 
   lb:
     # The skeleton Dockerfile's pinned FrankenPHP base, used as a plain Caddy.
-    image: dunglas/frankenphp:1.13.2-php8-trixie@sha256:8a7a935deb33959200628497b8201423c8b777d513a62ac1b69a91c624afdb3d
+    image: dunglas/frankenphp:1.14.3-php8.5-trixie@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb
     container_name: rolling-lb
     command: ["frankenphp", "run", "--config", "/etc/caddy/Caddyfile"]
     volumes:

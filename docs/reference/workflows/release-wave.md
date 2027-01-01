@@ -23,8 +23,10 @@ on:
       dry_run:  { required: true,  type: boolean, default: true }
 ```
 
-- **Tag push** — only canonical release-shaped tags fire the workflow. The leading `v` is **not** used by this project; a `v`-prefixed or junk tag (e.g. `tmp`) does **not** match the glob, and is additionally rejected by the tag-format gate (below). Tag pushes always run **live**.
-- **Manual dispatch** — provide a pre-existing umbrella `tag` and choose `dry_run` (default **true**). A dry run validates everything and prints what *would* happen without pushing tags or creating releases.
+- **Tag push** — only canonical release-shaped tags fire the workflow. The leading `v` is **not** used by this project; a `v`-prefixed or junk tag (e.g. `tmp`) does **not** match the glob, and is additionally rejected by the tag-format gate (below). A tag push runs the **dry run** (D15, decided 2026-12-05).
+- **Manual dispatch** — provide an umbrella `tag` already pushed (the checkout names `refs/tags/<tag>`, so a branch of the same name cannot stand in for it) and choose `dry_run` (default **true**). A dry run validates everything and prints what *would* happen without pushing tags or creating releases. A dispatch with `dry_run=false` is the **only** way to run the LIVE wave.
+
+`DRY_RUN` is `'false'` only for a `workflow_dispatch` whose `dry_run` input is `false`; any other event or value, a missing input included, gives `'true'`. The fan-out script re-checks the pair against the runner's `GITHUB_EVENT_NAME` before its first network call and stops on anything else. `run-name` labels each run `(dry run)` or `(LIVE)` on the same condition, and `wfl ci:check` holds the workflow to all of it.
 
 ## Required secret
 
@@ -32,7 +34,7 @@ on:
 | :--- | :--- | :--- |
 | `WAFFLE_RELEASE_TOKEN` | fine-grained PAT **or** GitHub App installation token | `Contents: read & write` on every `waffle-commons/*` repo in `RELEASE_INCLUDE` |
 
-The default `GITHUB_TOKEN` only has access to the umbrella repo and **cannot** push tags or create releases on other repositories. The workflow fails fast with an actionable error if the secret is missing. The token pre-flight uses `gh api rate_limit` (not `gh api user`), so a GitHub App installation token — which has no associated user — is **not** rejected.
+The default `GITHUB_TOKEN` only has access to the umbrella repo and **cannot** push tags or create releases on other repositories. The workflow fails fast with an actionable error if the secret is missing. The token pre-flight uses `gh api rate_limit` (not `gh api user`), so a GitHub App installation token — which has no associated user — is **not** rejected. It proves authentication only: a token without access to a repository fails at that component's first fetch, reported as `failed`.
 
 ## Configuration knobs (workflow-level `env`)
 
@@ -114,7 +116,8 @@ A failed mid-flight run is recovered by re-running on the same tag — no manual
 
 - **Changing the release set** — edit `RELEASE_INCLUDE` (comma-separated allowlist). Adding a path opts it in; removing one opts it out. Verify with a dry run first.
 - **Broadening pre-release detection** — edit `PRERELEASE_REGEX`.
-- **Dry run before a live wave** — Actions → *release-wave* → **Run workflow**, set `tag` (no `v` prefix) and leave `dry_run = true`. Inspect the summary; any `failed` entry must be resolved before the live run.
+- **Release day (D15)** — the maintainer turns the umbrella's tag ruleset `release-tags-umbrella` off (it has no bypass actor, so no `*.*.*` tag reaches the umbrella while it is on), then pushes the umbrella tag, which runs the dry run. Inspect its summary: any `failed` entry must be resolved before the LIVE wave. The LIVE wave is a dispatch on the tag: Actions → *release-wave* → **Run workflow**, *Use workflow from* the tag, `tag` = the tag (no `v` prefix), `dry_run` unticked; or `gh workflow run release-wave.yml --ref <tag> -f tag=<tag> -f dry_run=false`. The ruleset goes back on afterwards.
+- **Another dry run** — the same dispatch with `dry_run` left ticked.
 - **Recovering a partial run** — fix the cause (e.g. push the missing submodule SHA to its default branch), then re-run on the same tag.
 
 ## Related

@@ -26,7 +26,14 @@ The run folder, the release version, the run name, and the release phase today (
    finding that an existing roadmap item already covers names that item in `notes`.
 6. **Write `ledger.json`** in the format of `.claude/skills/release-audit/templates/ledger.example.json`:
    every finding with `"decision": null` and `"status": "open"`, and every verified candidate accounted
-   for once: as a finding, in a finding's `duplicates`, or in `refuted`. Then write `consolidated.md` and
+   for once: as a finding, in a finding's `duplicates`, or in `refuted`.
+   - **A large ledger goes in parts.** One Write carries a limited size, and you have no Edit (the guard
+     also refuses any shell write to a ledger). When the ledger would pass about 60 findings, write
+     `ledger.parts/01.json`, `02.json`, … instead: the first holds the top-level fields (`schema`,
+     `version`, `run`, `generated`, `_comment`) with its share of `findings`, the others only
+     `findings` (and `refuted` where it lands). Then run `wfl audit:assemble <version>` (with `--run`
+     when needed), which writes `ledger.json` and refuses a part that carries a decision.
+   Then write `consolidated.md` and
    `roadmap-proposal.md` in the layouts of `lenses/roadmap.md`; the Methodology states the calibration
    result (`wfl audit:status <version> --json` → `calibration`).
 7. Run `wfl audit:check <version> --render` (with `--run <run>` for a run that is not `release-audit`).
@@ -34,8 +41,8 @@ The run folder, the release version, the run name, and the release phase today (
 8. Reply with the counts by severity, the MUST list (IDs and titles), and the three paths.
 
 ## Rules
-- You write `ledger.json`, `consolidated.md` and `roadmap-proposal.md`, and `ledger.md` through
-  `wfl audit:check --render`. Nothing else.
+- You write `ledger.json` (or its `ledger.parts/` and `wfl audit:assemble`), `consolidated.md` and
+  `roadmap-proposal.md`, and `ledger.md` through `wfl audit:check --render`. Nothing else.
 - **Never a decision.** You write no `decision`, `decision_history` or sign-off value: they are the
   maintainer's, through `/audit` or `wfl audit:sign`.
 - **Never over a decision.** If `ledger.json` already holds a decision, stop and report: a rewrite would

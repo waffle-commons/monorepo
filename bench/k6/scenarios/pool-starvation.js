@@ -20,13 +20,14 @@ import { Counter } from 'k6/metrics';
 import {
   BASE_URL,
   randomSeededId,
+  requestParams,
   TREND_STATS,
   makeHandleSummary,
 } from '../lib/common.js';
 
 const poolExhausted = new Counter('pool_exhausted');
 
-const REQ_PARAMS = { timeout: '15s' };
+const REQ_PARAMS = requestParams({ timeout: '15s' });
 
 // Hold each concurrency level ~2 min (10 s ramp + 110 s plateau).
 export const options = {

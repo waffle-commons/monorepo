@@ -45,8 +45,9 @@ budget", ASYNC-01/02.
 - **Listener defence:** `DeferredTaskFlushListener` wraps the whole drain in a catch-all and logs +
   swallows — terminate runs after the response, so a throwable here must never break finish-request
   teardown. It lives in the kernel package (not `waffle-commons/async`) so the runner stays
-  contracts-only and never imports the concrete `TerminateEvent`. Register it AFTER the broadcast
-  flush (`[[reactive-broadcast]]`) — deferred work may outlast the latency-sensitive real-time push.
+  contracts-only and never imports the concrete `TerminateEvent`. Register it after any
+  latency-sensitive finish-request listener: deferred work may outlast it. (The broadcast flush it used
+  to follow is deprecated, `[[reactive-broadcast]]`.)
 - **Concurrent fan-out (ASYNC-02):** `Client::sendRequests()` allocates ONE dedicated easy handle per
   request, registers them on a single multi handle, and drives one shared `curl_multi_exec()` loop, so
   N requests settle in roughly the wall-clock of the slowest; array keys are preserved 1:1. It reads

@@ -38,6 +38,20 @@ describe('the guard', () => {
     expect(ran.deny).toContain('LIVE release wave')
   })
 
+  test("reads the target component's composer.json for its scripts, failing closed", async ($, on) => {
+    inUmbrella(on, { files: { [`${ROOT}/security/composer.json`]: '{"scripts": {"benchmark": "vendor/bin/phpbench run", "tests": ["@phpunit"]}}' } })
+    on('tool.call', () => ({ deny: 'beneath' }))
+    await $.session.start(SESSION)
+
+    const declared = await $.tool.call({ tool: 'Bash', command: 'docker exec -w /waffle-commons/security waffle-dev composer benchmark' })
+    const undeclared = await $.tool.call({ tool: 'Bash', command: 'docker exec -w /waffle-commons/security waffle-dev composer nope' })
+    const unread = await $.tool.call({ tool: 'Bash', command: 'docker exec -w /waffle-commons/http waffle-dev composer benchmark' })
+
+    expect(declared.deny).toBe('beneath')
+    expect(undeclared.deny).toContain('composer nope')
+    expect(unread.deny).toContain('composer benchmark')
+  })
+
   test('lets a docker exec through to the rest of the chain', async ($, on) => {
     inUmbrella(on)
     let isReached = false
@@ -150,7 +164,33 @@ describe('/dod', () => {
     await $.session.start(SESSION)
 
     const { text } = await $.command.run(commandOf('dod', '../etc'))
+    const nested = await $.command.run(commandOf('dod', 'auth/src'))
 
     expect(text).toContain('Not a component name')
+    expect(nested.text).toContain('Not a component name: auth/src')
+  })
+
+  test("takes academy's sandbox by its path", async ($, on) => {
+    const world = inUmbrella(on)
+    dodPasses(on, world)
+    await $.session.start(SESSION)
+
+    const { text } = await $.command.run(commandOf('dod', 'academy/sandbox'))
+    await until(world, () => world.toasts.some(toast => toast.startsWith('DoD')))
+
+    expect(text).toContain('Running wfl dod for academy/sandbox')
+    expect(world.runs).toContainEqual([`${ROOT}/bin/wfl`, 'dod', 'academy/sandbox'])
+  })
+
+  test("names the gates of academy's root and labs, and runs none for them", async ($, on) => {
+    const world = inUmbrella(on)
+    dodPasses(on, world)
+    await $.session.start(SESSION)
+
+    const { text } = await $.command.run(commandOf('dod', 'academy academy/labs'))
+
+    expect(text).toContain('wfl dod academy/sandbox')
+    expect(text).toContain('composer verify')
+    expect(world.runs.some(argv => argv[1] === 'dod')).toBe(false)
   })
 })

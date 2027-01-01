@@ -9,7 +9,7 @@ aliases: []
 
 # RFC-020: Waffle Maker (Scaffolding Engine)
 
-**Status:** Approved (Planned for Beta 1)
+**Status:** Shipped in `0.1.0-beta1`: `make:controller`, `make:dto`, `make:middleware`, `make:voter`, `make:command`, `make:http-client` and `make:event-pair`. `make:entity` and `make:repository` (RFC-022) followed in `0.1.0-beta3`; the stubs were brought to PHP 8.5 form in `0.1.0-beta4` (`[DX-01]`), the temp-file names made unpredictable in `0.1.0-beta5`, the codegen injection closed in `0.1.0-beta6` (`FIX-01`: identifier grammars and `php -l` before the write), and `make:migration` added in `0.1.0-beta7` (`[OPS-03]`). Beta8 fixes the stub defects the contracts BC review found (decided 2026-12-05, BC ledger §9).
 
 **Components:** `waffle-commons/console`
 

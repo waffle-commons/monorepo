@@ -2,37 +2,27 @@
 # =============================================================================
 # Engine A — Waffle on the FrankenPHP worker runtime (the benchmark SUBJECT).
 #
-# Build context = MONOREPO ROOT (not bench/), because this image needs both the
-# skeleton app and the 20 component working trees:
+# Build context = an umbrella: the skeleton and the framework packages it needs, side by side. For a figure to
+# publish, the export of scripts/engine-images.sh, which holds committed code only; on the laptop, for a try:
 #   docker compose -f bench/docker-compose.bench.yml build engine-a
 #
 # WHY THIS FILE EXISTS INSTEAD OF `target: prod` ON skeleton/docker/Dockerfile
 # ---------------------------------------------------------------------------
-# skeleton's own prod build resolves `waffle-commons/*` from Packagist through
-# composer.lock — i.e. the RELEASED 0.1.0-beta5 packages. The skeleton source in
-# this working tree already calls beta6 APIs that are not released yet (e.g.
-# `new GlobalsFactory(uploadBaseDir: …)`, the SEC-03 upload-containment fix), so
-# that image boots straight into
-#   PHP Fatal error: Unknown named parameter $uploadBaseDir
-# and every worker dies before reaching frankenphp_handle_request().
-#
-# Benchmarking the released beta5 would also measure the WRONG code: the whole
-# point of AXE 5 is to publish numbers for the beta6 framework. So the builder
-# below performs skeleton's real prod install (correct --no-dev tree, real
-# autoloader) and then OVERLAYS each vendored component's `src/` with the
-# monorepo working tree before dumping a classmap-authoritative autoloader —
-# the same "vendor skew" remedy `wfl sync:demos` applies on the host, done
-# hermetically at build time.
+# skeleton's own prod build takes waffle-commons/* from Packagist, i.e. the RELEASED packages. Between two releases
+# that is the wrong code to measure, and it may not even boot: the skeleton already calls what the next release
+# adds. The builder below runs the skeleton's real production install with the packages of the context instead
+# (engines/waffle/local-framework.php): their composer.json and src/, so their own requirements count too.
 #
 # Runtime posture is otherwise identical to skeleton's shipped prod stage:
 # non-root user, opcache preload, validate_timestamps=0 (via jit-bench.ini).
 # =============================================================================
-ARG FRANKEN_VERSION='1.13.2'
-ARG PHP_VERSION='8'
+ARG FRANKEN_VERSION='1.14.3'
+# 8.5, never `8`: since FrankenPHP 1.14.0 the `php8` tag is PHP 8.6, and v1 stays on 8.5.
+ARG PHP_VERSION='8.5'
 ARG OS='trixie'
 # The base image's digest, the skeleton's: change it WITH FRANKEN_VERSION, since
 # Docker resolves `tag@digest` by the digest alone (scripts/images-pin.py --verify).
-ARG FRANKEN_DIGEST='@sha256:8a7a935deb33959200628497b8201423c8b777d513a62ac1b69a91c624afdb3d'
+ARG FRANKEN_DIGEST='@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb'
 
 # -----------------------------------------------------------------------------
 # Stage 1: Base — mirrors skeleton/docker/Dockerfile's `base` stage exactly.
@@ -68,39 +58,33 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY skeleton/docker/frankenphp/conf.d/app.ini $PHP_INI_DIR/conf.d/
 
 # -----------------------------------------------------------------------------
-# Stage 2: Builder — skeleton's prod install + the beta6 working-tree overlay.
+# Stage 2: Builder — skeleton's production install, the framework from the build context.
 # -----------------------------------------------------------------------------
 FROM base AS builder
 
-COPY --from=composer:2.10.3@sha256:da624c2c705d54e2f5a9bb77a5dc6c7d091711433ebefd7035672e84c2010fee /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2.11.2@sha256:919efe8e62179c71dfd31fad035fd671fe7454211c6b2aa30a10af0ab4acedba /usr/bin/composer /usr/bin/composer
 
 WORKDIR /app
 
-COPY skeleton/composer.json skeleton/composer.lock ./
-RUN composer install --no-dev --no-scripts --prefer-dist --no-progress --no-interaction --optimize-autoloader
+# A label for Composer, which needs one version for the framework's packages to require each other: the commits
+# the image was built from are in its labels. The rest resolves as `composer create-project` would on the day of
+# the build, since the skeleton ships no lock; vendor/composer/installed.json says what that was.
+ARG FRAMEWORK_VERSION='0.1.0-beta8'
 
-COPY skeleton/ ./
+COPY skeleton/composer.json ./
+RUN --mount=type=bind,source=.,target=/context \
+    php /context/bench/engines/waffle/local-framework.php /context "$FRAMEWORK_VERSION" \
+    && COMPOSER_ROOT_VERSION="$FRAMEWORK_VERSION" composer update \
+        --no-dev --no-scripts --prefer-dist --no-progress --no-interaction
 
-# BETA6 OVERLAY. A bind mount (not COPY) keeps the monorepo out of the image
-# layers; only the replaced `src/` trees persist. Every component vendored by
-# skeleton is refreshed — the list is derived at build time, so a component
-# added to skeleton's composer.json is picked up without editing this file.
-RUN --mount=type=bind,source=.,target=/monorepo \
-    set -eu; \
-    for dir in vendor/waffle-commons/*/; do \
-        name="$(basename "$dir")"; \
-        if [ -d "/monorepo/${name}/src" ]; then \
-            rm -rf "${dir}src"; \
-            cp -R "/monorepo/${name}/src" "${dir}src"; \
-            echo "overlaid beta6 source: ${name}"; \
-        else \
-            echo "WARNING: no working tree for vendored component ${name}" >&2; \
-        fi; \
-    done
+# Named one by one: on the laptop the context is a working tree, whose vendor/ and var/ are not production's.
+COPY skeleton/composer.json ./
+COPY skeleton/bin ./bin
+COPY skeleton/config ./config
+COPY skeleton/migrations ./migrations
+COPY skeleton/public ./public
+COPY skeleton/src ./src
 
-# Regenerate AFTER the overlay: beta6 adds classes the beta5 classmap does not
-# know (SubjectResolverInterface, RawHtml, …) and the authoritative classmap
-# would otherwise refuse to autoload them.
 RUN composer dump-autoload --optimize --classmap-authoritative --no-dev
 
 # -----------------------------------------------------------------------------

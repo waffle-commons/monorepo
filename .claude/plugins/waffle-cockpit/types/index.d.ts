@@ -57,6 +57,8 @@ export type AuditFinding = {
   status: string
   /** The maintainer's decision as one line (`accept · Leslie Petrimaux · 2026-11-20 · demo only`); empty while undecided. */
   decision: string
+  /** The recorded decision's choice (`fix`, `accept` or `post-v1`); empty while undecided, absent in a view stored before 0.7.7. */
+  decidedChoice?: string
 }
 
 /** What the /audit pane draws. */
@@ -80,6 +82,11 @@ export type AuditView = {
   reason?: string
   /** What the Residual risk field holds (accept and post-v1 need it); absent in a view stored before 0.6.0. */
   residual?: string
+  /**
+   * `<id> <choice>` after a first press of Record on a decision that would be recorded unchanged: the second press
+   * records it. Empty, or absent in a view stored before 0.7.7, otherwise.
+   */
+  confirm?: string
 }
 
 /** Which components changed since their last green DoD: `$.clock.now()` of the last edit and of the last pass. */

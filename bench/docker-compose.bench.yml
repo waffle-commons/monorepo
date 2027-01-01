@@ -30,9 +30,9 @@ services:
   # ---------------------------------------------------------------------------
   engine-a:
     build:
-      # Context is the MONOREPO ROOT: the image overlays the beta6 component
-      # working trees over skeleton's Packagist-resolved (beta5) vendor —
-      # see engines/waffle/Dockerfile for the full rationale.
+      # The umbrella: the skeleton takes the framework's packages from it, never the
+      # released ones (engines/waffle/Dockerfile). Here, the working tree; for a
+      # figure to publish, scripts/engine-images.sh builds from committed code.
       context: ..
       dockerfile: bench/engines/waffle/Dockerfile
       target: engine
@@ -105,8 +105,8 @@ services:
       APP_SECRET: "bench-fixture-app-secret-do-not-reuse-anywhere"
       WAFFLE_CSRF_SECRET: "bench-fixture-csrf-secret-do-not-reuse-anywhere"
       WAFFLE_AUTH_SECRET: "bench-fixture-auth-secret-do-not-reuse-anywhere"
-      DB_HOST: "bench-postgres"
-      DB_PORT: "5432"
+      DB_HOST: "${BENCH_DB_HOST:-bench-postgres}"
+      DB_PORT: "${BENCH_DB_PORT:-5432}"
       DB_NAME: "waffle"
       DB_USER: "waffle"
       DB_PASSWORD: "waffle"
@@ -118,10 +118,12 @@ services:
     depends_on:
       bench-postgres:
         condition: service_healthy
-    # Loopback publish for host-side smoke only; k6 hits http://engine-a
-    # inside bench-net.
+    # Loopback publish for host-side smoke; the local k6 hits http://engine-a inside
+    # bench-net. A generator on another machine (D4, scripts/run-remote.sh) reaches the
+    # engines through BENCH_BIND, set to the measured host's PRIVATE address on that
+    # run only — never 0.0.0.0 (bench/VM-SETUP.md). The same applies to every engine.
     ports:
-      - "127.0.0.1:8081:80"
+      - "${BENCH_BIND:-127.0.0.1}:8081:80"
     networks:
       - bench-net
 
@@ -147,8 +149,8 @@ services:
       APP_SECRET: "bench-fixture-app-secret-do-not-reuse-anywhere"
       # Canonical DB contract: the Symfony app reads DB_* (config/packages/
       # doctrine.yaml stub) — same env quintet as Engine A.
-      DB_HOST: "bench-postgres"
-      DB_PORT: "5432"
+      DB_HOST: "${BENCH_DB_HOST:-bench-postgres}"
+      DB_PORT: "${BENCH_DB_PORT:-5432}"
       DB_NAME: "waffle"
       DB_USER: "waffle"
       DB_PASSWORD: "waffle"
@@ -156,7 +158,7 @@ services:
       bench-postgres:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8082:80"
+      - "${BENCH_BIND:-127.0.0.1}:8082:80"
     networks:
       - bench-net
 
@@ -189,7 +191,7 @@ services:
     cpus: "2"
     mem_limit: 6g
     ports: !override
-      - "127.0.0.1:8084:80"
+      - "${BENCH_BIND:-127.0.0.1}:8084:80"
 
   engine-b-dyn:
     extends:
@@ -202,7 +204,7 @@ services:
       # both pool models ship from one image and cannot drift apart.
       - ./engines/symfony-fpm/zzz-bench-pool-dynamic.conf:/usr/local/etc/php-fpm.d/zzz-bench-pool.conf:ro
     ports: !override
-      - "127.0.0.1:8085:80"
+      - "${BENCH_BIND:-127.0.0.1}:8085:80"
 
   # ---------------------------------------------------------------------------
   # Engine C — the SAME Symfony app on FrankenPHP worker mode (4 workers),
@@ -230,8 +232,8 @@ services:
       APP_DEBUG: "0"
       APP_SECRET: "bench-fixture-app-secret-do-not-reuse-anywhere"
       # Canonical DB contract: DB_* quintet (see engine-b note).
-      DB_HOST: "bench-postgres"
-      DB_PORT: "5432"
+      DB_HOST: "${BENCH_DB_HOST:-bench-postgres}"
+      DB_PORT: "${BENCH_DB_PORT:-5432}"
       DB_NAME: "waffle"
       DB_USER: "waffle"
       DB_PASSWORD: "waffle"
@@ -239,7 +241,7 @@ services:
       bench-postgres:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8083:80"
+      - "${BENCH_BIND:-127.0.0.1}:8083:80"
     networks:
       - bench-net
 
@@ -254,7 +256,7 @@ services:
     cpus: "2"
     mem_limit: 6g
     ports: !override
-      - "127.0.0.1:8086:80"
+      - "${BENCH_BIND:-127.0.0.1}:8086:80"
 
   # ---------------------------------------------------------------------------
   # Engine D — the same Symfony app doing Engine A's per-request work
@@ -275,7 +277,7 @@ services:
     image: waffle-bench-engine-d
     container_name: engine-d
     ports: !override
-      - "127.0.0.1:8087:80"
+      - "${BENCH_BIND:-127.0.0.1}:8087:80"
 
   # BENCH-05 leg for Engine D: C-mem vs D-mem is the features' memory cost.
   engine-d-mem:
@@ -285,15 +287,16 @@ services:
     cpus: "2"
     mem_limit: 6g
     ports: !override
-      - "127.0.0.1:8088:80"
+      - "${BENCH_BIND:-127.0.0.1}:8088:80"
 
   # ---------------------------------------------------------------------------
   # Shared PostgreSQL 17 — deterministic 10k-row seed via sql/init.sql (runs on
-  # a FRESH volume only: re-seed = `docker compose ... down -v` first, which is
-  # what scripts/run-bench.sh does between runs).
+  # a FRESH volume only; scripts/run-bench.sh re-seeds it before every run).
+  # It publishes no port: docker-compose.db.yml does, on a machine of its own
+  # that BENCH_DB_HOST then names (run b's second half, bench/VM-SETUP.md).
   # ---------------------------------------------------------------------------
   bench-postgres:
-    image: postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193
+    image: postgres:17-alpine@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32
     container_name: bench-postgres
     environment:
       POSTGRES_DB: "waffle"

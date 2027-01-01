@@ -66,6 +66,10 @@ private view only.
 - **`/readyz` — readiness.** Runs the registered checks and answers 200 only when every critical check
   passes, 503 otherwise. **Fail-closed:** the application declares its required checks by name in
   configuration, and a declared name with no registered check reports not-ready.
+  *Decided 2026-12-28:* the template apps declare none. They required `db.pool`, and a restart of the shared
+  database made every replica unready at once: the load balancer had nowhere left to send a request, even for
+  the pages that never query the database. The pool is still probed and reported, and an application that can
+  serve nothing without it lists it again.
 - **Public bodies are minimal** — `{"status":"ok"}` or `{"status":"unavailable"}`. The per-check report
   is served only to loopback addresses or a bearer token, like `/waffle-metrics`: dependency topology is
   reconnaissance data.

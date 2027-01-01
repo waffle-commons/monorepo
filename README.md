@@ -132,7 +132,7 @@ ErrorHandler → Tracing → TrustedHost → CORS → AnonymousSession → Authe
 | **CORS** | Fail-closed cross-origin policy (SEC-04): rejects un-allowlisted origins, answers preflight. |
 | **AnonymousSession** | Mints / propagates the per-browser `WAFFLE_SID` (`_anon_sid`). |
 | **Authentication** | Universal Auth Bridge — verifies credentials (now incl. WebAuthn passkeys), publishes `_auth_identity` (fail-closed). |
-| **Routing** | Resolves the route (RouteTrie under `WAFFLE_AOT=1`), publishes `_classname` / `_method`. |
+| **Routing** | Resolves the route (a RouteTrie each worker builds at boot), publishes `_classname` / `_method`. |
 | **CSRF** | Stateless HMAC double-submit, bound to the per-browser SID. |
 | **Security** | Fail-closed ABAC with context-aware `#[Voter]` (ownership / IDOR) / `#[PublicAccess]` (AUTHZ-01). |
 | **TransactionIsolation** | *(Beta-5)* Wraps write requests in a DB transaction (DBAL-02): commit on success, rollback + rethrow on any error. |
@@ -145,7 +145,7 @@ Each stage is a standalone PSR-15 middleware; the order is wired by `AppKernelFa
 
 Every component on every PR:
 
-- `vendor/bin/mago fmt`, `vendor/bin/mago lint`, `vendor/bin/mago analyze`, `vendor/bin/mago guard` — **zero errors, zero warnings, zero notices, zero baseline files**;
+- `composer mago` (`fmt`, `lint`, `analyze`, `guard`) — **zero errors, zero warnings, zero notices, zero baseline files**;
 - `vendor/bin/phpunit` — **≥95% coverage** on modified code (enforced by [`coverage.sh`](coverage.sh));
 - Strict PHP 8.5: `declare(strict_types=1)`, no `mixed`, typed constants, Property Hooks for DTO validation, Asymmetric Visibility for safe mutation;
 - All work performed inside Docker (`waffle-dev`); native PHP on the host machine is intentionally untested.

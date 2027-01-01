@@ -9,7 +9,7 @@ aliases: []
 
 # RFC-017: Advanced Security & Edge Protection
 
-**Status:** In progress — rate limiting (§3.1, `[NET-01]`) for `0.1.0-beta7`; outbound resilience (`[NET-02]` client policies, `[NET-03]` circuit breaker) is specified in RFC-024, which shares the limiter's state-storage family; OAuth2/OIDC moved to RFC-021; webhook HMAC (§3.3) not yet scheduled **Components:** `waffle-commons/security` (the Beta 7 roadmap places the limiter in `security/` as a middleware instead of a separate `security-extra` package) **Author:** DevSecOps Lead **Tags:** rate-limiting, oauth2, oidc, hmac
+**Status:** Shipped in part. Rate limiting (§3.1, `[NET-01]`) shipped in `0.1.0-beta7`, a PSR-15 middleware in `waffle-commons/security` whose state lives in `waffle-commons/data` (RFC-024 §5.1); outbound resilience (`[NET-02]` client policies, `[NET-03]` circuit breaker) is RFC-024, shipped in the same release. §3.2 is superseded by RFC-021 (`waffle-commons/auth`, `0.1.0-beta3`). Webhook payload verification (§3.3) never shipped: no component verifies a third-party webhook signature, and the bridge's HMAC assertions (RFC-021 §4.3) carry service-to-service identity, not webhook payloads. Beta8 is the last feature release, so §3.3 is post-v1 (`Roadmap_Post_v1.md` §3; recorded 2026-12-06, `[DOC-02]`). **Components:** `waffle-commons/security` (the Beta 7 roadmap places the limiter in `security/` as a middleware instead of a separate `security-extra` package) **Author:** DevSecOps Lead **Tags:** rate-limiting, oauth2, oidc, hmac
 
 ## 1. Summary
 

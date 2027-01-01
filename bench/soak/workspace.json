@@ -1,0 +1,52 @@
+{
+  "name": "workspace",
+  "compose": "docker-compose.workspace.yml",
+  "files": {
+    "lb/Caddyfile": "lb/Caddyfile",
+    "postgres/10-application-role.sh": "postgres/10-application-role.sh"
+  },
+  "scenario": "../k6/scenarios/soak-workspace.js",
+  "images": {
+    "WORKSPACE_IMAGE": "the workspace production image (bench/scripts/workspace-image.sh)"
+  },
+  "services": {
+    "app-1": "app",
+    "app-2": "app",
+    "downstream": "app",
+    "worker": "process",
+    "producer": "process",
+    "lb": "state",
+    "postgres": "postgres",
+    "redis": "redis"
+  },
+  "watched": ["app-1", "app-2", "worker"],
+  "replicas": ["app-1", "app-2"],
+  "workers": 4,
+  "stages": [
+    { "name": "data", "up": ["postgres", "redis"], "wait": true },
+    { "name": "migrate", "run": "migrate" },
+    { "name": "stack", "up": ["app-1", "app-2", "downstream", "worker", "producer", "lb"] }
+  ],
+  "faults": {
+    "upstream": { "action": "outage", "services": ["downstream"], "scope": ["downstream"], "fails": ["fanout"] },
+    "redis": { "action": "restart", "services": ["redis"], "scope": ["redis", "worker"], "fails": [] },
+    "db": { "action": "restart", "services": ["postgres"], "scope": ["postgres"], "fails": ["db", "dto"] },
+    "pool": { "action": "exhaust", "services": ["postgres"], "scope": [], "fails": ["db", "dto"] },
+    "rolling": { "action": "rolling", "services": ["app-1", "app-2"], "scope": ["app-1", "app-2"], "fails": [] }
+  },
+  "secrets": [
+    "APP_SECRET",
+    "WAFFLE_CSRF_SECRET",
+    "WAFFLE_AUTH_SECRET",
+    "WAFFLE_AUTH_ASSERTION_SECRET",
+    "WAFFLE_AUTH_JWT_SECRET",
+    "WAFFLE_AUTH_OAUTH_SECRET",
+    "METRICS_TOKEN",
+    "WAFFLE_DEMO_API_KEY",
+    "WAFFLE_QUEUE_SIGNING_KEY"
+  ],
+  "database": { "name": "waffle", "role": "waffle", "admin": "postgres" },
+  "queue": "waffle:queue:default",
+  "recorders": { "ember-1": "app-1", "ember-2": "app-2" },
+  "options": ["queue_rate", "tracker"]
+}

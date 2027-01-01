@@ -1,90 +1,66 @@
 ---
 name: aot-compilation
-description: "AOT compilation (RFC-019, shipped): graph-identical CompiledContainer + RouteTrie preheat behind WAFFLE_AOT=1"
+description: "AOT compilation (RFC-019): compiled DTO normalizers behind WAFFLE_AOT=1, the in-memory RouteTrie; the compiled container is deprecated, removed at RC1"
 when_to_use: >-
-  Compiled container, AOT artefacts, static router preheat, removing runtime reflection,
-  regenerating the AOT artefact after a code change, the WAFFLE_AOT=1 fast path or its reflection
-  fallback, AOT-01..04.
+  The WAFFLE_AOT=1 fast path or its fallback, serializer:compile artefacts, the RouteTrie and its
+  parity with the sequential matcher, the deprecated compiled container (container:compile,
+  route:compile, CompiledContainerLoader) and its removal at RC1, "should we compile X?", AOT-01..04.
 ---
 
 ## What I do
-I maintain the **shipped** Ahead-of-Time metadata compilation (RFC-019, beta5 AXE 1): the build-time
-compiler that moves dependency-graph and route resolution out of the request path so dense containers
-get sub-millisecond cold starts. Contracts-first, zero-baseline, benchmark-gated. See
-`[[contracts-first]]`, `[[benchmark-gate]]`, `[[worker-safety]]`.
+I maintain what Waffle compiles ahead of time (RFC-019, amended 2026-12-28) and the rule behind it: compile what
+**each request** repeats, never what a worker does once. A resident worker resolves its services and its routes once in
+its life, so compiling them saves nothing worth an artefact that can go stale. See `[[api-surface]]`,
+`[[contracts-first]]`, `[[worker-safety]]`, `[[benchmark-gate]]`.
 
-## When to use
-"compiled container", "AOT", "static router preheat", "remove runtime reflection", "regenerate the
-AOT artifact", AOT-01/02/03/04.
+## State
+| Artefact | Where | State |
+|---|---|---|
+| DTO normalizers (`[API-02]`) | `serializer`: `Compiler\NormalizerCompiler`, `serializer:compile`, `Normalizer\CompiledNormalizerLoader` | **Supported**, loaded with `WAFFLE_AOT=1` |
+| `RouteTrie` (AOT-02, AOT-03) | `routing/src/Trie/RouteTrie.php`, `build()` and `match()` | **Supported**: `Router::boot()` builds it in memory; no file, no flag |
+| Compiled container (AOT-01, AOT-04) | contracts' `CompilableContainerInterface` and `CompiledContainerInterface`; console's `ContainerCompiler` and `container:compile`; `Container::classDefinitions()` and `memoise()`; `SecureContainer::classDefinitions()`; waffle's `CompiledContainerLoader` | **Deprecated** in beta8, removed in `1.0.0-RC1` |
+| Route export | `route:compile`; `RouteTrie::FORMAT`, `toArray()`, `fromArray()`, `isCompatible()`; `TrieArtifact`; `IncompatibleRouteTrieException` | **Deprecated** in beta8, removed in `1.0.0-RC1` |
 
-## Shipped surface (read these before touching anything)
-- **`contracts/src/Container/CompiledContainerInterface.php`** — marker interface
-  (`extends ContainerInterface`). The drop-in contract: the kernel falls back to the reflection
-  container when no compiled artifact loads.
-- **`console/src/Compiler/ContainerCompiler.php`** (AOT-01) — the compiler. It reads the booted,
-  locked runtime container's private `definitions` map by reflection (so the component stays
-  contracts-only, never importing concrete `Waffle\Commons\Container\Container`) and **emits a
-  generated class that COMPOSES the runtime container** as a `readonly` property. `has()`/`set()`
-  delegate verbatim; only *inlinable* definitions (class-string concretes whose constructor it can
-  fully resolve) get hardcoded `new \FQCN(...)` wiring — closures and pre-built objects fall through
-  to `$this->runtime->get($id)`. Source is hand-assembled as strings (no `nikic/php-parser`, which
-  would breach the perimeter).
-- **`routing/src/Trie/RouteTrie.php`** (AOT-02/03) — segment-keyed lookup tree (`build()` from the
-  priority-sorted route list; `toArray()`/`fromArray()` round-trip via `serialize()` + base64).
-- **`console/src/Command/ContainerCompileCommand.php`** — `waffle container:compile [<artifact-path>]`
-  (default `var/cache/CompiledContainer.php`).
-- **`console/src/Command/RouteCompileCommand.php`** — `waffle route:compile [<artifact-path>]`
-  (default `var/cache/routes.trie.php`); takes an OPTIONAL app-wired trie-builder closure, else
-  serialises the route list and lets the router rebuild the trie at boot (mandatory fallback).
-- **`waffle/src/Factory/CompiledContainerLoader.php`** — the kernel fast-path loader.
+Why the last two go: behind the `SecureContainer` the kernel boots with, the compiled container handed every service back
+to the runtime container, and no router read the exported table. Decided by the maintainer on 2026-12-28. Do not extend
+either, and do not wire them into an app again.
 
-## Invariants that MUST hold (regression guards)
-- **Graph identity (AOT-01):** the compiled graph is **snapshot-identical** to the runtime
-  container — same concrete classes, same constructor wiring; only the *resolution mechanism* changes
-  (static calls vs reflection). The snapshot test is the gate. `ContainerCompiler::emitArgument()` /
-  `emitUnionArgument()` mirror `Waffle\Commons\Container\Autowire::resolveDependencies()` byte for
-  byte — including the **nullable-dependency** branch (`$this->has($id) ? $this->get($id) : null`,
-  because Autowire returns null for an unregistered nullable dep) and the **union** branch (a
-  `has()`-guarded right-to-left ternary chain so the FIRST registered member wins). Do not "simplify"
-  these to eager `get()` calls — that diverges from the runtime null/throw behaviour.
-- **No new cross-request state:** the generated `get()` keeps only a per-request `$instances` memo
-  (cleared each request, exactly like the runtime container's `$instances`). `reset()` cascades
-  `ResettableInterface::reset()` over the memoised inlined services AND delegates to the composed
-  runtime container's `reset()`. `wfl igor` must stay 0 KO.
-- **Priority parity (AOT-02):** `RouteTrie` does NOT hardcode "static beats dynamic". Each route is
-  tagged with its index in the priority-sorted list; lookup collects ALL path-matching candidates
-  from every branch (static/dynamic/catch-all) then `usort`s by build-time order, so the trie's
-  winner is identical to the sequential `Router`. 405 handling and HEAD/OPTIONS are ported verbatim.
-- **Root catch-all (AOT-03):** a root-mounted `/{path:.*}` must match `/`. The trie evaluates the
-  catch-all at EVERY node including when the path is exhausted (`collectCatchAll` on the terminal
-  branch), matching the sequential matcher's `#^/(?P<path>.*)$#`.
-- **Fast-path + fallback (AOT-04):** `CompiledContainerLoader::load()` returns the compiled container
-  ONLY when `WAFFLE_AOT=1` (`1`/`true`/`on`/`yes`) AND the artifact exists AND defines the expected
-  class AND it implements `CompiledContainerInterface` AND construction does not throw. ANY miss logs
-  a warning and returns the runtime container unchanged — the default (no env var) keeps dev on the
-  reflection path. There is **no fingerprint**: a successful load emits a prominent warning that the
-  operator MUST regenerate with `bin/waffle container:compile` after ANY code change, since a stale
-  artifact silently serves an outdated graph.
+## Invariants that MUST hold
+**Compiled normalizers**
+- The compiled and the interpreted paths give the same output, byte for byte, and refuse the same payloads with the same
+  words: both run their checks through `Normalizer\Payload`. The generated code is pinned by golden files and passes Mago.
+- `WAFFLE_AOT` on (`1`, `true`, `on`, `yes`) and a build that loads: the compiled index serves, with the interpreted
+  provider behind it for a DTO the build missed. Anything else: the interpreted provider, with a warning that says why.
+- The loader requires only the files the manifest names, each matching its SHA-256. Outside `dev` and `test` it refuses
+  a build that the worker can write.
+- There is **no check against the current code**: a successful load warns that the build must be compiled again after any
+  change to a DTO. Compile in the image build, never by hand.
 
-## Open items (beta7 → beta8)
-- **`[CARRY-06]` compiled-memo runtime write-through:** give inlined singletons a single identity
-  authority. Today a runtime-side closure factory that resolves an inlined id builds a second instance;
-  each copy still resets exactly once, and the constraint is documented in `ContainerCompiler` and
-  `reference/aot.md`.
-- **`[API-02]`** compiles per-DTO normalizers at build time in the same spirit; share the build phase
-  where possible (`[[api-surface]]`).
-- **`[STAB-01]`** soaks compiled-vs-runtime parity on real apps with snapshot diffs
-  (`[[soak-endurance]]`).
+**RouteTrie**
+- **Priority parity (AOT-02):** it does NOT hardcode "static beats dynamic". Each route is tagged with its index in the
+  priority-sorted list; the lookup collects ALL path-matching candidates from every branch, then sorts them by that
+  index, so its winner is the sequential matcher's. 405 handling and HEAD/OPTIONS are the same too.
+- **Root catch-all (AOT-03):** a root-mounted `/{path:.*}` matches `/`: the catch-all is evaluated at every node,
+  including when the path is exhausted.
 
-## Regenerate after any code change
+**Until RC1, the compiled container still works**
+- The compiled graph is identical to the runtime graph (`ContainerCompilerTest`), and any miss returns the runtime
+  container unchanged. No artefact is the normal case, since the same flag serves the normalizers: a debug line.
+- A container compiled by beta7 declares `get(): mixed` and is a fatal error to load, not a fallback.
+
+## Removal at RC1 (`[RC-02]`)
+`contracts/BC-POLICY.md` §8.2 lists what goes. **`CompiledContainerLoader` carries no deprecation marker**, because the
+kernel builds it: remove it by name, with its call in `AbstractKernel::configure()` and the
+`waffle.paths.compiled_container` key. `WAFFLE_AOT` stays.
+
+## Compile
 ```bash
-docker exec -w /waffle-commons/{app} waffle-dev bin/waffle container:compile   # → var/cache/CompiledContainer.php
-docker exec -w /waffle-commons/{app} waffle-dev bin/waffle route:compile        # → var/cache/routes.trie.php
+docker exec -w /waffle-commons/workspace waffle-dev php bin/waffle serializer:compile --source=app   # → var/cache/serializer
 ```
-Enable the fast path with `WAFFLE_AOT=1` in the worker environment; unset it (default) for dev.
+Use the `php` CLI (the command runs `php -l`). The skeleton wires no serializer; the workspace's production image
+compiles its own (`workspace/docker/prod/Dockerfile`).
 
-## Gate (benchmark-first)
-Capture the runtime-reflection boot baseline, set the improvement target against it, then prove:
-compiled boot beats baseline AND the snapshot test proves graph identity (`[[benchmark-gate]]`).
-Definition of done unchanged: `composer mago` zero output, `composer tests` ≥95%, `wfl igor` 0 KO
-(`wfl dod` runs the full gate per component).
+## Gate
+A new artefact needs a benchmark first (`[[benchmark-gate]]`): what each request costs without it, on the production image
+and through the kernel, not the class alone. The compiled container shipped without that record. Definition of done
+unchanged: `wfl dod` per component.
