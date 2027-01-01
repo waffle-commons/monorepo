@@ -1325,6 +1325,29 @@ waited on, in one interview.
   request. Nothing in the framework opens one, but the cache passes its DSN's options on, so `?persistent=1` would. The
   gates pass on 3.9.0 in the cache, the workspace, the skeleton (98.50 %) and the gateway (236 tests), whose tracked lock
   waits for the beta8 packages.
+- **The second delta audit is under way.** It covers what changed since the first one: 27 repositories, 14 units, one agent at a
+  time (`delta-2`, local). Its threat notes hold the advisories published up to 29 December (umbrella `dba05fa`).
+  - Five units are reviewed, each checked blind by a second agent: the OWASP categories in three bundles with worker state
+    and timing (S-B1, S-B2, S-B3), the passkeys (S-WA), and the contracts with `utils` (M-foundation).
+  - 34 findings, all confirmed: 1 HIGH, 7 MEDIUM, 23 LOW, 3 INFO. The decisions come after the triage.
+  - S-B1-01 (HIGH, `data`, M) came in during beta8 and is in no release. It is fixed at once (data `b940701`); its blind
+    check follows with the others.
+- **`save()` on MySQL and MariaDB** (RFC-022, amended the same day; `BC_Ledger_Beta8.md` §10.8). These two engines have no
+  upsert limited to one key, so the write runs as several statements in one transaction. The live tests run on both
+  engines, one of them with ten processes at once: two earlier designs passed every single-process test and failed that one.
+- **A new project's workers reload on a change** (skeleton `efcce24`). They kept the application in memory and watched
+  nothing, so a new controller answered only after a restart, while the README promised an instant reload. Found by following
+  the quick start on a fresh project; 30 edits out of 30 were picked up afterwards.
+- **`[DOC-01]` has a measure: `wfl docs:coverage`** (umbrella `7e5a895`, 26 tests). It reads the pages and the code in two
+  seconds, and fails on a component, a public type or a command without a page, and on a name, signature, command or link
+  that does not exist. `Roadmap_Beta8.md` keeps the state of the item.
+  - The first run's findings are corrected: 59 types without a mention, about 40 wrong names and signatures, and 53 `wfl`
+    commands missing from their page (documentation `8a2078f`, `b1dcfb7`).
+  - The quick start and the async tutorial were followed end to end on a new project, the CRUD one up to its database steps.
+  - Six pages with an older stamp are read against the code (documentation `acb2125`). The main correction: the transaction
+    middleware commits when the controller returns any response, a `4xx` or a `5xx` included, where the pages said `2xx`.
+- **The measurement VMs restart after their first upgrade,** and their automatic updates stay off (umbrella `a02e0fa`).
+  Ubuntu starts its own at random times of the day, on the CPUs being measured.
 
 ## 1. Technical changelog (what changed)
 
