@@ -89,6 +89,10 @@ def unpack(repo: Path, sha: str, dest: Path) -> None:
     try:
         with tarfile.open(fileobj=proc.stdout, mode='r|') as archive:
             archive.extractall(dest, filter='data')
+        # tarfile stops at the end marker, and git may still be writing its padding: closing the pipe
+        # before it is done kills git, a failure with no message.
+        while proc.stdout.read(1 << 16):
+            pass
     except (tarfile.TarError, OSError) as error:
         proc.kill()
         failure = error

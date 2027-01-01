@@ -18,7 +18,9 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -162,6 +164,22 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('missing: the gitlink is not checked out here', err)
         self.assertFalse(self.out.exists())
+
+    def test_git_may_write_its_padding_after_the_end_marker(self) -> None:
+        stub = self.tmp / 'bin' / 'git'
+        stub.parent.mkdir()
+        stub.write_text(f"""#!{sys.executable}
+import subprocess, sys, time
+out = sys.stdout.buffer
+out.write(subprocess.run([{shutil.which('git')!r}, *sys.argv[1:]], stdout=subprocess.PIPE, check=True).stdout)
+out.flush()
+time.sleep(0.3)
+out.write(bytes(10240))
+""", encoding='utf-8')
+        stub.chmod(0o755)
+        with mock.patch.dict(os.environ, {'PATH': f'{stub.parent}{os.pathsep}{os.environ["PATH"]}'}):
+            clean_export.unpack(self.umbrella / 'sub' / 'inner', self.inner_sha, self.tmp / 'unpacked')
+        self.assertEqual('inner\n', (self.tmp / 'unpacked' / 'i.txt').read_text(encoding='utf-8'))
 
     def test_an_extra_file_is_copied_with_its_hash(self) -> None:
         (self.umbrella / 'bench' / 'extra.json').write_text('{}\n', encoding='utf-8')
